@@ -208,6 +208,21 @@ describe('Epics across Child Repos (#1057)', () => {
     expect(repos().map((dir) => git(dir, 'worktree', 'list', '--porcelain').match(/^worktree /gm)?.length)).toEqual([1, 1, 1, 1]);
   });
 
+  it('leaves an integrated Epic alone when its finished Members are still open in the tracker', async () => {
+    await poll();
+    await runMember('Api member');
+    await runMember('Web member');
+    await integrate();
+    const diff = await server.app.ctx.epicService.epicDiff(workspaceId, EPIC_REF);
+
+    await integrate();
+
+    expect(await steps('branch-created')).toHaveLength(4);
+    expect(repos().map(hasEpic)).toEqual([false, false, false, false]);
+    expect(diff).toContain(`+++ b/${API}/api.txt`);
+    expect(await server.app.ctx.epicService.epicDiff(workspaceId, EPIC_REF)).toBe(diff);
+  });
+
   it('gives a Child Repo switched on during the Epic its branch then, and leaves one switched off alone', async () => {
     await server.app.ctx.workspaces.update(workspaceId, { disabledChildRepos: [WEB, LIB] });
     await poll();
