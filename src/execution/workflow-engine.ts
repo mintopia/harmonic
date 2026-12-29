@@ -14,20 +14,20 @@ import type { ModelOptionResolution } from '../domain/model-options.js';
 import { harnessConfig, resolveRoute, type ResolvedRoute } from '../domain/route.js';
 import { stepRunOwnerKey, type StepRunOwner, type WorkflowStepOutputs, type WorkflowStepRunStore } from '../domain/workflow-step-runs.js';
 import { maskSecrets } from '../secrets/mask.js';
-import { errorMessage } from '../error-handling.js';
+import { bestEffort, errorMessage } from '../error-handling.js';
 import type { CriticDriveRequest, CriticDriveResult } from '../verification/critic.js';
 import { exitCodeToVerdict, OUTPUT_CHAR_CAP, type CommandSpawn } from '../verification/command-verifier.js';
 import type { MergeIntoBaseOutcome } from './branch-merge.js';
 import type { StepRunArchiveRef } from '../archive/task-archive.js';
 import { forEachYielding } from '../reliability/yield.js';
 import { withBaseCheckout, type BaseCheckout } from './base-checkout.js';
-import { branchChanged, changedReposEnv, changedSince } from './changed-repos.js';
+import { baseRefs, branchChanged, changedReposEnv, changedSince } from './changed-repos.js';
 import { Git } from './git.js';
 import { assertOwnRepo, namingChildRepo, retireTaskWorktree } from './task-worktree.js';
 import { WorktreeKeptError } from './unsaved-clones.js';
 import { HARNESS_CREDENTIALS, LOCAL_TARGET } from './execution-targets.js';
 import { ticketBranch, type PodOpener } from './pod-opener.js';
-import type { PodSession } from './pod-session.js';
+import type { PodRepoState, PodSession, RebasedRepo, ReposRebase } from './pod-session.js';
 import type { PodTranscripts } from './pod-transcript.js';
 import type { PullRequestRepo, PullRequestsResult } from './pull-requests.js';
 import { buildWorkflowCriticPrompt, renderAgentPrompt, withChildRepos, type RepoRevision } from './prompt-assembly.js';
@@ -127,6 +127,7 @@ export interface WorkflowEngineDeps<S extends EngineSubject = TaskRow> {
   runTimeoutMs?: number;
   pods?: PodOpener<S>;
   stepOutputLog?: (task: S, run: AttemptRow, ref: StepRunArchiveRef) => Promise<{ path: string } | null>;
+  recordDiff?: (task: S, run: AttemptRow) => Promise<void>;
   recordSession?: (task: S, input: { harness: HarnessConfig; harnessId: string; model: string; cwd: string; harnessSessionId: string; initialize: AcpInitializeResult }) => Promise<number | null>;
   podTranscripts?: PodTranscripts<S>;
 }
@@ -201,6 +202,8 @@ interface AttemptedStep {
 
 const MAX_POD_LOSS_RETRIES = 1;
 
+const WORK_ACTIONS: ReadonlySet<string> = new Set(['run', 'command', 'rebase', 'agent', 'critic']);
+
 interface PlacedPod<S extends EngineSubject> {
   pod: PodSession | undefined;
   ownPod: PodSession | undefined;
@@ -251,8 +254,11 @@ async function changedAmong<R extends RepoCheckout>(repos: readonly R[], changed
 
 const strayCommits = (paths: readonly string[], branch: string): string => `these Child Repos have commits that are not on ${branch}: ${paths.join(', ')}. Nothing was published`;
 
-async function repoRevisions(repos: readonly RecordedCheckout[]): Promise<RepoRevision[]> {
+const podRevision = ({ headOid, ...repo }: PodRepoState): RepoRevision => ({ ...repo, candidateOid: headOid });
+
+async function repoRevisions(repos: readonly RecordedCheckout[], pod?: PodSession): Promise<RepoRevision[]> {
   if (repos.length <= 1) return [];
+  if (pod) return (await pod.repoStates()).map(podRevision);
   const revisions: RepoRevision[] = [];
   for (const { dir, ...repo } of repos) revisions.push({ ...repo, candidateOid: await Git.headOid(dir), dirty: await Git.isDirty(dir) });
   return revisions;
@@ -264,6 +270,37 @@ function criticVerdict(rawOutput: string, output: string, mask: (text: string) =
   const { verdict, summary, findings } = parsed.value;
   return { outcome: verdict, summary: mask(summary), stdout: output, exitCode: null, output, outputs: { verdict, reason: mask(summary), findings: (findings ?? []).map(mask) } };
 }
+
+function rebaseStep(result: ReposRebase, namesRepos: boolean, mask: (text: string) => string): StepResult {
+  const homeSha = (repos: readonly RebasedRepo[]): string | null => repos.find(({ path }) => path === HOME_REPO_PATH)?.baseSha ?? null;
+  if (result.ok) {
+    const onto = result.rebased.map(({ path, baseSha }) => (path === HOME_REPO_PATH ? baseSha : `${baseSha} in ${path}`));
+    return { outcome: 'pass', summary: `rebased onto ${onto.join(', ')}`, stdout: '', exitCode: 0, output: '', outputs: { baseSha: homeSha(result.rebased) ?? '', conflictedFiles: [] } };
+  }
+  const isHome = result.path === HOME_REPO_PATH;
+  const baseSha = isHome ? result.baseSha : homeSha(result.rebased);
+  const detail = mask(result.detail);
+  const named = !namesRepos ? '' : isHome ? ' in the Home Repo' : ` in Child Repo ${result.path}`;
+  const conflictedFiles = isHome ? result.conflictedFiles : result.conflictedFiles.map((file) => `${result.path}/${file}`);
+  const outputs = { ...(baseSha === null ? {} : { baseSha }), conflictedFiles };
+  if (!result.conflict) return { outcome: 'inconclusive', summary: named ? `rebase failed${named}: ${detail}` : detail, stdout: '', exitCode: null, output: detail, outputs };
+  const where = result.conflictedFiles.join(', ') || 'the working copy';
+  return { outcome: 'conflict', summary: named ? `rebase conflict${named}: ${where}` : `rebase conflict in ${where}`, stdout: '', exitCode: null, output: detail, outputs };
+}
+
+type StepCheckpoint = NonNullable<WorkflowStepOutputs['checkpoint']>;
+
+function maskedCheckpoint(checkpoint: StepCheckpoint, mask: (text: string) => string): StepCheckpoint {
+  const masked = <T extends { error?: string }>(push: T): T => (push.error === undefined ? push : { ...push, error: mask(push.error) });
+  return masked(checkpoint.childRepos ? { ...checkpoint, childRepos: checkpoint.childRepos.map(masked) } : checkpoint);
+}
+
+function checkpointFailure({ error, childRepos = [] }: StepCheckpoint): string | null {
+  const failures = [...(error === undefined ? [] : [error]), ...childRepos.flatMap((child) => (child.error === undefined ? [] : [`Child Repo ${child.path}: ${child.error}`]))];
+  return failures.length === 0 ? null : failures.join('; ');
+}
+
+const pushedCommits = ({ error, unchanged, childRepos = [] }: StepCheckpoint): boolean => (error === undefined && !unchanged) || childRepos.some((child) => child.error === undefined);
 
 const stepIds = (steps: readonly WorkflowStepDefinition[]): string[] => steps.flatMap((step) => [step.id, ...(step.parallel ?? []).map((child) => child.id)]);
 
@@ -309,14 +346,16 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     const { workflow, ctx } = await this.prepare(task, run, reuseSession);
     const runsOn = workflow.runsOn;
     ctx.mixed = definitionIsMixed(workflow);
-    if (!ctx.mixed && runsOn !== undefined && runsOn !== LOCAL_TARGET) {
-      try {
+    try {
+      if (ctx.mixed) {
+        await this.resumeFromCheckpoint(ctx);
+      } else if (runsOn !== undefined && runsOn !== LOCAL_TARGET) {
         await this.openPod(ctx, runsOn);
         ctx.location = runsOn;
-      } catch (error) {
-        await this.deps.escalate(task, run, maskSecrets(errorMessage(error), ctx.secrets));
-        return;
       }
+    } catch (error) {
+      await this.deps.escalate(task, run, maskSecrets(errorMessage(error), ctx.secrets));
+      return;
     }
     try {
       await this.runWorkflow(ctx, workflow, resumed);
@@ -352,18 +391,83 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
 
   private async publishLocal(ctx: RunContext<S>): Promise<void> {
     if (ctx.location !== LOCAL_TARGET) return;
-    await Git.pushHeadToRemoteBranch(this.deps.cwdFor(ctx.task), 'origin', this.ticketBranchOf(ctx.task));
+    await this.pushRepos(ctx.task);
+  }
+
+  private async pushRepos(task: S): Promise<void> {
+    const branch = this.ticketBranchOf(task);
+    for (const { path, dir, baseBranch } of await this.handoverRepos(task)) {
+      await namingChildRepo(path, async () => {
+        if (path !== HOME_REPO_PATH && (await Git.remoteBranchTip(dir, 'origin', branch)) === null) {
+          const base = await Git.fetchRemoteBranch(dir, 'origin', baseBranch);
+          if ((await Git.commitCount(dir, 'HEAD', '--not', base)) === 0) return;
+        }
+        await Git.pushHeadToRemoteBranch(dir, 'origin', branch);
+      });
+    }
+  }
+
+  /** A repo without a checkpoint never changed in a pod, so it is left alone. */
+  private async pullRepos(task: S, { keepLocalCommits = false } = {}): Promise<void> {
+    const branch = this.ticketBranchOf(task);
+    for (const { path, dir, baseBranch } of await this.handoverRepos(task)) {
+      await namingChildRepo(path, async () => {
+        const tip = await Git.remoteBranchTip(dir, 'origin', branch);
+        if (tip === null) return;
+        await Git.fetchRemoteBranch(dir, 'origin', baseBranch);
+        await Git.fetchRemoteBranch(dir, 'origin', branch);
+        if (keepLocalCommits && (await Git.isAncestor(dir, 'HEAD', tip))) return;
+        if ((await Git.headOid(dir)) !== tip || (await Git.isDirty(dir))) await Git.resetHardTo(dir, tip);
+      });
+    }
+  }
+
+  private async handoverRepos(task: S): Promise<(RepoCheckout & { baseBranch: string })[]> {
+    const repos: (RepoCheckout & { baseBranch: string })[] = [];
+    for (const { path, dir } of this.checkouts(task)) {
+      assertOwnRepo(path, dir);
+      const recorded = task.repos?.find((repo) => repo.path === path) ?? { path, baseBranch: null, baseOid: null };
+      repos.push({ path, dir, baseBranch: await this.worktreeBaseBranch(task, recorded) });
+    }
+    return repos;
+  }
+
+  /** A checkpoint the local worktree missed would otherwise be overwritten when a resumed local step hands over. */
+  private async resumeFromCheckpoint({ task }: RunContext<S>): Promise<void> {
+    if (this.deps.cwdFor(task) === task.workingDir) return;
+    const last = (await this.deps.stepRuns.listForOwner(stepRunOwner(task))).findLast(({ action, outcome }) => outcome !== null && outcome !== 'skipped' && WORK_ACTIONS.has(action));
+    const outputs = last?.outputs ? (JSON.parse(last.outputs) as WorkflowStepOutputs) : undefined;
+    if (outputs?.checkpoint) await this.pullRepos(task, { keepLocalCommits: true });
+  }
+
+  private async recordLocalDiff({ task, run }: RunContext<S>): Promise<void> {
+    if (this.deps.cwdFor(task) === task.workingDir) return;
+    await bestEffort(() => this.deps.recordDiff?.(task, run), { op: 'workflowEngine.recordLocalDiff', level: 'warn', context: { taskId: task.id } });
+  }
+
+  private podsHoldWork(ctx: RunContext<S>): boolean {
+    return ctx.usesPods && ctx.task.id !== undefined && this.deps.cwdFor(ctx.task) !== ctx.task.workingDir && (!ctx.mixed || ctx.location !== LOCAL_TARGET);
+  }
+
+  /** The Ticket's diff and Harmonic's own git steps read the local worktree, so it follows each checkpoint. */
+  private async followCheckpoint(ctx: RunContext<S>): Promise<void> {
+    const { task, run } = ctx;
+    if (!this.podsHoldWork(ctx)) return;
+    const next = ctx.mover.then(async () => {
+      await this.pullRepos(task);
+      await this.deps.recordDiff?.(task, run);
+    });
+    ctx.mover = next.catch(() => undefined);
+    await bestEffort(() => next, { op: 'workflowEngine.followCheckpoint', level: 'warn', context: { taskId: task.id } });
   }
 
   private async moveTo(ctx: RunContext<S>, target: string): Promise<void> {
     if (target === ctx.location) return;
     const { task } = ctx;
-    const branch = this.ticketBranchOf(task);
-    const cwd = this.deps.cwdFor(task);
     if (ctx.location === LOCAL_TARGET) {
-      await Git.pushHeadToRemoteBranch(cwd, 'origin', branch);
+      await this.pushRepos(task);
     } else {
-      if (target === LOCAL_TARGET && (await Git.remoteBranchTip(cwd, 'origin', branch)) !== null) await Git.resetHardTo(cwd, await Git.fetchRemoteBranch(cwd, 'origin', branch));
+      if (target === LOCAL_TARGET) await this.pullRepos(task);
       await ctx.pod?.dispose();
       delete ctx.pod;
       delete ctx.podTarget;
@@ -562,7 +666,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       case 'artifact':
         return this.executeBranchAction(ctx, resolved.uses);
       default:
-        return this.execute(ctx.task, ctx.run, resolved, env, ctx.secrets, { pass: attempt, stepId: resolved.id, stepRunId }, pod);
+        return this.execute(ctx, resolved, env, { pass: attempt, stepId: resolved.id, stepRunId }, pod);
     }
   }
 
@@ -574,7 +678,8 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
         ctx.halted = true;
         return null;
       }
-      if (pod && result.outcome !== 'skipped') result = await this.checkpointed(pod, result, mask);
+      if (pod && result.outcome !== 'skipped') result = await this.checkpointed(ctx, pod, result, mask);
+      if (!pod && ctx.mixed && ctx.location === LOCAL_TARGET && result.outcome !== 'skipped') await this.recordLocalDiff(ctx);
       const lost = pod !== undefined && result.outcome !== 'pass' && result.outcome !== 'skipped' && (await pod.isLost());
       if (!lost && ownPod && ctx.pod && result.outcome !== 'skipped') result = await this.resyncWorkflowPod(ctx.pod, result, mask);
       return { result, lost };
@@ -613,17 +718,19 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     return { ...result, outcome: 'inconclusive', summary: mask(`workflow pod could not pick up the step's checkpoint: ${failure}`) };
   }
 
-  private async checkpointed(pod: PodSession, result: StepResult, mask: (text: string) => string): Promise<StepResult> {
-    let checkpoint;
+  private async checkpointed(ctx: RunContext<S>, pod: PodSession, result: StepResult, mask: (text: string) => string): Promise<StepResult> {
+    let checkpoint: StepCheckpoint;
     try {
       checkpoint = await pod.checkpoint();
     } catch (error) {
       checkpoint = { branch: '', sha: null, forced: false, unchanged: false, error: errorMessage(error) };
     }
-    const recorded = checkpoint.error === undefined ? checkpoint : { ...checkpoint, error: mask(checkpoint.error) };
+    if (pushedCommits(checkpoint)) await this.followCheckpoint(ctx);
+    const recorded = maskedCheckpoint(checkpoint, mask);
     const outputs = { ...result.outputs, checkpoint: recorded };
-    if (recorded.error === undefined || result.outcome !== 'pass') return { ...result, outputs };
-    return { ...result, outcome: 'inconclusive', summary: `checkpoint push failed: ${recorded.error}`, outputs };
+    const failure = checkpointFailure(recorded);
+    if (failure === null || result.outcome !== 'pass') return { ...result, outputs };
+    return { ...result, outcome: 'inconclusive', summary: `checkpoint push failed: ${failure}`, outputs };
   }
 
   private async runGroup(ctx: RunContext<S>, group: WorkflowStepDefinition, position: number, attempt: number | null): Promise<FailedStep | null> {
@@ -654,7 +761,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       const { route } = routed;
       const cwd = pod ? pod.repoDir : this.deps.cwdFor(task);
       const repos = this.checkouts(task, pod);
-      const prompt = buildWorkflowCriticPrompt(await this.renderPrompt(options.prompt, await this.promptFields(task, context, route, cwd), context), agent.prompts(), await repoRevisions(await this.basedCheckouts(task, pod)));
+      const prompt = buildWorkflowCriticPrompt(await this.renderPrompt(options.prompt, await this.promptFields(task, context, route, cwd), context), agent.prompts(), await repoRevisions(await this.basedCheckouts(ctx, pod), pod));
       await this.recordStepPrompt(ctx, stepRunId, route, prompt);
       const before = await markRepos(repos, pod);
       const dirtyBefore = await dirtyRepos(repos, pod);
@@ -676,16 +783,15 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
   }
 
   private recordedCheckouts(task: S, pod?: PodSession): RecordedCheckout[] {
-    if (pod) return [];
-    const cwd = this.deps.cwdFor(task);
+    const cwd = pod ? pod.repoDir : this.deps.cwdFor(task);
     return (task.repos ?? []).map((repo) => ({ ...repo, dir: join(cwd, repo.path) }));
   }
 
-  private async basedCheckouts(task: S, pod?: PodSession): Promise<RecordedCheckout[]> {
+  private async basedCheckouts({ task, usesPods }: RunContext<S>, pod?: PodSession): Promise<RecordedCheckout[]> {
     const recorded = this.recordedCheckouts(task, pod);
-    if (recorded.length <= 1 || this.deps.cwdFor(task) === task.workingDir) return recorded;
+    if (pod || recorded.length <= 1 || this.deps.cwdFor(task) === task.workingDir) return recorded;
     const based: RecordedCheckout[] = [];
-    for (const { dir, ...repo } of recorded) based.push({ ...(await this.worktreeFork(task, repo, dir)), dir });
+    for (const { dir, ...repo } of recorded) based.push({ ...(await this.worktreeFork(task, repo, dir, usesPods)), dir });
     return based;
   }
 
@@ -696,19 +802,21 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
   }
 
   /** A rebase moves the fork point past the recorded base, so it is read from the worktree. */
-  private async worktreeFork(task: S, repo: TaskRepo, dir: string): Promise<TaskRepo> {
+  private async worktreeFork(task: S, repo: TaskRepo, dir: string, usesPods: boolean): Promise<TaskRepo> {
     const baseBranch = await this.worktreeBaseBranch(task, repo);
-    return { path: repo.path, baseBranch, baseOid: await Git.mergeBase(dir, baseBranch, 'HEAD') };
+    return { path: repo.path, baseBranch, baseOid: await Git.forkPoint(dir, 'HEAD', await baseRefs(dir, baseBranch, usesPods)) };
   }
 
-  private async changedChildRepos(task: S, branch: string): Promise<{ path: string; baseBranch: string; commits: number }[]> {
+  private async changedChildRepos(ctx: RunContext<S>, branch: string): Promise<{ path: string; baseBranch: string; commits: number }[]> {
+    const { task } = ctx;
     const cwd = this.deps.cwdFor(task);
     const changed: { path: string; baseBranch: string; commits: number }[] = [];
     if (cwd === task.workingDir) return changed;
     for (const repo of task.repos ?? []) {
       if (repo.path === HOME_REPO_PATH) continue;
       const baseBranch = await this.worktreeBaseBranch(task, repo);
-      const commits = await Git.commitCount(join(cwd, repo.path), 'HEAD', branch, '--not', baseBranch);
+      const dir = join(cwd, repo.path);
+      const commits = await Git.commitCount(dir, 'HEAD', branch, '--not', ...(await baseRefs(dir, baseBranch, ctx.usesPods)));
       if (commits > 0) changed.push({ path: repo.path, baseBranch, commits });
     }
     return changed;
@@ -817,42 +925,20 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     const cwd = this.deps.cwdFor(task);
     if (cwd === task.workingDir) return { outcome: 'pass', summary: 'the Ticket works in place', stdout: '', exitCode: null, output: '' };
     const repos: TaskRepo[] = task.repos ?? [{ path: HOME_REPO_PATH, baseBranch: null, baseOid: null }];
-    const rebasedOnto: string[] = [];
-    let baseSha = '';
-    for (const repo of repos) {
-      const isHome = repo.path === HOME_REPO_PATH;
-      const dir = join(cwd, repo.path);
-      const baseOid = await Git.revParse(join(task.workingDir, repo.path), await this.worktreeBaseBranch(task, repo));
-      if (isHome) baseSha = baseOid;
-      const rebased = await Git.rebaseOnto(dir, baseOid);
-      if (rebased.ok) {
-        rebasedOnto.push(isHome ? baseOid : `${baseOid} in ${repo.path}`);
-        continue;
-      }
-      const detail = mask(rebased.detail);
-      const named = repos.length === 1 ? '' : isHome ? ' in the Home Repo' : ` in Child Repo ${repo.path}`;
-      if (!rebased.conflict) return { outcome: 'inconclusive', summary: named ? `rebase failed${named}: ${detail}` : detail, stdout: '', exitCode: null, output: detail, outputs: { baseSha, conflictedFiles: [] } };
-      const files = await Git.conflictedFiles(dir);
-      const where = files.join(', ') || 'the working copy';
-      return {
-        outcome: 'conflict',
-        summary: named ? `rebase conflict${named}: ${where}` : `rebase conflict in ${where}`,
-        stdout: '',
-        exitCode: null,
-        output: detail,
-        outputs: { baseSha, conflictedFiles: isHome ? files : files.map((file) => `${repo.path}/${file}`) },
-      };
-    }
-    return { outcome: 'pass', summary: `rebased onto ${rebasedOnto.join(', ')}`, stdout: '', exitCode: 0, output: '', outputs: { baseSha, conflictedFiles: [] } };
+    return rebaseStep(await this.rebaseRepos(task, cwd, repos), repos.length > 1, mask);
   }
 
-  private async rebaseInPod(pod: PodSession, mask: (text: string) => string): Promise<StepResult> {
-    const rebased = await pod.rebase();
-    if (rebased.ok) return { outcome: 'pass', summary: `rebased onto ${rebased.baseSha}`, stdout: '', exitCode: 0, output: '', outputs: { baseSha: rebased.baseSha, conflictedFiles: [] } };
-    const detail = mask(rebased.detail);
-    const outputs = { ...(rebased.baseSha === null ? {} : { baseSha: rebased.baseSha }), conflictedFiles: rebased.conflictedFiles };
-    if (!rebased.conflict) return { outcome: 'inconclusive', summary: detail, stdout: '', exitCode: null, output: detail, outputs };
-    return { outcome: 'conflict', summary: `rebase conflict in ${rebased.conflictedFiles.join(', ') || 'the working copy'}`, stdout: '', exitCode: null, output: detail, outputs };
+  private async rebaseRepos(task: S, cwd: string, repos: readonly TaskRepo[]): Promise<ReposRebase> {
+    const rebased: RebasedRepo[] = [];
+    for (const repo of repos) {
+      const { path } = repo;
+      const dir = join(cwd, path);
+      const baseSha = await Git.revParse(join(task.workingDir, path), await this.worktreeBaseBranch(task, repo));
+      const result = await Git.rebaseOnto(dir, baseSha);
+      if (!result.ok) return { ok: false, rebased, path, conflict: result.conflict, detail: result.detail, baseSha, conflictedFiles: result.conflict ? await Git.conflictedFiles(dir) : [] };
+      rebased.push({ path, baseSha });
+    }
+    return { ok: true, rebased };
   }
 
   private async runInPod(pod: PodSession, step: WorkflowStepDefinition, env: Record<string, string>, mask: (text: string) => string): Promise<StepResult> {
@@ -862,7 +948,8 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     return { outcome: verdict.verdict, summary: mask(verdict.summary), stdout: mask(result.stdout), exitCode: result.code, output: mask(output) };
   }
 
-  private async executeBranchAction({ task, run, usesPods }: RunContext<S>, action: 'merge' | 'artifact'): Promise<StepResult> {
+  private async executeBranchAction(ctx: RunContext<S>, action: 'merge' | 'artifact'): Promise<StepResult> {
+    const { task, run } = ctx;
     const done = (outcome: WorkflowStepOutcome, summary: string, outputs?: Partial<WorkflowStepOutputs>): StepResult => ({
       outcome,
       summary,
@@ -876,9 +963,10 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       return inPlace ? done('pass', 'the Ticket works in place') : done('inconclusive', 'the Ticket has no branch');
     }
     if (action === 'artifact') return done('pass', `kept branch ${run.branch} as an artifact`, { branch: run.branch });
+    if (this.podsHoldWork(ctx)) await this.pullRepos(task);
     const stray = await this.childReposWithCommitsOffBranch(task, run.branch);
     if (stray.length > 0) return done('fail', strayCommits(stray, run.branch));
-    const unmergeable = usesPods ? await this.changedChildRepos(task, run.branch) : [];
+    const unmergeable = ctx.usesPods ? await this.changedChildRepos(ctx, run.branch) : [];
     if (unmergeable.length > 0) {
       const named = unmergeable.map(({ path, commits }) => `${path} (${commits} ${commits === 1 ? 'commit' : 'commits'})`).join(', ');
       return done('fail', `with a Kubernetes step, merge publishes only the Home Repo, but these Child Repos have commits on ${run.branch}: ${named}. Nothing was published`);
@@ -903,12 +991,13 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       if (branch == null || baseBranch == null) return inconclusiveStep('the Ticket has no branch', mask);
       if (!this.deps.openPullRequests) return inconclusiveStep('open-pr is not available', mask);
       const cwd = this.deps.cwdFor(task);
+      if (this.podsHoldWork(ctx)) await this.pullRepos(task);
       const stray = await this.childReposWithCommitsOffBranch(task, branch);
       if (stray.length > 0) return { ...inconclusiveStep(strayCommits(stray, branch), mask), outcome: 'fail' };
-      const children = await this.changedChildRepos(task, branch);
-      const pushed = ctx.mixed || ctx.location !== LOCAL_TARGET;
-      const homeChanged = pushed || children.length === 0 || (await Git.commitCount(cwd, branch, '--not', baseBranch)) > 0;
-      const repos = [...(homeChanged ? [{ path: HOME_REPO_PATH, baseBranch, pushed }] : []), ...children.map((child) => ({ path: child.path, baseBranch: child.baseBranch, pushed: false }))];
+      const children = await this.changedChildRepos(ctx, branch);
+      const pushed = ctx.usesPods;
+      const homeChanged = children.length === 0 || (await Git.commitCount(cwd, branch, '--not', ...(await baseRefs(cwd, baseBranch, ctx.usesPods)))) > 0;
+      const repos = [...(homeChanged ? [{ path: HOME_REPO_PATH, baseBranch, pushed }] : []), ...children.map((child) => ({ path: child.path, baseBranch: child.baseBranch, pushed }))];
       return pullRequestsStep(await this.deps.openPullRequests(task, run, repos), (task.repos ?? []).length > 1, mask);
     } catch (error) {
       return inconclusiveStep(errorMessage(error), mask);
@@ -935,7 +1024,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       const cwd = pod ? pod.repoDir : this.deps.cwdFor(task);
       const fields = await this.promptFields(task, context, route, cwd);
       const opening = options.prompt === undefined ? await this.deps.agent.resolvePrompt(task.prompt) : await this.renderPrompt(options.prompt, fields, context);
-      const prompt = withChildRepos(opening, this.deps.agent.prompts(), await this.basedCheckouts(task, pod));
+      const prompt = withChildRepos(opening, this.deps.agent.prompts(), await this.basedCheckouts(ctx, pod));
       await this.recordStepPrompt(ctx, stepRunId, route, prompt);
       return await this.driveAgentTurns({ ctx, step, stepRunId, pass, pod, route, cwd }, options, fields, prompt);
     } catch (error) {
@@ -1016,13 +1105,28 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     return { outcome: verdict.verdict, summary: mask(verdict.summary), stdout: mask(result.stdout), exitCode: result.code, output: mask(result.output) };
   }
 
-  private async mergedRepos({ task, run, usesPods }: RunContext<S>, homeBranch: string): Promise<{ bases: BaseCheckout; changed: string[] }> {
+  private async mergedRepos(ctx: RunContext<S>, homeBranch: string): Promise<{ bases: BaseCheckout; changed: string[] }> {
+    const { task, run, usesPods } = ctx;
     const homeDir = task.workingDir;
     if (usesPods && run.branch != null) {
       // A pod's work merges on the remote, so the local branches never move.
       const homeBase = await Git.fetchRemoteBranch(homeDir, 'origin', homeBranch);
       const tip = await Git.fetchRemoteBranch(homeDir, 'origin', run.branch);
-      return { bases: { homeDir, homeBase, children: [] }, changed: (await branchChanged(homeDir, homeBase, tip)) ? [HOME_REPO_PATH] : [] };
+      const changed = (await branchChanged(homeDir, [homeBase], tip)) ? [HOME_REPO_PATH] : [];
+      const children: { path: string; base: string }[] = [];
+      for (const repo of task.repos ?? []) {
+        const { path } = repo;
+        if (path === HOME_REPO_PATH) continue;
+        const dir = join(homeDir, path);
+        assertOwnRepo(path, dir);
+        await namingChildRepo(path, async () => {
+          const base = await Git.fetchRemoteBranch(dir, 'origin', await this.worktreeBaseBranch(task, repo));
+          children.push({ path, base });
+          const pushed = await Git.remoteBranchTip(dir, 'origin', run.branch!);
+          if (pushed !== null && (await branchChanged(dir, [base], await Git.fetchRemoteBranch(dir, 'origin', run.branch!)))) changed.push(path);
+        });
+      }
+      return { bases: { homeDir, homeBase, children }, changed };
     }
     const children: { path: string; base: string }[] = [];
     await forEachYielding(task.repos ?? [], async (repo) => {
@@ -1033,17 +1137,17 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     });
     const bases = { homeDir, homeBase: homeBranch, children };
     const { branch } = run;
-    if (branch == null) return { bases, changed: await this.changedRepos(task) };
-    const changed = await changedAmong([{ path: HOME_REPO_PATH, base: homeBranch }, ...children].map((repo) => ({ ...repo, dir: join(homeDir, repo.path) })), ({ dir, base }) => branchChanged(dir, base, branch));
+    if (branch == null) return { bases, changed: await this.changedRepos(ctx) };
+    const changed = await changedAmong([{ path: HOME_REPO_PATH, base: homeBranch }, ...children].map((repo) => ({ ...repo, dir: join(homeDir, repo.path) })), ({ dir, base }) => branchChanged(dir, [base], branch));
     return { bases, changed };
   }
 
-  private async changedRepos(task: S, pod?: PodSession): Promise<string[]> {
-    if (pod) return (await pod.hasChanges()) ? [HOME_REPO_PATH] : [];
+  private async changedRepos({ task, usesPods }: RunContext<S>, pod?: PodSession): Promise<string[]> {
+    if (pod) return (await pod.repoStates()).filter(({ baseOid, headOid, dirty }) => dirty || headOid !== baseOid).map(({ path }) => path);
     const recorded = this.recordedCheckouts(task);
     if (this.deps.cwdFor(task) === task.workingDir && recorded.length > 0) return changedAmong(recorded, ({ dir, baseOid }) => changedSince(dir, baseOid));
     const repos: RecordedCheckout[] = recorded.length > 0 ? recorded : [{ path: HOME_REPO_PATH, baseBranch: null, baseOid: null, dir: this.deps.cwdFor(task) }];
-    return changedAmong(repos, async (repo) => (await branchChanged(repo.dir, await this.worktreeBaseBranch(task, repo), 'HEAD')) || (await Git.isDirty(repo.dir)));
+    return changedAmong(repos, async (repo) => (await branchChanged(repo.dir, await baseRefs(repo.dir, await this.worktreeBaseBranch(task, repo), usesPods), 'HEAD')) || (await Git.isDirty(repo.dir)));
   }
 
   private async cleanup(task: S, run: AttemptRow): Promise<StepResult> {
@@ -1100,17 +1204,18 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     };
   }
 
-  private async execute(task: S, run: AttemptRow, step: WorkflowStepDefinition, env: Record<string, string>, secrets: string[], ref: StepRunArchiveRef, pod?: PodSession): Promise<StepResult> {
-    const mask = (text: string): string => maskSecrets(text, secrets);
+  private async execute(ctx: RunContext<S>, step: WorkflowStepDefinition, env: Record<string, string>, ref: StepRunArchiveRef, pod?: PodSession): Promise<StepResult> {
+    const { task, run } = ctx;
+    const mask = maskerFor(ctx.secrets);
     try {
-      if (step.uses === 'rebase') return await (pod ? this.rebaseInPod(pod, mask) : this.rebase(task, mask));
+      if (step.uses === 'rebase') return (pod ? rebaseStep(await pod.rebase(), (task.repos ?? []).length > 1, mask) : await this.rebase(task, mask));
       if (step.uses === 'verify') return { outcome: 'pass', summary: 'no verification commands configured', stdout: '', exitCode: null, output: '' };
       if (step.uses === 'cleanup') return await this.cleanup(task, run);
       if (step.uses === 'comment' || step.uses === 'close-ticket') return await this.trackerAction(task, step);
       if (step.run === undefined) {
         return { outcome: 'inconclusive', summary: 'action not yet supported', stdout: '', exitCode: null, output: '' };
       }
-      const withChanged = { ...env, ...changedReposEnv(await this.changedRepos(task, pod)) };
+      const withChanged = { ...env, ...changedReposEnv(await this.changedRepos(ctx, pod)) };
       const command: VerificationCommand = { id: step.id, command: 'sh', args: ['-c', step.run], env: withChanged, timeoutSeconds: DEFAULT_RUN_TIMEOUT_SECONDS };
       return await (pod ? this.runInPod(pod, step, withChanged, mask) : this.runGuarded(task, run, command, ref, mask));
     } catch (error) {
@@ -1140,7 +1245,7 @@ function resolveStep(step: WorkflowStepDefinition, context: ExpressionContext): 
 
 async function isDirty(cwd: string, pod?: PodSession): Promise<boolean> {
   if (!pod) return Git.isDirty(cwd);
-  const result = await pod.run('git status --porcelain', {}, POD_GIT_TIMEOUT_MS);
+  const result = await pod.run('git status --porcelain', {}, POD_GIT_TIMEOUT_MS, cwd);
   if (result.code !== 0) throw new Error(`git status failed in the pod: ${result.stderr.trim()}`);
   return result.stdout.trim().length > 0;
 }
@@ -1168,7 +1273,7 @@ printf '%s\\n%s\\n%s\\n%s\\n' "$head" "$branch" "$oid" "$commits"`;
 
 async function markGit(cwd: string, pod?: PodSession): Promise<GitMark> {
   if (pod) {
-    const result = await pod.run(POD_MARK_SCRIPT, {}, POD_GIT_TIMEOUT_MS);
+    const result = await pod.run(POD_MARK_SCRIPT, {}, POD_GIT_TIMEOUT_MS, cwd);
     if (result.code !== 0) throw new Error(`git failed in the pod: ${result.stderr.trim()}`);
     const [head = '', branch = '', oid = '', commits = '0'] = result.stdout.split('\n');
     return { head, branch, branchOid: oid === '' ? null : oid, commits: Number(commits) };

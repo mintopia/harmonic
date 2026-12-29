@@ -4,6 +4,7 @@ import { HOME_REPO_PATH, type AttemptRepoDiff, type AttemptRow, type TaskRepo, t
 import { parseUnifiedDiff, type DiffFile } from '../domain/unified-diff.js';
 import { orFallback } from '../error-handling.js';
 import { forEachYielding } from '../reliability/yield.js';
+import { baseRefs } from './changed-repos.js';
 import { Git } from './git.js';
 import { attemptDiffFiles, attemptDiffStat } from './worktree-diff.js';
 
@@ -37,19 +38,23 @@ function repoDir(task: DiffTask, path: string): string {
 const baseRevision = (dir: string, baseOid: string | null): Promise<string> => (baseOid === null ? Git.emptyTreeOid(dir) : Promise.resolve(baseOid));
 
 /** An earlier Attempt may already have merged the branch, so its fork is read from the base as it was before that merge. */
-async function branchFork(dir: string, baseBranch: string, headOid: string): Promise<string> {
-  const mergeOid = await Git.taskMergeCommit(dir, baseBranch, headOid);
-  return Git.mergeBase(dir, mergeOid === null ? baseBranch : `${mergeOid}^1`, headOid);
+async function branchFork(dir: string, baseBranch: string, headOid: string, ranInPod: boolean): Promise<string> {
+  const bases: string[] = [];
+  for (const base of await baseRefs(dir, baseBranch, ranInPod)) {
+    const mergeOid = await Git.taskMergeCommit(dir, base, headOid);
+    bases.push(mergeOid === null ? base : `${mergeOid}^1`);
+  }
+  return Git.forkPoint(dir, headOid, bases);
 }
 
-async function snapshotRepo(task: DiffTask, branch: string | null, repo: TaskRepo, earlier: AttemptRepoDiff | undefined): Promise<AttemptRepoDiff> {
+async function snapshotRepo(task: DiffTask, branch: string | null, repo: TaskRepo, earlier: AttemptRepoDiff | undefined, ranInPod: boolean): Promise<AttemptRepoDiff> {
   const dir = repoDir(task, repo.path);
   const direct = task.isolationMode !== 'worktree';
   const headOid = direct ? await Git.headOid(dir) : await Git.revParse(dir, branch!);
   const unchangedSinceEarlier = earlier !== undefined && earlier.stat !== null && earlier.headOid === headOid;
   // Once merged, the branch no longer shows what it added, so recomputing would lose the diff.
   if (unchangedSinceEarlier) return earlier;
-  const baseOid = direct ? repo.baseOid : await branchFork(dir, repo.baseBranch!, headOid!);
+  const baseOid = direct ? repo.baseOid : await branchFork(dir, repo.baseBranch!, headOid!, ranInPod);
   const stat = headOid === null || headOid === baseOid ? '' : await Git.numstatRange(dir, await baseRevision(dir, baseOid), headOid);
   return { path: repo.path, baseBranch: repo.baseBranch, baseOid, headOid, stat };
 }
@@ -63,11 +68,11 @@ async function mapRepos<R extends { path: string }, T>(task: DiffTask, attempt: 
   return results;
 }
 
-export async function snapshotRepoDiffs(task: DiffTask, attempt: DiffAttempt): Promise<AttemptRepoDiff[] | null> {
+export async function snapshotRepoDiffs(task: DiffTask, attempt: DiffAttempt, ranInPod = false): Promise<AttemptRepoDiff[] | null> {
   const repos = spannedRepos(task);
   if (!repos) return null;
   const earlier = new Map(attempt.repoDiffs?.map((repo) => [repo.path, repo]));
-  return mapRepos(task, attempt, repos, 'repoDiffs.snapshot', (repo) => snapshotRepo(task, attempt.branch, repo, earlier.get(repo.path)), (repo) => earlier.get(repo.path) ?? { ...repo, headOid: null, stat: null });
+  return mapRepos(task, attempt, repos, 'repoDiffs.snapshot', (repo) => snapshotRepo(task, attempt.branch, repo, earlier.get(repo.path), ranInPod), (repo) => earlier.get(repo.path) ?? { ...repo, headOid: null, stat: null });
 }
 
 type DiffSource = { kind: 'frozen'; repos: AttemptRepoDiff[] } | { kind: 'live'; repos: TaskRepo[] } | { kind: 'none' };

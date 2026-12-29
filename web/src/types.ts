@@ -82,6 +82,14 @@ export interface TaskWorkflowVars {
   snapshot: Record<string, string | number | boolean> | null;
 }
 
+export interface ChildRepoCheckpoint {
+  path: string;
+  sha: string | null;
+  forced: boolean;
+  files?: number;
+  error?: string;
+}
+
 export interface StepCheckpoint {
   branch: string;
   sha: string | null;
@@ -89,6 +97,7 @@ export interface StepCheckpoint {
   unchanged?: boolean;
   files?: number;
   error?: string;
+  childRepos?: ChildRepoCheckpoint[];
 }
 
 export type StepRunKind = 'rebase' | 'agent' | 'check' | 'critic' | 'publish' | 'tracker' | 'cleanup' | 'marker';

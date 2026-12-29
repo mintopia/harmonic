@@ -2,7 +2,7 @@ import { useMemo, useState, type ReactNode } from 'react';
 import { api } from '../../api';
 import { useLiveEffect } from '../../useLiveEffect';
 import type { AttemptLogEvent, AttemptSummary, GuardrailEvent, StepRun, TaskExecution, WorkflowStepsResponse } from '../../types';
-import { checkpointView, stepTarget } from '../../step-target-model';
+import { checkpointViews, stepTarget } from '../../step-target-model';
 import { criticVerdictWord, defaultOpenKey, eventsForStepRun, iconKind, isFailed, passTone, rowSummary, stepRunElapsedMs, type IconKind, type PassTone, type StepRowModel } from '../../step-run-model';
 import { harnessLabel, pullRequestLabel } from '../../task-detail-model';
 import { promptSentCount, stepRunPromptLocator } from '../../resolved-prompt-model';
@@ -277,10 +277,16 @@ function LinkBody({ step }: { step: StepRun }) {
 }
 
 function RowBody({ step, ctx }: { step: StepRun; ctx: StepRunContext }) {
-  const checkpoint = checkpointView(step);
+  const checkpoints = checkpointViews(step);
   return (
     <div className="border-t border-hairline px-3.5 pb-4 pt-3">
-      {checkpoint && <CheckpointLine view={checkpoint} className="mb-2 pl-0" />}
+      {checkpoints.length > 0 && (
+        <div className="mb-2 flex flex-col gap-1">
+          {checkpoints.map((view) => (
+            <CheckpointLine key={view.repoPath ?? ''} view={view} className="pl-0" />
+          ))}
+        </div>
+      )}
       {step.kind === 'agent' ? <AgentBody step={step} ctx={ctx} /> : step.kind === 'critic' ? <CriticBody step={step} ctx={ctx} /> : step.kind === 'check' ? <CheckBody step={step} /> : <LinkBody step={step} />}
     </div>
   );
