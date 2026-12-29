@@ -240,12 +240,12 @@ describe('Session retirement (issue #148)', () => {
       const run = await runForSession(s.id);
       await runs.update(run.id, { state: 'passed' });
       await sessions.beginRetiring(s.id, 'merged', now);
-      const retired: [number, { worktree: string; error?: string }][] = [];
-      const coord = new SessionRetirementCoordinator(sessions, runs, vi.fn(async () => {}), cfg, () => now, (r, info) => retired.push([r.id, info]));
+      const retired: unknown[] = [];
+      const coord = new SessionRetirementCoordinator(sessions, runs, vi.fn(async () => {}), cfg, () => now, (r, worktree, outcome) => retired.push([r.id, worktree, outcome]));
 
       await coord.drain(now);
 
-      expect(retired).toEqual([[run.id, { worktree: 'run-1' }]]);
+      expect(retired).toEqual([[run.id, 'run-1', { kind: 'removed' }]]);
     });
 
     it('notifies onRetired with the failure — a removal failure is never recorded as a clean removal', async () => {
@@ -254,15 +254,15 @@ describe('Session retirement (issue #148)', () => {
       const run = await runForSession(s.id);
       await runs.update(run.id, { state: 'passed' });
       await sessions.beginRetiring(s.id, 'merged', now);
-      const retired: [number, { worktree: string; error?: string }][] = [];
+      const retired: unknown[] = [];
       const removeWorktree = vi.fn(async () => {
         throw new Error('worktree already gone');
       });
-      const coord = new SessionRetirementCoordinator(sessions, runs, removeWorktree, cfg, () => now, (r, info) => retired.push([r.id, info]));
+      const coord = new SessionRetirementCoordinator(sessions, runs, removeWorktree, cfg, () => now, (r, worktree, outcome) => retired.push([r.id, worktree, outcome]));
 
       await coord.drain(now);
 
-      expect(retired).toEqual([[run.id, { worktree: 'run-1', error: 'worktree already gone' }]]);
+      expect(retired).toEqual([[run.id, 'run-1', { kind: 'failed', error: 'worktree already gone' }]]);
       expect((await sessions.get(s.id)).status).toBe('retired');
     });
 
@@ -276,11 +276,11 @@ describe('Session retirement (issue #148)', () => {
       const removeWorktree = vi.fn(async () => {
         throw new WorktreeKeptError('/wt/run-1', [{ path: 'vendor/lib', reason: '1 unpushed commit' }]);
       });
-      const coord = new SessionRetirementCoordinator(sessions, runs, removeWorktree, cfg, () => now, (_r, info) => retired.push(info));
+      const coord = new SessionRetirementCoordinator(sessions, runs, removeWorktree, cfg, () => now, (r, worktree, outcome) => retired.push([r.id, worktree, outcome]));
 
       await coord.drain(now);
 
-      expect(retired).toEqual([{ worktree: 'run-1', kept: 'vendor/lib (1 unpushed commit)' }]);
+      expect(retired).toEqual([[run.id, 'run-1', { kind: 'kept', clones: 'vendor/lib (1 unpushed commit)' }]]);
       expect((await sessions.get(s.id)).status).toBe('retired');
     });
 

@@ -163,15 +163,20 @@ describe('a Task worktree holding a clone the agent made (#1051)', () => {
     await expect(reconciler.reconcile()).resolves.toEqual({ removed: 1, recreated: 0, flagged: 0 });
   });
 
-  it('is not reclaimed by the Epic worktree pool after a crash', async () => {
+  it('is reset and reused by the next run of its Epic, clone untouched', async () => {
     const f = fixture();
     git(f.repo, 'branch', 'epic/42');
-    const crashed = await new EpicWorktreePool({ workspaceId: 1, worktreesDir: f.managedRoot }).acquire(f.repo, trackerRef('42'));
-    const clone = join(crashed, 'vendor', 'lib');
+    const acquire = () => new EpicWorktreePool({ workspaceId: 1, worktreesDir: f.managedRoot }).acquire(f.repo, trackerRef('42'));
+    const left = await acquire();
+    const clone = join(left, 'vendor', 'lib');
     execFileSync('git', ['clone', '-q', `file://${f.upstream}`, clone], { stdio: 'ignore' });
-    commit(clone, 'work.txt');
+    const oid = commit(clone, 'work.txt');
+    writeFileSync(join(left, 'app.txt'), 'half-finished edit');
+    writeFileSync(join(left, 'stray.txt'), 'stray');
 
-    await expect(new EpicWorktreePool({ workspaceId: 1, worktreesDir: f.managedRoot }).acquire(f.repo, trackerRef('42'))).rejects.toThrow('vendor/lib (1 unpushed commit)');
-    expect(existsSync(join(clone, 'work.txt'))).toBe(true);
+    expect(await acquire()).toBe(left);
+    expect(git(left, 'status', '--porcelain')).toBe('');
+    expect(git(left, 'branch', '--show-current')).toBe('epic/42');
+    expect(git(clone, 'cat-file', '-t', oid)).toBe('commit');
   });
 });

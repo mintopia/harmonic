@@ -37,12 +37,7 @@ const lines = (output: string): string[] => output.split('\n').filter((line) => 
 const counted = (count: number, singular: string, plural: string): string[] =>
   count === 0 ? [] : [`${count} ${count === 1 ? singular : plural}`];
 
-/**
- * Repositories inside `worktreePath` with commits on no remote, stashes or
- * uncommitted files. Only a `.git` directory marks one: Harmonic's own
- * worktrees and submodules have a `.git` file. Anything that cannot be read is
- * reported rather than skipped, so a caller never deletes work it could not see.
- */
+/** Only a `.git` directory marks a clone: Harmonic's own worktrees and submodules have a `.git` file. Unreadable ones are reported, not skipped. */
 export async function findUnsavedClones(worktreePath: string, runGit: RunGit): Promise<UnsavedClone[]> {
   if (!existsSync(worktreePath)) return [];
   let clones: string[];
@@ -54,7 +49,7 @@ export async function findUnsavedClones(worktreePath: string, runGit: RunGit): P
   const unsaved: UnsavedClone[] = [];
   await forEachYielding(clones, async (clone) => {
     const reason = await unsavedReason(clone, runGit).catch(() => 'git could not read it');
-    if (reason !== null) unsaved.push({ path: relative(worktreePath, clone), reason });
+    if (reason !== null) unsaved.push({ path: relative(worktreePath, clone) || '.', reason });
   });
   return unsaved;
 }

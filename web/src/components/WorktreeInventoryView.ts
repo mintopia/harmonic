@@ -35,7 +35,6 @@ function subjectLabel(worktree: WorktreeInventoryEntry): string {
   return worktree.subject.kind === 'task' ? `Task ${worktree.subject.taskId}: ${worktree.subject.title}` : `${epicLabel(worktree.subject.epicRef)}: ${worktree.subject.title}`;
 }
 
-/** What a forced cleanup would discard. */
 interface UnsavedWork {
   files: string[];
   clones: UnsavedClone[];

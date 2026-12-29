@@ -355,6 +355,14 @@ export const Git = {
       rmSync(worktreePath, { recursive: true, force: true });
     }),
 
+  /** Put `worktreePath` back on `branch`'s tip with no local changes. `clean -fd` leaves repositories cloned inside it alone. */
+  resetWorktree: (dir: string, worktreePath: string, branch: string) =>
+    withRepoLock(dir, async () => {
+      await git(worktreePath, 'reset', '--hard');
+      await git(worktreePath, 'checkout', '--force', branch);
+      await git(worktreePath, 'clean', '-fd');
+    }),
+
   /** Deregister worktrees whose directory is gone, e.g. after a caller force-removed one from disk without going through `removeWorktree`. */
   pruneWorktrees: (dir: string) => withRepoLock(dir, () => git(dir, 'worktree', 'prune')),
 

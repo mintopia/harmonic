@@ -54,8 +54,8 @@ function parseTaskId(name: string): number | null {
 /**
  * Boot/periodic worktree reconciliation. A live Task's worktree is recreated
  * when missing; a terminal Task's clean worktree is removed; anything dirty,
- * unreadable, unrecognized, or holding a clone with unsaved work is left on disk for the inventory to surface to
- * an operator. Only paths under the managed worktree root are ever touched.
+ * unreadable, unrecognized, or holding unsaved clones is left on disk for the
+ * inventory to surface to an operator. Only paths under the managed worktree root are ever touched.
  */
 export class WorktreeReconciler {
   private readonly managedRoot: string;

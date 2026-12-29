@@ -38,14 +38,24 @@ export class EpicWorktreePool {
         level: 'debug',
         context: { workspaceId: this.deps.workspaceId, epicRef, path },
       });
-      await Git.removeWorktree(repoDir, path).catch((error: unknown) => {
-        if (error instanceof WorktreeKeptError) throw error;
-        rmSync(path, { recursive: true, force: true });
-      });
-      await Git.addWorktreeCheckout(repoDir, path, integrationBranchName(epicRef));
+      await this.reclaim(repoDir, path, integrationBranchName(epicRef));
     }
     this.paths.set(epicRef, path);
     return path;
+  }
+
+  private async reclaim(repoDir: string, path: string, branch: string): Promise<void> {
+    try {
+      await Git.removeWorktree(repoDir, path);
+    } catch (error) {
+      if (error instanceof WorktreeKeptError) {
+        if (!(await Git.isValidWorktree(repoDir, path))) throw error;
+        await Git.resetWorktree(repoDir, path, branch);
+        return;
+      }
+      rmSync(path, { recursive: true, force: true });
+    }
+    await Git.addWorktreeCheckout(repoDir, path, branch);
   }
 
   async release(repoDir: string, epicRef: TrackerRef): Promise<void> {

@@ -207,7 +207,12 @@ export class WorkspaceProvisioner {
     mkdirSync(this.deps.worktreesDir, { recursive: true });
 
     if (existsSync(path) && !(await Git.isValidWorktree(task.workingDir, path))) {
-      await Git.discardOrphanWorktree(task.workingDir, path);
+      try {
+        await Git.discardOrphanWorktree(task.workingDir, path);
+      } catch (err) {
+        await this.record(run, notRemovedEvent(worktree, err));
+        throw err;
+      }
       await this.record(run, { event: 'worktree-discarded', worktree });
     }
 
