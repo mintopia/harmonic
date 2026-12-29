@@ -4,10 +4,10 @@ import type { MergeStepEvent } from './merge-progress-model.js';
 import type { EpicWorkflowRef, Task , TrackerRef } from './types.js';
 
 /** Mirrors `EpicBranchStep` in `src/domain/epic-merge-events.ts`; an
- * integration-branch cut observed outside a merge. */
+ * integration-branch cut observed outside a merge. `repo` is set for a Child Repo's branch only. */
 export type EpicBranchStep =
-  | { step: 'branch-created'; branch: string; fromBranch: string; oid: string }
-  | { step: 'branch-create-failed'; branch: string; fromBranch: string; error: string };
+  | { step: 'branch-created'; branch: string; fromBranch: string; oid: string; repo?: string }
+  | { step: 'branch-create-failed'; branch: string; fromBranch: string; error: string; repo?: string };
 
 export type EpicExportStep =
   | { step: 'export-built'; disposition: string; name: string; bytes: number; partial: boolean }
@@ -302,16 +302,15 @@ const INTEGRATION_STEP_LABELS: Record<IntegrationStepKey, string> = {
 
 const INTEGRATION_STEP_ORDER: readonly IntegrationStepKey[] = ['verify', 'merge', 'check', 'retire'];
 
-const FINISHED_SUBLABELS: Record<IntegrationStepKey, string> = {
+const FINISHED_SUBLABELS: Record<Exclude<IntegrationStepKey, 'merge'>, string> = {
   verify: 'passed',
-  merge: 'into develop',
   check: 'green',
   retire: 'branch removed',
 };
 
 /**
  * The whole-Epic integration pipeline (verify → merge into
- * develop → post-merge check → retire) projected onto the read DTO. The DTO
+ * its base → post-merge check → retire) projected onto the read DTO. The DTO
  * carries a positive signal only for the first two steps — `verification.status`
  * and `integrate.inFlight` — so `check`/`retire` stay `pending` until the Epic
  * integrates and drops off the list. A held integrate marks the current step
@@ -374,6 +373,7 @@ export function epicLifecycleSteps(epic: Epic): EpicStage[] {
   const configured = epic.verification.configured;
   const verification = epic.verification.status;
   const verified = verification === 'pass' || !configured;
+  const intoBase = `into ${epic.baseBranch ?? 'base'}`;
 
   const build: EpicStage = {
     key: 'build',
@@ -384,7 +384,7 @@ export function epicLifecycleSteps(epic: Epic): EpicStage[] {
 
   const gate: EpicStage[] = INTEGRATION_STEP_ORDER.map((key): EpicStage => {
     const label = INTEGRATION_STEP_LABELS[key];
-    if (finished) return { key, label, sublabel: FINISHED_SUBLABELS[key], state: 'done' };
+    if (finished) return { key, label, sublabel: key === 'merge' ? intoBase : FINISHED_SUBLABELS[key], state: 'done' };
     const disabled = key === 'verify' && !configured;
     const sublabel =
       key === 'verify'
@@ -398,7 +398,7 @@ export function epicLifecycleSteps(epic: Epic): EpicStage[] {
         : key === 'merge'
           ? held != null
             ? `held — ${held}`
-            : 'into develop'
+            : intoBase
           : key === 'check'
             ? 'revert on red'
             : 'cleanup';

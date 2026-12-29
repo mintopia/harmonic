@@ -42,13 +42,12 @@ import { ChildRepoUnusable } from './task-worktree.js';
 import { baseRefs } from './changed-repos.js';
 import { childPodRepos } from './pod-repos.js';
 import { WorktreeKeptError } from './unsaved-clones.js';
-import { MergeCoordinator, BaseBranchUnresolved, EpicBaseNotReady, type EpicIntegrationMergeInput, type MergeCoordinatorDeps } from './merge-coordinator.js';
+import { MergeCoordinator, BaseBranchUnresolved, EpicBaseNotReady, type EpicIntegrationMergeInput, type EpicIntegrationOutcome, type MergeCoordinatorDeps } from './merge-coordinator.js';
 export { BaseBranchUnresolved, EpicBaseNotReady };
 import { GuardrailEventStore } from '../domain/guardrail-events.js';
 import { parseCost, pricesForHarness, sumCosts } from '../domain/pricing.js';
 import { isForeignKeyViolation } from '../db/errors.js';
 import { logger } from '../logger.js';
-import type { MergePolicyOutcome } from './merge-policy.js';
 import type { EpicRefreshResolveDispatchOutcome, EpicRefreshResolveTarget } from './epic-coordinator.js';
 import type { AsyncDbHandle } from '../db/async.js';
 import type { SpanContext } from '@opentelemetry/api';
@@ -1074,7 +1073,7 @@ export class Runner {
   }
 
   /** @see {@link MergeCoordinator.mergeEpicIntegration} */
-  async mergeEpicIntegration(input: EpicIntegrationMergeInput): Promise<MergePolicyOutcome> {
+  async mergeEpicIntegration(input: EpicIntegrationMergeInput): Promise<EpicIntegrationOutcome> {
     return this.mergeCoordinator.mergeEpicIntegration(input);
   }
 

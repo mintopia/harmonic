@@ -46,6 +46,7 @@ import { DEFAULT_TRIAGE_LABELS, loadTriageLabels, storedTriageLabels, type Triag
 import { withTaskLock } from './task-lock.js';
 import type { StoredEpicRecord } from './epic-derivation.js';
 import { TaskBlockerGraph } from './task-blocker-graph.js';
+import { EpicMergeEventStore } from './epic-merge-events.js';
 import { EpicHoldIndexCache } from './epic-hold-cache.js';
 import { hasEpicKindBlockers, namesEpicBlocker, unsatisfiedEpicBlockers, type EpicBlocker, type EpicHoldIndex } from './epic-hold.js';
 import { TaskMirror, type MirrorInput } from './task-mirror.js';
@@ -296,7 +297,7 @@ export class TaskService {
   ) {
     this.epicHold = new EpicHoldIndexCache(this.db);
     this.routing = new RoutingService(this.db, this.getConfig, this.getWorkspaces);
-    this.workContexts = new WorkContextQueue({ listTasks: (state) => this.list({ state }), getWorkspaces: this.getWorkspaces });
+    this.workContexts = new WorkContextQueue({ listTasks: (state) => this.list({ state }), getWorkspaces: this.getWorkspaces, recordEpicBranchStep: async (workspaceId, epicRef, step) => { await new EpicMergeEventStore(this.db).append(workspaceId, epicRef, step); } });
     this.blockerGraph = new TaskBlockerGraph(this.db, {
       get: (id) => this.get(id),
       withDeps: (task) => this.withDeps(task),
@@ -1127,15 +1128,17 @@ export class TaskService {
   /**
    * Point a not-yet-spawned Task at a base branch. Idempotent: returns the
    * current row without writing when the value is unchanged. State-agnostic —
-   * the caller must only retarget pre-spawn Tasks.
+   * the caller must only retarget pre-spawn Tasks. A worktree Task's recorded
+   * repo set is dropped, so its next start bases every repo on the new branch.
    */
   async setBaseBranch(id: number, baseBranch: string | null): Promise<TaskRow> {
     const raw = await this.getRaw(id);
-    if (raw.baseBranch === baseBranch) return await this.resolve(raw);
+    const current = await this.resolve(raw);
+    if (raw.baseBranch === baseBranch) return current;
     const row = await this.db.write((db) =>
       db
         .update(tasks)
-        .set({ baseBranch, updatedAt: Date.now() })
+        .set({ baseBranch, ...(current.isolationMode === 'worktree' ? { repos: null } : {}), updatedAt: Date.now() })
         .where(eq(tasks.id, id))
         .returning()
         .get(),

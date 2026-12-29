@@ -93,7 +93,7 @@ export async function ensureChildWorktrees<C extends RecordedChildWorktree>(
   for (const child of children) {
     const { path, repoDir, worktreeDir, baseBranch } = child;
     if (!existsSync(repoDir)) throw new ChildRepoUnusable(path, `${repoDir} no longer exists`);
-    if (!ignored.has(`${path}/`) && !existsSync(join(worktreeDir, '.git'))) throw new ChildRepoUnusable(path, `the Task's branch does not gitignore it. Commit the ignore rule to the Home Repo's base branch, then retry`);
+    if (!ignored.has(`${path}/`) && !existsSync(join(worktreeDir, '.git'))) throw new ChildRepoUnusable(path, `${branch} does not gitignore it. Commit the ignore rule to the Home Repo's base branch, then retry`);
     if (baseBranch === null) throw new ChildRepoUnusable(path, 'it had no branch checked out when the Task started');
     if (!(await Git.branchExists(repoDir, baseBranch))) throw new ChildRepoUnusable(path, `its base branch ${baseBranch} no longer exists`);
     await namingChildRepo(path, async () => {

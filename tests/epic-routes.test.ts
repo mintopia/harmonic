@@ -200,6 +200,7 @@ describe('epic-routes', () => {
           epicRef: trackerRef(5),
           defaultBranch: 'develop',
           integrationBranch: 'epic/5',
+          repos: null,
           runPostMergeCheck: green,
         });
 
@@ -223,6 +224,7 @@ describe('epic-routes', () => {
           epicRef: trackerRef(5),
           defaultBranch: 'develop',
           integrationBranch: 'epic/5',
+          repos: null,
           runPostMergeCheck: async () => ({ pass: false, output: 'suite failed on the merged tip' }),
         });
 
@@ -258,6 +260,7 @@ describe('epic-routes', () => {
           epicRef: trackerRef(9),
           defaultBranch: 'develop',
           integrationBranch: 'epic/9',
+          repos: null,
           runPostMergeCheck: green,
         });
 
@@ -1507,14 +1510,17 @@ describe('epic-integrate-git', () => {
       it('is pending while a verify is in flight, then pass once it resolves', async () => {
         let release!: () => void;
         const gate = new Promise<void>((r) => (release = r));
+        let markStarted!: () => void;
+        const started = new Promise<void>((r) => (markStarted = r));
         const { coord } = build({
           verify: async () => {
+            markStarted();
             await gate;
             return proceed;
           },
         });
         const submitted = coord.submit({ ref: trackerRef(42), members: members('completed') });
-        await new Promise((r) => setTimeout(r, 0));
+        await started;
         expect(coord.verificationStatus(trackerRef(42))).toBe('pending');
         release();
         await submitted;

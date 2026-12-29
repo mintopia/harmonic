@@ -2,8 +2,7 @@ import type { TicketTimelineEvent } from './types.js';
 import { exportFactRows } from './task-export-model.js';
 import { formatModelLabel } from './components/TaskIdentity.js';
 import { harnessLabel } from './task-detail-model.js';
-import { repoName } from './attempt-rail-model.js';
-import { mergeStepRow, type MergeStepEvent } from './merge-progress-model.js';
+import { isRepoPostCheckSkipped, mergeStepRow, repoDetail, type MergeStepEvent } from './merge-progress-model.js';
 import { epicLabel, issueRef, taskKey, taskLabel } from './id-format.js';
 
 export type LifecycleTimelineTone = 'neutral' | 'running' | 'passed' | 'failed' | 'awaiting' | 'muted' | 'sent' | 'received';
@@ -133,9 +132,7 @@ function lifecycleRow(payload: Record<string, unknown> | null): RowCore {
       if (!step) return { label: 'Merge step', detail: null, tone: 'neutral', tag: 'MERGE' };
       const row = mergeStepRow(step, 0);
       const detail = row.detail ?? row.log;
-      const repo = text(payload?.repo);
-      const named = [repo === null ? null : repoName(repo), detail].filter((part) => part !== null).join(' · ');
-      return { label: row.label, detail: named || null, tone: row.tone, tag: 'MERGE' };
+      return { label: row.label, detail: repoDetail(text(payload?.repo), detail), tone: row.tone, tag: 'MERGE' };
     }
     case 'rebase-conflict':
       return { label: 'Rebase hit a conflict', detail: text(payload?.baseBranch), tone: 'failed', tag: null };
@@ -325,7 +322,7 @@ function isRedundantMergeStep(event: TicketTimelineEvent): boolean {
   if (event.kind !== 'lifecycle') return false;
   const payload = (event.data as { payload?: { event?: string; repo?: string; step?: { step?: string } } } | null)?.payload;
   if (payload?.event !== 'merge-step') return false;
-  if (payload.repo !== undefined) return payload.step?.step === 'post-check-skipped';
+  if (payload.repo !== undefined) return isRepoPostCheckSkipped({ step: payload.step?.step ?? '', repo: payload.repo });
   return payload.step?.step === 'merged' || payload.step?.step === 'escalated';
 }
 

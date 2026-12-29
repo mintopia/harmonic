@@ -108,6 +108,14 @@ those new commits into the epic branch, so Members keep rebasing onto
 something current. Once every Member is done, the whole Epic is verified
 together, merged into your base branch, and the epic branch is deleted.
 
+With Child Repos, the Epic gets an `epic/<ref>` branch in the Home Repo and in
+each switched-on Child Repo, each forked from the branch checked out there. A
+Child Repo you switch on later gets its branch on the next tracker poll.
+**Refresh** covers every repo, and the verification checks see every repo. The
+Epic merges into every repo it changed, or into none. If publishing is
+interrupted, a retry merges the rest. Once it's merged, the epic branches are
+deleted.
+
 An Epic where every Member runs in direct mode has no epic branch at all.
 There's nothing to fork or merge, so it finishes in place, the same way a
 single direct-mode task does.

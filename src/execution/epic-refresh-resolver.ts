@@ -45,7 +45,7 @@ export class EpicRefreshResolver {
    * harness/model, else the Workspace/global default. Every pre-turn
    * failure returns `escalated` synchronously; the agent turn itself is
    * fire-and-forget (it must NOT hold the caller's repo lock), after which
-   * `retry` re-runs the refresh.
+   * `retry` re-runs the refresh. Each repo of an Epic gets its own turn.
    *
    * Known limitation (#382): while the turn holds `epic/<ref>` checked out, a
    * member of the same Epic merging concurrently fails git's second checkout of
@@ -67,7 +67,7 @@ export class EpicRefreshResolver {
     const { harness: harnessId, model, config: harness } = route;
 
     mkdirSync(this.deps.worktreesDir, { recursive: true });
-    const worktreePath = epicRefreshWorktreePath(this.deps.worktreesDir, target.ref);
+    const worktreePath = epicRefreshWorktreePath(this.deps.worktreesDir, target);
     try {
       if (!this.liveWorktrees.has(worktreePath)) {
         if (existsSync(worktreePath)) {

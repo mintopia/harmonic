@@ -4,13 +4,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bestEffort, reportFailure } from '../error-handling.js';
 import { safeSegment } from '../archive/task-archive.js';
-import { integrationBranchName } from './epic-coordinator.js';
+import { epicChildWorktrees, integrationBranchName } from './epic-repos.js';
 import { Git } from './git.js';
+import { ensureChildWorktrees, removeTaskWorktree } from './task-worktree.js';
 import { WorktreeKeptError } from './unsaved-clones.js';
 
 /**
  * Owns the deterministic `epic-<workspace>-<ref>` worktree checkouts of an
- * integration branch used by whole-Epic verification and post-merge checks.
+ * integration branch, with every Child Repo the Epic reaches at its usual
+ * path, used by whole-Epic verification and post-merge checks.
  * One instance per workspace; the path is deterministic and solely owned by
  * the Epic, so a crash can leave either Git's worktree registration or its
  * directory behind — {@link acquire} reclaims either before retrying.
@@ -40,13 +42,29 @@ export class EpicWorktreePool {
       });
       await this.reclaim(repoDir, path, integrationBranchName(epicRef));
     }
+    try {
+      await this.addChildren(repoDir, path, epicRef);
+    } catch (error) {
+      await this.remove(repoDir, epicRef, path);
+      throw error;
+    }
     this.paths.set(epicRef, path);
     return path;
   }
 
+  private async addChildren(repoDir: string, path: string, epicRef: TrackerRef): Promise<void> {
+    const branch = integrationBranchName(epicRef);
+    const added = new Set<string>();
+    const children = await ensureChildWorktrees(await epicChildWorktrees(repoDir, epicRef, path), path, branch, async (child) => {
+      added.add(child.path);
+    });
+    const leftByACrash = children.filter((child) => !added.has(child.path));
+    for (const child of leftByACrash) await Git.resetWorktree(child.repoDir, child.worktreeDir, branch);
+  }
+
   private async reclaim(repoDir: string, path: string, branch: string): Promise<void> {
     try {
-      await Git.removeWorktree(repoDir, path);
+      await removeTaskWorktree(repoDir, path);
     } catch (error) {
       if (error instanceof WorktreeKeptError) {
         if (!(await Git.isValidWorktree(repoDir, path))) throw error;
@@ -62,7 +80,11 @@ export class EpicWorktreePool {
     const worktreePath = this.paths.get(epicRef);
     if (!worktreePath) return;
     this.paths.delete(epicRef);
-    await bestEffort(() => Git.removeWorktree(repoDir, worktreePath), {
+    await this.remove(repoDir, epicRef, worktreePath);
+  }
+
+  private async remove(repoDir: string, epicRef: TrackerRef, worktreePath: string): Promise<void> {
+    await bestEffort(() => removeTaskWorktree(repoDir, worktreePath), {
       op: 'epicWorktreePool.release',
       level: 'debug',
       context: { workspaceId: this.deps.workspaceId, epicRef, worktreePath },
