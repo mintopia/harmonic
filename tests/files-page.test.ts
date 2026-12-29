@@ -13,7 +13,7 @@ const { workspaceFile, workspaceFiles, gitStatus, stageGitPaths, unstageGitPaths
   wsListeners: new Set<(message: unknown) => void>(),
   workspaceFile: vi.fn(),
   workspaceFiles: vi.fn().mockResolvedValue({ path: '', entries: [], total: 0, limit: 100, offset: 0 }),
-  gitStatus: vi.fn().mockResolvedValue({ entries: [], repos: [{ path: '', branch: 'main' }] }),
+  gitStatus: vi.fn().mockResolvedValue({ entries: [], repos: [{ state: 'read', path: '', branch: 'main' }] }),
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -93,7 +93,7 @@ describe('FilesPage previews (issue #588)', () => {
       { name: 'src', path: 'src', type: 'directory', size: 0, excluded: false },
       { name: 'README.md', path: 'README.md', type: 'file', size: 12, excluded: false },
     ], total: 2, limit: 100, offset: 0 });
-    gitStatus.mockResolvedValue({ entries: [{ repo: '', path: 'README.md', indexStatus: '.', worktreeStatus: 'M' }], repos: [{ path: '', branch: 'main' }] });
+    gitStatus.mockResolvedValue({ entries: [{ repo: '', path: 'README.md', indexStatus: '.', worktreeStatus: 'M' }], repos: [{ state: 'read', path: '', branch: 'main' }] });
 
     host ??= document.body.appendChild(document.createElement('div'));
     root ??= createRoot(host);
@@ -158,7 +158,7 @@ describe('FilesPage Source Control in Child Repos (issue #1060)', () => {
       entry('services/api', 'services/api/a.ts', 'M', '.'),
       entry('services/api', 'services/api/b.ts', '.', 'M'),
     ],
-    repos: [{ path: '', branch: 'main' }, { path: 'services/api', branch: 'feature/very-long-branch-name' }],
+    repos: [{ state: 'read', path: '', branch: 'main' }, { state: 'read', path: 'services/api', branch: 'feature/very-long-branch-name' }],
   };
 
   afterEach(() => {
@@ -193,7 +193,7 @@ describe('FilesPage Source Control in Child Repos (issue #1060)', () => {
   }
 
   it('shows no picker with only the Home Repo', async () => {
-    await openSourceControl({ entries: [entry('', 'README.md', '.', 'M')], repos: [{ path: '', branch: 'main' }] });
+    await openSourceControl({ entries: [entry('', 'README.md', '.', 'M')], repos: [{ state: 'read', path: '', branch: 'main' }] });
     expect(picker()).toBeNull();
     expect(host?.textContent).toContain('README.md');
   });
@@ -213,8 +213,20 @@ describe('FilesPage Source Control in Child Repos (issue #1060)', () => {
   });
 
   it('words a detached HEAD', async () => {
-    await openSourceControl({ ...homeAndChild, repos: [{ path: '', branch: null }, homeAndChild.repos[1]] });
+    await openSourceControl({ ...homeAndChild, repos: [{ state: 'read', path: '', branch: null }, homeAndChild.repos[1]] });
     expect(host?.textContent).toContain('Detached HEAD');
+  });
+
+  it('shows why a repo cannot be read instead of calling it clean, and keeps the others usable', async () => {
+    await openSourceControl({ entries: [entry('', 'README.md', '.', 'M')], repos: [homeAndChild.repos[0], { state: 'failed', path: 'services/api', error: 'index file corrupt' }] });
+    expect(host?.textContent).toContain('README.md');
+    expect(host?.querySelector('[role="alert"]')).toBeNull();
+
+    await choose('services/api');
+    expect(host?.querySelector('[role="alert"]')?.textContent).toContain('index file corrupt');
+    expect(host?.textContent).not.toContain('working tree is clean');
+    expect(host?.textContent).not.toContain('No changes');
+    expect(host?.textContent).not.toContain('Detached HEAD');
   });
 
   it('commits to the chosen repo and keeps drafts per repo', async () => {
@@ -245,7 +257,7 @@ describe('FilesPage Source Control in Child Repos (issue #1060)', () => {
     await choose('services/api');
     expect(host?.textContent).toContain('a.ts');
     await act(async () => {
-      for (const listener of wsListeners) listener({ type: 'git_status', workspaceId: workspace.id, entries: [entry('', 'README.md', '.', 'M')], repos: [{ path: '', branch: 'main' }] });
+      for (const listener of wsListeners) listener({ type: 'git_status', workspaceId: workspace.id, entries: [entry('', 'README.md', '.', 'M')], repos: [{ state: 'read', path: '', branch: 'main' }] });
     });
     expect(picker()).toBeNull();
     expect(host?.textContent).toContain('README.md');

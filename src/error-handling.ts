@@ -46,6 +46,11 @@ export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
+export function isMissingPath(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'ENOENT' || code === 'ENOTDIR';
+}
+
 function classify(err: unknown, report: FailureReport): FailureKind {
   if (err instanceof DomainError && err.code === 'not_found') return 'not-found';
   return report.notFoundIf?.(err) === true ? 'not-found' : 'failed';

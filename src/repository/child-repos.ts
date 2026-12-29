@@ -1,7 +1,9 @@
 import { lstat, readdir, stat } from 'node:fs/promises';
 import { join, posix } from 'node:path';
 import { z } from 'zod';
+import { errorMessage, isMissingPath } from '../error-handling.js';
 import { Git } from '../execution/git.js';
+import { logger } from '../logger.js';
 import { forEachYielding, type YieldOptions } from '../reliability/yield.js';
 
 export const childRepoProblemSchema = z
@@ -34,13 +36,16 @@ export function ignoreLineFor(path: string): string {
 
 const exists = (path: string): Promise<boolean> => lstat(path).then(() => true, () => false);
 
+const isDirectoryNotSymlink = (path: string): Promise<boolean> => lstat(path).then((s) => s.isDirectory(), () => false);
+
 const isFile = (path: string): Promise<boolean> => stat(path).then((s) => s.isFile(), () => false);
 
-/** `clone` has its own `.git` directory; `linked` is a submodule or linked worktree, whose `.git` is a file. */
-async function repoKind(dir: string, dotGit: { isDirectory(): boolean } | null | undefined): Promise<'none' | 'clone' | 'linked'> {
+type RepoKind = 'none' | 'own-git-dir' | 'git-file-pointing-elsewhere';
+
+async function repoKind(dir: string, dotGit: { isDirectory(): boolean } | null | undefined): Promise<RepoKind> {
   if (!dotGit) return 'none';
-  if (!dotGit.isDirectory()) return 'linked';
-  return (await isFile(join(dir, '.git', 'HEAD'))) ? 'clone' : 'none';
+  if (!dotGit.isDirectory()) return 'git-file-pointing-elsewhere';
+  return (await isFile(join(dir, '.git', 'HEAD'))) ? 'own-git-dir' : 'none';
 }
 
 async function findCandidates(root: string, yieldOptions?: YieldOptions): Promise<string[]> {
@@ -50,11 +55,14 @@ async function findCandidates(root: string, yieldOptions?: YieldOptions): Promis
     pendingRelativeDirs,
     async (relative) => {
       const dir = join(root, relative);
-      const entries = await readdir(dir, { withFileTypes: true }).catch(() => null);
+      const entries = await readdir(dir, { withFileTypes: true }).catch((err: unknown) => {
+        if (!isMissingPath(err)) logger.warn('Child Repo detection skipped an unreadable directory', { dir, error: errorMessage(err) });
+        return null;
+      });
       if (!entries) return;
       if (relative !== WORKING_DIRECTORY) {
         const kind = await repoKind(dir, entries.find((entry) => entry.name === '.git'));
-        if (kind === 'clone') candidates.push(relative);
+        if (kind === 'own-git-dir') candidates.push(relative);
         if (kind !== 'none') return;
       }
       for (const entry of entries) {
@@ -100,11 +108,10 @@ async function owningRepo(workingDir: string, path: string): Promise<string> {
     if (NEVER_DESCENDED.has(name)) return WORKING_DIRECTORY;
     const candidate = parents.slice(0, index + 1).join('/');
     const dir = join(workingDir, candidate);
-    // lstat, so a symlink can never lead git into a repo outside the Working Directory.
-    if (!(await lstat(dir).then((s) => s.isDirectory(), () => false))) return WORKING_DIRECTORY;
+    if (!(await isDirectoryNotSymlink(dir))) return WORKING_DIRECTORY;
     const kind = await repoKind(dir, await lstat(join(dir, '.git')).catch(() => null));
     if (kind === 'none') continue;
-    if (kind === 'linked' || (await Git.gitlinkPaths(workingDir, [candidate])).has(candidate)) return WORKING_DIRECTORY;
+    if (kind === 'git-file-pointing-elsewhere' || (await Git.gitlinkPaths(workingDir, [candidate])).has(candidate)) return WORKING_DIRECTORY;
     return (await Git.childRepoHead(dir)).kind === 'invalid' ? WORKING_DIRECTORY : candidate;
   }
   return WORKING_DIRECTORY;
@@ -115,7 +122,6 @@ export interface OwnedPaths {
   repoRelativePaths: [string, ...string[]];
 }
 
-/** Groups Working Directory-relative `paths` by the repo that owns each file, usable or not. */
 export async function groupPathsByRepo(workingDir: string, paths: readonly string[]): Promise<OwnedPaths[]> {
   const groups = new Map<string, OwnedPaths>();
   await forEachYielding(paths, async (given) => {

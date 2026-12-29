@@ -525,7 +525,7 @@ export const api: typeof RealApi = {
   moveWorkspaceEntry: (_workspaceId: number, _from: string, to: string) =>
     ok({ name: to.split('/').pop() ?? to, path: to, type: 'file' as const, size: 0, excluded: false }),
   deleteWorkspaceEntry: (_workspaceId: number, _path: string) => ok({ ok: true as const }),
-  gitStatus: (_workspaceId: number) => ok({ entries: gitStatusEntries, repos: [{ path: '', branch: 'main' }] }),
+  gitStatus: (_workspaceId: number) => ok({ entries: gitStatusEntries, repos: [{ state: 'read' as const, path: '', branch: 'main' }] }),
   stageGitPaths: (_workspaceId: number, _paths: string[]) => ok({ ok: true as const }),
   unstageGitPaths: (_workspaceId: number, _paths: string[]) => ok({ ok: true as const }),
   discardGitPaths: (_workspaceId: number, _paths: string[]) => ok({ ok: true as const }),

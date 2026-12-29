@@ -444,7 +444,6 @@ export interface Notification {
 
 export type GitStatusCode = '.' | 'M' | 'T' | 'A' | 'D' | 'R' | 'C' | 'U' | '?';
 
-/** `repo` is '' for the Home Repo, else a Child Repo's path relative to the Working Directory. */
 export interface GitStatusEntry {
   repo: string;
   path: string;
@@ -452,15 +451,15 @@ export interface GitStatusEntry {
   worktreeStatus: GitStatusCode;
 }
 
-export interface GitRepoInfo {
-  path: string;
-  /** null = detached HEAD. */
-  branch: string | null;
-}
+export type DetachedHead = null;
+
+export type GitRepoState =
+  | { state: 'read'; path: string; branch: string | DetachedHead }
+  | { state: 'failed'; path: string; error: string };
 
 export interface GitStatusSnapshot {
   entries: GitStatusEntry[];
-  repos: GitRepoInfo[];
+  repos: GitRepoState[];
 }
 
 /**

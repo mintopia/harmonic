@@ -14,9 +14,10 @@ export const gitStatusEntrySchema = z.object({
 });
 export type GitStatusEntry = z.infer<typeof gitStatusEntrySchema>;
 
+export type DetachedHead = null;
+
 export interface GitStatus {
-  /** Null when HEAD is detached. */
-  branch: string | null;
+  branch: string | DetachedHead;
   entries: GitStatusEntry[];
 }
 type GitStatusCode = z.infer<typeof gitStatusCodeSchema>;
@@ -38,7 +39,7 @@ function pathAfterFields(record: string, fields: number): string {
 const BRANCH_HEADER = '# branch.head ';
 
 export function parseGitStatus(output: string): GitStatus {
-  let branch: string | null = null;
+  let branch: string | DetachedHead = null;
   const entries: GitStatusEntry[] = [];
   const records = output.split('\0');
   for (let index = 0; index < records.length; index += 1) {

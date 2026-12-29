@@ -160,7 +160,7 @@ describe('workspace Files API (issue #584)', () => {
     const response = await server.api('GET', '/api/git/status?workspaceId=1');
     expect(response.status).toBe(200);
     expect(response.body).toEqual({
-      repos: [{ path: '', branch: 'main' }],
+      repos: [{ state: 'read', path: '', branch: 'main' }],
       entries: expect.arrayContaining([
         { path: 'README.md', repo: '', indexStatus: '.', worktreeStatus: 'M' },
         { path: 'src/staged.ts', repo: '', indexStatus: 'A', worktreeStatus: '.' },

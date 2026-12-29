@@ -42,7 +42,9 @@ other repos stay visible. The chosen repo's current branch appears beneath it
 (or "Detached HEAD"). The change lists, stage all, unstage all, discard all and
 commit act only on that repo, and each repo keeps its own commit message draft.
 The tree badges and the Source control badge count changes in every repo.
-Without Child Repos there is no picker.
+Without Child Repos there is no picker. If git can't read one repo, the picker
+marks it as unavailable and choosing it shows the error; the other repos keep
+working.
 
 ## Live as it changes
 

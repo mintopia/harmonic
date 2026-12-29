@@ -430,7 +430,8 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
   const repoEntries = statusEntries.filter((entry) => entry.repo === repoPath);
   const stagedEntries = repoEntries.filter((entry) => entry.indexStatus !== '.' && entry.indexStatus !== '?');
   const unstagedEntries = repoEntries.filter((entry) => entry.worktreeStatus !== '.' || entry.indexStatus === '?');
-  const repoBranch = repos.find((repo) => repo.path === repoPath)?.branch ?? null;
+  const repo = repos.find(({ path }) => path === repoPath);
+  const repoError = status.error ?? (repo?.state === 'failed' ? repo.error : null);
   const draftKey = `${workspaceId}:${repoPath}`;
   const commitMessage = commitMessages[draftKey] ?? '';
   const actionPending = pendingGitAction !== null;
@@ -495,22 +496,21 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
       </> : <>
         <div className="flex h-9 items-center gap-1 border-b border-hairline pl-3 pr-1.5">
           <h2 id="source-control-title" className="text-label font-semibold uppercase tracking-wide text-muted">Source control</h2>
-          <span className={`min-w-0 flex-1 truncate text-tiny ${commitDone ? 'text-merged' : 'text-faint'}`} aria-live="polite">{commitDone ? 'Committed' : repoChangeCount === 0 ? 'No changes' : `${repoChangeCount} changed`}</span>
+          <span className={`min-w-0 flex-1 truncate text-tiny ${commitDone ? 'text-merged' : 'text-faint'}`} aria-live="polite">{commitDone ? 'Committed' : repoError ? 'Unavailable' : repoChangeCount === 0 ? 'No changes' : `${repoChangeCount} changed`}</span>
           <IconButton icon="refresh" title="Refresh status" onClick={() => status.reload()} />
         </div>
         <section aria-labelledby="source-control-title" className="min-h-0 flex-1 overflow-auto">
           {hasChildRepos && <div className="min-w-0 border-b border-hairline p-3">
             <label htmlFor="git-repo" className="text-label font-semibold uppercase tracking-wide text-muted">Repository</label>
             <select id="git-repo" value={repoPath} onChange={(event) => setChosenRepo({ workspaceId, repo: event.target.value })} className={`${selectField} mt-1 w-full min-w-0 truncate text-small`}>
-              {repos.map((repo) => <option key={repo.path} value={repo.path}>{repoLabel(repo.path)} ({statusEntries.filter((entry) => entry.repo === repo.path).length})</option>)}
+              {repos.map(({ path, state }) => <option key={path} value={path}>{repoLabel(path)} ({state === 'failed' ? 'unavailable' : statusEntries.filter((entry) => entry.repo === path).length})</option>)}
             </select>
-            <p className="mt-1.5 truncate text-tiny text-muted" title={repoBranch ?? undefined}>{repoBranch === null ? 'Detached HEAD' : <>Branch <span className="font-code text-ink">{repoBranch}</span></>}</p>
+            {repo?.state === 'read' && <p className="mt-1.5 truncate text-tiny text-muted" title={repo.branch ?? undefined}>{repo.branch === null ? 'Detached HEAD' : <>Branch <span className="font-code text-ink">{repo.branch}</span></>}</p>}
           </div>}
           <form className="border-b border-hairline p-3" onSubmit={(event) => {
             event.preventDefault();
             if (!commitMessage.trim() || stagedEntries.length === 0 || actionPending) return;
-            const repo = repoPath;
-            runGitAction('commit', () => api.commitGitChanges(workspaceId, commitMessage.trim(), repo).then(() => setCommitMessages((current) => ({ ...current, [draftKey]: '' }))));
+            runGitAction('commit', () => api.commitGitChanges(workspaceId, commitMessage.trim(), repoPath).then(() => setCommitMessages((current) => ({ ...current, [draftKey]: '' }))));
           }}>
             <label htmlFor="commit-message" className="text-label font-semibold uppercase tracking-wide text-muted">Commit message</label>
             <textarea id="commit-message" value={commitMessage} onChange={(event) => setCommitMessages((current) => ({ ...current, [draftKey]: event.target.value }))} rows={2} placeholder="Message" className="mt-1 w-full resize-y border border-edge bg-field px-2 py-1.5 text-small text-ink focus:outline-none focus:ring-2 focus:ring-accent" />
@@ -518,7 +518,7 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
           </form>
           <GitGroup entries={stagedEntries} label="Staged" actionIcon="collapse" actionLabel="Unstage" activePath={diff?.path ?? null} disabled={actionPending} onOpen={openDiff} onAction={(path) => runGitAction(`unstage:${path}`, () => api.unstageGitPaths(workspaceId, [path]))} onActionAll={() => runGitAction('unstage-all', () => api.unstageGitPaths(workspaceId, stagedEntries.map((entry) => entry.path)))} />
           <GitGroup entries={unstagedEntries} label="Changes" actionIcon="plus" actionLabel="Stage" activePath={diff?.path ?? null} disabled={actionPending} onOpen={openDiff} onAction={(path) => runGitAction(`stage:${path}`, () => api.stageGitPaths(workspaceId, [path]))} onActionAll={() => runGitAction('stage-all', () => api.stageGitPaths(workspaceId, unstagedEntries.map((entry) => entry.path)))} onDiscard={(path) => setDiscardPath(path)} onDiscardAll={() => setDiscardAllRepo(repoPath)} />
-          {status.error ? <LoadError message={status.error} onRetry={status.reload} className="m-3" /> : repoChangeCount === 0 && <p className="px-3 py-3 text-small text-muted">The working tree is clean.</p>}
+          {repoError ? <LoadError message={repoError} onRetry={status.reload} className="m-3" /> : repoChangeCount === 0 && <p className="px-3 py-3 text-small text-muted">The working tree is clean.</p>}
         </section>
       </>}
     </aside>

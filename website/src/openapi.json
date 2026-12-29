@@ -2123,40 +2123,6 @@
           "export"
         ]
       },
-      "ChildRepoProblemInput": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "const": "not-ignored"
-              },
-              "ignoreLine": {
-                "type": "string",
-                "example": "/services/api/",
-                "description": "The line to add to the Working Directory's root .gitignore."
-              }
-            },
-            "required": [
-              "kind",
-              "ignoreLine"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "const": "detached-head"
-              }
-            },
-            "required": [
-              "kind"
-            ]
-          }
-        ]
-      },
       "TaskWithDepsInput": {
         "type": "object",
         "properties": {
@@ -13683,42 +13649,6 @@
           "export"
         ],
         "additionalProperties": false
-      },
-      "ChildRepoProblem": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "const": "not-ignored"
-              },
-              "ignoreLine": {
-                "type": "string",
-                "example": "/services/api/",
-                "description": "The line to add to the Working Directory's root .gitignore."
-              }
-            },
-            "required": [
-              "kind",
-              "ignoreLine"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "const": "detached-head"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "additionalProperties": false
-          }
-        ]
       },
       "TaskWithDeps": {
         "type": "object",
@@ -46951,32 +46881,69 @@
                     "repos": {
                       "type": "array",
                       "items": {
-                        "type": "object",
-                        "properties": {
-                          "path": {
-                            "type": "string",
-                            "example": "services/api",
-                            "description": "A Child Repo's path relative to the Working Directory; empty for the Home Repo."
-                          },
-                          "branch": {
-                            "anyOf": [
-                              {
-                                "type": "string"
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "state": {
+                                "type": "string",
+                                "enum": [
+                                  "read"
+                                ]
                               },
-                              {
-                                "type": "null"
+                              "path": {
+                                "type": "string",
+                                "example": "services/api",
+                                "description": "A Child Repo's path relative to the Working Directory; empty for the Home Repo."
+                              },
+                              "branch": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "The checked-out branch; null when HEAD is detached."
                               }
+                            },
+                            "required": [
+                              "state",
+                              "path",
+                              "branch"
                             ],
-                            "description": "The checked-out branch; null when HEAD is detached."
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "state": {
+                                "type": "string",
+                                "enum": [
+                                  "failed"
+                                ]
+                              },
+                              "path": {
+                                "type": "string",
+                                "example": "services/api",
+                                "description": "A Child Repo's path relative to the Working Directory; empty for the Home Repo."
+                              },
+                              "error": {
+                                "type": "string",
+                                "description": "Why git could not read this repo's status."
+                              }
+                            },
+                            "required": [
+                              "state",
+                              "path",
+                              "error"
+                            ],
+                            "additionalProperties": false
                           }
-                        },
-                        "required": [
-                          "path",
-                          "branch"
-                        ],
-                        "additionalProperties": false
+                        ]
                       },
-                      "description": "The Home Repo first, then every usable Child Repo sorted by path."
+                      "description": "The Home Repo first, then every usable Child Repo sorted by path. A repo git cannot read is `failed` and has no entries."
                     },
                     "entries": {
                       "type": "array",
@@ -47028,7 +46995,7 @@
                         ],
                         "additionalProperties": false
                       },
-                      "description": "Changed paths across every repo, relative to the Working Directory."
+                      "description": "Changed paths across every readable repo, relative to the Working Directory."
                     }
                   },
                   "required": [
