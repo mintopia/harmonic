@@ -48,6 +48,7 @@ import { TaskBlockerGraph } from './task-blocker-graph.js';
 import { EpicHoldIndexCache } from './epic-hold-cache.js';
 import { hasEpicKindBlockers, namesEpicBlocker, unsatisfiedEpicBlockers, type EpicBlocker, type EpicHoldIndex } from './epic-hold.js';
 import { TaskMirror, type MirrorInput } from './task-mirror.js';
+import { WorkContextQueue } from './work-context-queue.js';
 export type { MirrorInput } from './task-mirror.js';
 
 export const createTaskInputSchema = z.object({
@@ -279,6 +280,7 @@ export class TaskService {
   private readonly mirror: TaskMirror;
   private readonly epicHold: EpicHoldIndexCache;
   readonly routing: RoutingService;
+  readonly workContexts: WorkContextQueue;
   private beforeDelete: (task: TaskRow) => Promise<void> = async () => {};
 
   constructor(
@@ -293,6 +295,7 @@ export class TaskService {
   ) {
     this.epicHold = new EpicHoldIndexCache(this.db);
     this.routing = new RoutingService(this.db, this.getConfig, this.getWorkspaces);
+    this.workContexts = new WorkContextQueue({ listTasks: (state) => this.list({ state }), getWorkspaces: this.getWorkspaces });
     this.blockerGraph = new TaskBlockerGraph(this.db, {
       get: (id) => this.get(id),
       withDeps: (task) => this.withDeps(task),
@@ -833,16 +836,30 @@ export class TaskService {
   /**
    * Atomically claim a ready Task for a scheduler. A concurrent scheduler sees
    * `undefined`, so local Task state is the cross-process ownership lock.
+   * Throws {@link WorkContextHeldError}, leaving the Task ready, when it must wait its turn.
    */
   async claimReady(id: number): Promise<TaskRow | undefined> {
+    return this.claim(id, (task, flip) => this.workContexts.admit(task, flip));
+  }
+
+  /** Claim a ready Task only to escalate it: no agent runs, so it never waits for its Work Context. */
+  async claimForEscalation(id: number): Promise<TaskRow | undefined> {
+    return this.claim(id, (_task, flip) => flip());
+  }
+
+  private async claim(id: number, admit: (task: TaskRow, flip: () => Promise<RawTaskRow | undefined>) => Promise<RawTaskRow | undefined>): Promise<TaskRow | undefined> {
     return withTaskLock(id, async () => {
-      const claimed = await this.db.write((db) =>
-        db
-          .update(tasks)
-          .set({ state: 'working', updatedAt: Date.now() })
-          .where(and(eq(tasks.id, id), eq(tasks.state, 'ready')))
-          .returning()
-          .get(),
+      const ready = await this.db.read((db) => db.select().from(tasks).where(and(eq(tasks.id, id), eq(tasks.state, 'ready'))).get());
+      if (!ready) return undefined;
+      const claimed = await admit(await this.resolve(ready), () =>
+        this.db.write((db) =>
+          db
+            .update(tasks)
+            .set({ state: 'working', updatedAt: Date.now() })
+            .where(and(eq(tasks.id, id), eq(tasks.state, 'ready')))
+            .returning()
+            .get(),
+        ),
       );
       if (!claimed) return undefined;
       const scope = await this.routing.scopeFor(claimed.workspaceId);
@@ -1078,15 +1095,6 @@ export class TaskService {
       }
       return this.setState(id, 'done');
     });
-  }
-
-  /**
-   * Claim a mirrored Task for the Auto-Runner in one compare-and-set step. If
-   * the Task left the ready frontier after the scheduler scanned it, the claim
-   * is rejected and the caller must treat it as a clean no-op.
-   */
-  async claimMirroredAutoRun(id: number): Promise<TaskRow | undefined> {
-    return withTaskLock(id, () => this.mirror.claimMirroredAutoRun(id));
   }
 
   async setState(id: number, state: TaskState): Promise<TaskRow> {

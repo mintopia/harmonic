@@ -4,7 +4,7 @@ import type { OrderedEligibleTask, TaskService } from '../domain/tasks.js';
 import type { AttemptStore } from '../domain/attempts.js';
 import type { TaskRow, WorkspaceRow } from '../db/schema.js';
 import { resolveScoped, resolveCap } from '../domain/setting-override.js';
-import { workContextKey } from '../domain/work-context-key.js';
+import { WorkContextHeldError, workContextHeldReason, type WorkContextSnapshot } from '../domain/work-context-queue.js';
 import { repoKey } from './repo-lock.js';
 import type { GitCircuitBreaker } from './git-failure.js';
 import type { Runner } from './runner.js';
@@ -28,23 +28,8 @@ function taskOperationAttributes(task: Pick<TaskRow, 'id' | 'origin' | 'priority
   };
 }
 
-function directContextKey(task: TaskRow): string | undefined {
-  if (task.isolationMode !== 'direct') return undefined;
-  return workContextKey({ isolationMode: 'direct', workingDir: task.workingDir });
-}
-
 function hasAssignedEpicBase(task: TaskRow): boolean {
   return task.baseBranch?.startsWith('epic/') ?? false;
-}
-
-async function occupiedDirectContexts(tasks: readonly TaskRow[]): Promise<Map<string, TaskRow>> {
-  const occupied = new Map<string, TaskRow>();
-  await forEachYielding(tasks, (t) => {
-    if (t.state !== 'working') return;
-    const key = directContextKey(t);
-    if (key && !occupied.has(key)) occupied.set(key, t);
-  });
-  return occupied;
 }
 
 /**
@@ -63,7 +48,7 @@ interface SkipScan {
   gate: TargetGateSnapshot;
   localRunning: number;
   runningByWorkspace: Map<number, number>;
-  occupied: Map<string, TaskRow>;
+  workContexts: WorkContextSnapshot;
   dependencyBlocked: Set<number>;
   missingThisPass: Map<number, number>;
 }
@@ -232,7 +217,7 @@ export class AutoRunner {
     });
     try {
       const started = await pick.run(async () => {
-        const claimed = await this.taskService.claimReady(task.id);
+        const claimed = await this.claimUnlessHeld(task);
         if (!claimed) {
           pick.update({ 'auto-runner.claimed': false });
           skip.add(task.id);
@@ -266,6 +251,17 @@ export class AutoRunner {
     }
   }
 
+  private async claimUnlessHeld(task: TaskRow): Promise<TaskRow | undefined> {
+    try {
+      return await this.taskService.claimReady(task.id);
+    } catch (error) {
+      if (!(error instanceof WorkContextHeldError)) throw error;
+      this.recordSkipReason(task.id, workContextHeldReason(error.holder));
+      this.recordWaiting(task.id);
+      return undefined;
+    }
+  }
+
   private recordSkipReason(taskId: number, reason: string): void {
     this.schedulerSkipReasons.set(taskId, reason);
   }
@@ -289,7 +285,7 @@ export class AutoRunner {
       this.runStore.countRunning(),
       this.runStore.countRunningByWorkspace(),
     ]);
-    const occupied = await occupiedDirectContexts(all);
+    const workContexts = await this.taskService.workContexts.snapshot();
     const gate = (await this.targetGate?.snapshot(all)) ?? EMPTY_TARGET_GATE;
     const localRunning = Math.max(0, running - gate.runningKubernetes);
     const missingThisPass = new Map<number, number>();
@@ -309,7 +305,7 @@ export class AutoRunner {
       record(task.id, parts.length === 0 ? 'blocked by a dependency' : parts.join('; '));
     });
 
-    const scan: SkipScan = { master, ceiling, workspacesById, gate, localRunning, runningByWorkspace, occupied, dependencyBlocked, missingThisPass };
+    const scan: SkipScan = { master, ceiling, workspacesById, gate, localRunning, runningByWorkspace, workContexts, dependencyBlocked, missingThisPass };
     await forEachYielding(all, async (task) => {
       const reason = await this.holdReasonFor(task, scan);
       if (reason !== undefined) record(task.id, reason);
@@ -353,11 +349,10 @@ export class AutoRunner {
     }
     const baseReason = await this.epicBaseReason(task, scan.missingThisPass);
     if (baseReason !== undefined) return baseReason;
-    const key = directContextKey(task);
-    const holder = key ? scan.occupied.get(key) : undefined;
+    const holder = await scan.workContexts.holderOf(task);
     if (!holder) return undefined;
     this.recordWaiting(task.id);
-    return `Work Context held by task ${holder.id} (${holder.state})`;
+    return workContextHeldReason(holder);
   }
 
   private async epicBaseReason(task: TaskRow, missingThisPass: Map<number, number>): Promise<string | undefined> {
@@ -402,7 +397,7 @@ export class AutoRunner {
     const runningByWorkspace = new Map(
       [...runningByWorkspace0].map(([id, n]) => [id, Math.max(0, n - (gate.runningKubernetesByWorkspace.get(id) ?? 0))]),
     );
-    const occupied = await occupiedDirectContexts(all);
+    const workContexts = await this.taskService.workContexts.snapshot();
     const epicGate = new Map<number, EpicBaseGate>();
     if (this.epicBaseNotReady && (running < ceiling || gate.hasKubernetes)) {
       const gate = this.epicBaseNotReady;
@@ -423,7 +418,7 @@ export class AutoRunner {
         if (!gate.hasKubernetes) stopped = true;
         return;
       }
-      if (!this.slotCandidate(task, { skip, workspacesById, runningByWorkspace, ceiling, occupied, epicGate, kubernetes })) return;
+      if (!(await this.slotCandidate(task, { skip, workspacesById, runningByWorkspace, ceiling, workContexts, epicGate, kubernetes }))) return;
       const targetWait = gate.waitInfo(task);
       if (targetWait !== undefined) {
         const position = (waiters.get(targetWait.target) ?? 0) + 1;
@@ -438,8 +433,7 @@ export class AutoRunner {
       if (task.workspaceId != null && !kubernetes) {
         runningByWorkspace.set(task.workspaceId, (runningByWorkspace.get(task.workspaceId) ?? 0) + 1);
       }
-      const key = directContextKey(task);
-      if (key && !occupied.has(key)) occupied.set(key, { ...task, state: 'working' });
+      await workContexts.add({ ...task, state: 'working' });
     });
 
     await forEachYielding(this.contextWaitingSince.keys(), (taskId) => {
@@ -447,14 +441,14 @@ export class AutoRunner {
     });
   }
 
-  private slotCandidate(
+  private async slotCandidate(
     t: OrderedEligibleTask,
     {
       skip,
       workspacesById,
       runningByWorkspace,
       ceiling,
-      occupied,
+      workContexts,
       epicGate,
       kubernetes,
     }: {
@@ -462,11 +456,11 @@ export class AutoRunner {
       workspacesById: Map<number, WorkspaceRow>;
       runningByWorkspace: Map<number, number>;
       ceiling: number;
-      occupied: Map<string, TaskRow>;
+      workContexts: WorkContextSnapshot;
       epicGate: Map<number, EpicBaseGate>;
       kubernetes: boolean;
     },
-  ): boolean {
+  ): Promise<boolean> {
     if (t.state !== 'ready' || skip.has(t.id)) return false;
     if ((epicGate.get(t.id) ?? 'ready') !== 'ready') return false;
     const workspace = t.workspaceId != null ? workspacesById.get(t.workspaceId) : undefined;
@@ -479,10 +473,9 @@ export class AutoRunner {
       this.recordWaiting(t.id);
       return false;
     }
-    const key = directContextKey(t);
-    const holder = key ? occupied.get(key) : undefined;
+    const holder = await workContexts.holderOf(t);
     if (holder) {
-      this.recordSkipReason(t.id, `Work Context held by task ${holder.id} (${holder.state})`);
+      this.recordSkipReason(t.id, workContextHeldReason(holder));
       this.recordWaiting(t.id);
       return false;
     }

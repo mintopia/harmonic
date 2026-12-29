@@ -26,6 +26,13 @@ looking at, and you're fine with its commits arriving there as it goes.
 There's nothing to merge when it finishes, since the commits are already
 on your branch.
 
+Direct tickets that share a folder take turns, even across Workspaces. That
+includes a [Child Repo](/run/settings/#child-repos) that is also its own
+Workspace: a direct ticket there and one in the Home Repo never run together,
+unless you switch that Child Repo off in the Home Repo. The waiting ticket stays
+ready and names the ticket it's waiting for. A paused ticket keeps its place
+until you resume or cancel it. Starting a ticket by hand follows the same rule.
+
 ## Worktree mode
 
 The agent works in its own git worktree, on a branch named

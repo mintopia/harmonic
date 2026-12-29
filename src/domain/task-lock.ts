@@ -50,3 +50,6 @@ function keyedMutex<K>(): <T>(key: K, fn: () => Promise<T>) => Promise<T> {
 }
 
 export const withTaskLock = keyedMutex<number>();
+
+/** Serialises starting direct-mode Tasks, whose repo sets can overlap. Acquire it AFTER the Task lock. */
+export const withWorkContextLock = keyedMutex<'direct'>();
