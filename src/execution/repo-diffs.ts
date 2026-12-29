@@ -28,10 +28,12 @@ function repoDir(task: DiffTask, path: string): string {
 
 const baseRevision = (dir: string, baseOid: string | null): Promise<string> => (baseOid === null ? Git.emptyTreeOid(dir) : Promise.resolve(baseOid));
 
-async function snapshotRepo(task: DiffTask, branch: string | null, repo: TaskRepo): Promise<AttemptRepoDiff> {
+async function snapshotRepo(task: DiffTask, branch: string | null, repo: TaskRepo, earlier: AttemptRepoDiff | undefined): Promise<AttemptRepoDiff> {
   const dir = repoDir(task, repo.path);
   const direct = task.isolationMode !== 'worktree';
   const headOid = direct ? await Git.headOid(dir) : await Git.revParse(dir, branch!);
+  const unchangedSinceEarlier = earlier !== undefined && earlier.stat !== null && earlier.headOid === headOid;
+  if (unchangedSinceEarlier) return earlier;
   const baseOid = direct ? repo.baseOid : await Git.mergeBase(dir, repo.baseBranch!, headOid!);
   const stat = headOid === null || headOid === baseOid ? '' : await Git.numstatRange(dir, await baseRevision(dir, baseOid), headOid);
   return { path: repo.path, baseBranch: repo.baseBranch, baseOid, headOid, stat };
@@ -46,11 +48,12 @@ async function mapRepos<R extends { path: string }, T>(task: DiffTask, attempt: 
   return results;
 }
 
-/** Freezes each repo's revisions and diffstat; null when the Task has no Child Repos. */
+/** Freezes each repo's revisions and diffstat; null when the Task has no Child Repos. An earlier snapshot stands where the branch has not moved or is gone, because a merged branch no longer shows what it added. */
 export async function snapshotRepoDiffs(task: DiffTask, attempt: DiffAttempt): Promise<AttemptRepoDiff[] | null> {
   const repos = spannedRepos(task);
   if (!repos) return null;
-  return mapRepos(task, attempt, repos, 'repoDiffs.snapshot', (repo) => snapshotRepo(task, attempt.branch, repo), (repo) => ({ ...repo, headOid: null, stat: null }));
+  const earlier = new Map(attempt.repoDiffs?.map((repo) => [repo.path, repo]));
+  return mapRepos(task, attempt, repos, 'repoDiffs.snapshot', (repo) => snapshotRepo(task, attempt.branch, repo, earlier.get(repo.path)), (repo) => earlier.get(repo.path) ?? { ...repo, headOid: null, stat: null });
 }
 
 type DiffSource = { kind: 'frozen'; repos: AttemptRepoDiff[] } | { kind: 'live'; repos: TaskRepo[] } | { kind: 'none' };

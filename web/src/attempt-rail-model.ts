@@ -119,7 +119,7 @@ export function currentAttemptId(runs: AttemptSummary[]): number | null {
 }
 
 /** The Home Repo's path in a RepoDiff and on a RepoDiffFile. */
-export const HOME_REPO = '.';
+export const HOME_REPO_PATH = '.';
 
 export interface RepoChangeGroup<F = ChangedFile> {
   repo: string;
@@ -135,7 +135,7 @@ export type ChangeSet<F = ChangedFile> =
   | { kind: 'grouped'; groups: RepoChangeGroup<F>[]; unchanged: number };
 
 export function repoName(repo: string): string {
-  return repo === HOME_REPO ? 'Home Repo' : repo;
+  return repo === HOME_REPO_PATH ? 'Home Repo' : repo;
 }
 
 export function changeSetOf(repoDiffs: RepoDiff[] | null, stat: string | null): ChangeSet {
@@ -170,7 +170,7 @@ export function unchangedLabel(count: number): string {
 
 /** Whether a rail selection (repo omitted = Home Repo) points at this repo's file. */
 export function fileSelected(selection: { path: string; repo?: string } | null | undefined, repo: string, path: string): boolean {
-  return selection != null && selection.path === path && (selection.repo ?? HOME_REPO) === repo;
+  return selection != null && selection.path === path && (selection.repo ?? HOME_REPO_PATH) === repo;
 }
 
 /** Diff files sectioned by the set's repo order; a repo with no files is hidden unless unreadable. */

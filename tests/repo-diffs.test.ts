@@ -53,6 +53,21 @@ describe('repo diffs of a worktree-mode Task', () => {
     expect((await attemptRepoDiffFiles(task(), running))!.map(({ repo, path }) => [repo, path])).toEqual([['services/api', 'notes.txt']]);
   });
 
+  it('counts what a resumed Attempt adds after an earlier snapshot, and keeps that snapshot once the branch is merged', async () => {
+    const childWorktree = join(worktree, 'services/api');
+    writeFileSync(join(childWorktree, 'notes.txt'), 'base\nmore\n');
+    git(childWorktree, 'commit', '-qam', 'work');
+    const first = await snapshotRepoDiffs(task(), running);
+    writeFileSync(join(childWorktree, 'notes.txt'), 'base\nmore\nand more\n');
+    git(childWorktree, 'commit', '-qam', 'resumed work');
+
+    const second = await snapshotRepoDiffs(task(), { ...running, repoDiffs: first });
+    expect(second![1]!.stat).toBe('2\t0\tnotes.txt');
+
+    git(api, 'merge', '-q', '--no-edit', branch);
+    expect(await snapshotRepoDiffs(task(), { ...running, repoDiffs: second })).toEqual(second);
+  });
+
   it('keeps the snapshot after the branch is merged and deleted, leaving out what the base gained meanwhile', async () => {
     writeFileSync(join(worktree, 'services/api/notes.txt'), 'base\nmore\n');
     git(join(worktree, 'services/api'), 'commit', '-qam', 'work');
@@ -65,6 +80,7 @@ describe('repo diffs of a worktree-mode Task', () => {
     git(api, 'worktree', 'remove', join(worktree, 'services/api'));
     git(api, 'branch', '-q', '-D', branch);
 
+    expect(await snapshotRepoDiffs(task(), { ...running, repoDiffs })).toEqual(repoDiffs);
     const settled = { ...running, state: 'passed' as const, repoDiffs };
     expect((await attemptRepoStats(task(), settled))![1]).toEqual({ path: 'services/api', baseBranch: 'trunk', stat: '1\t0\tnotes.txt' });
     expect((await attemptRepoDiffFiles(task(), settled))!.map(({ repo, path }) => [repo, path])).toEqual([['services/api', 'notes.txt']]);

@@ -1,7 +1,7 @@
 import type { TrackerRef } from '../tracker/adapter.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { frozenRepoDiff, snapshotRepoDiffs } from './repo-diffs.js';
+import { frozenRepoDiff, snapshotRepoDiffs, spannedRepos } from './repo-diffs.js';
 import { Git } from './git.js';
 import { repoKey } from './repo-lock.js';
 import { bestEffort, errorMessage, type FailureReport, type FireAndForget } from '../error-handling.js';
@@ -222,8 +222,7 @@ export class Runner {
       cwdFor: (task) => this.workspaceProvisioner.dispatchCwd(task),
       baseBranchFor: (task) => this.mergeCoordinator.resolveBaseBranch(task),
       mergeBranch: async (task, run) => {
-        const worktree = task.isolationMode === 'worktree';
-        await this.attempts.update(run.id, { ...(await this.diffSnapshotFor(task, run.id)), ...(worktree ? await this.repoDiffSnapshotFor(task, run) : {}) });
+        await this.attempts.update(run.id, { ...(await this.diffSnapshotFor(task, run.id)), ...(await this.repoDiffSnapshotFor(task, run.id)) });
         if (await this.runsOnKubernetes(task)) {
           const outcome = await mergeRemoteTicketBranch({ repoDir: task.workingDir, remote: 'origin', baseBranch: run.baseBranch!, taskBranch: run.branch! });
           return outcome.kind === 'merged'
@@ -1138,7 +1137,9 @@ export class Runner {
     }
   }
 
-  private async repoDiffSnapshotFor(task: TaskRow, run: AttemptRow): Promise<Pick<AttemptRow, 'repoDiffs'>> {
+  private async repoDiffSnapshotFor(task: TaskRow, attemptId: number): Promise<Pick<AttemptRow, 'repoDiffs'>> {
+    if (!spannedRepos(task)) return { repoDiffs: null };
+    const run = await this.attempts.get(attemptId);
     const repoDiffs = await snapshotRepoDiffs(task, run);
     if (repoDiffs) await this.archive?.recordRepoDiffs(task, run.number, repoDiffs, (repo) => frozenRepoDiff(task, repo));
     return { repoDiffs };
@@ -1154,8 +1155,7 @@ export class Runner {
     if (patch.stat === undefined && run.diffHeadOid == null && run.branch && run.baseBranch) {
       patch = { ...patch, ...(await this.diffSnapshotFor(task, run.id)) };
     }
-    const snapshottedBeforeMerge = task.isolationMode === 'worktree' && (await this.attempts.get(run.id)).repoDiffs !== null;
-    if (!snapshottedBeforeMerge) patch = { ...patch, ...(await this.repoDiffSnapshotFor(task, run)) };
+    patch = { ...patch, ...(await this.repoDiffSnapshotFor(task, run.id)) };
     await this.settleCoordinator.settle(task, run, type, projection, patch);
     await this.finishRunOperation(run.id);
   }

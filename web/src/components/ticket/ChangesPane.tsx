@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { changeSetOf, diffSections, HOME_REPO, repoName, unchangedLabel } from '../../attempt-rail-model';
+import { changeSetOf, diffSections, HOME_REPO_PATH, repoName, unchangedLabel } from '../../attempt-rail-model';
 import { api } from '../../api';
 import { useLiveEffect } from '../../useLiveEffect';
 import { DiffViewer } from '../DiffViewer';
@@ -44,7 +44,7 @@ function ChangesPane({
   const changeSet = changeSetOf(repoDiffs, null);
   const grouped = changeSet.kind === 'grouped';
   const unreadable = changeSet.kind === 'grouped' && changeSet.groups.some((group) => group.unreadable);
-  const owner = selectedRepo ?? HOME_REPO;
+  const owner = selectedRepo ?? HOME_REPO_PATH;
   const ownerBase = repoDiffs?.find((r) => r.path === owner)?.baseBranch ?? null;
   const [failed, setFailed] = useState(false);
   useLiveEffect((live) => {

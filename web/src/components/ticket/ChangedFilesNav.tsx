@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { changeSetFiles, fileSelected, HOME_REPO, unchangedLabel, type ChangeSet } from '../../attempt-rail-model';
+import { changeSetFiles, fileSelected, HOME_REPO_PATH, unchangedLabel, type ChangeSet } from '../../attempt-rail-model';
 import { railSectionCount, railSectionHead } from '../../ui';
 
 export interface ChangedFileRow {
@@ -105,7 +105,7 @@ export function ChangedFilesNav({
         <div className="mt-0.5 flex flex-col">
           {changes.kind === 'single'
             ? changes.files.map((file) => (
-                <FileRow key={file.path} file={file} repo={HOME_REPO} selected={fileSelected(selection, HOME_REPO, file.path)} onSelect={onSelectFile} />
+                <FileRow key={file.path} file={file} repo={HOME_REPO_PATH} selected={fileSelected(selection, HOME_REPO_PATH, file.path)} onSelect={onSelectFile} />
               ))
             : changes.groups.map((group) => <RepoGroup key={group.repo} group={group} selection={selection} onSelectFile={onSelectFile} />)}
         </div>
