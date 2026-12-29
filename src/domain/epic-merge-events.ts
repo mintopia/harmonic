@@ -9,7 +9,12 @@ export interface EpicStepRepo {
 }
 
 export type EpicBranchStep = EpicStepRepo &
-  ({ step: 'branch-created'; branch: string; fromBranch: string; oid: string } | { step: 'branch-create-failed'; branch: string; fromBranch: string; error: string });
+  (
+    | { step: 'branch-created'; branch: string; fromBranch: string; oid: string }
+    | { step: 'branch-create-failed'; branch: string; fromBranch: string; error: string }
+    | { step: 'branch-published'; branch: string; remote: string; oid: string }
+    | { step: 'branch-unpublished'; branch: string; remote: string }
+  );
 
 export type EpicMergeStep = MergeStepEvent & EpicStepRepo;
 

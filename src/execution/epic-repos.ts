@@ -67,12 +67,13 @@ export async function ensureChildEpicBranch(homeDir: string, path: string, branc
   if (cut) await record(cut);
 }
 
-export async function retireChildEpicBranches(homeDir: string, epicRef: TrackerRef, onRetired: (repo: EpicRepo) => Promise<void>, onError: (repo: EpicRepo, error: unknown) => void): Promise<void> {
+export async function retireChildEpicBranches(homeDir: string, epicRef: TrackerRef, beforeDelete: (repo: EpicRepo) => Promise<void>, onRetired: (repo: EpicRepo) => Promise<void>, onError: (repo: EpicRepo, error: unknown) => void): Promise<void> {
   const branch = integrationBranchName(epicRef);
   await forEachYielding(await epicChildRepos(homeDir, epicRef), async (repo) => {
     try {
       const retired = await withRepoLock(repo.dir, async () => {
         if ((await Git.branchCheckedOutAt(repo.dir, branch)) !== null || (await hasUnmergedEpicWork(repo, branch))) return false;
+        await beforeDelete(repo);
         await Git.deleteBranch(repo.dir, branch);
         return true;
       });

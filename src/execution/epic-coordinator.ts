@@ -18,6 +18,7 @@ import { mergeIntoBase, type MergeIntoBaseArgs, type MergeIntoBaseOutcome } from
 import { ensureChildEpicBranch, epicChildRepos, epicTaskRepos, hasUnmergedEpicWork, integrationBranchName, parseIntegrationBranch, retireChildEpicBranches, type EpicRepo } from './epic-repos.js';
 import { withBaseCheckoutLock, withRepoLock } from './repo-lock.js';
 import type { EpicBranchStep } from '../domain/epic-merge-events.js';
+import { unpublishEpicBranch } from './epic-publication.js';
 
 export { integrationBranchName, parseIntegrationBranch, reduceMemberState };
 
@@ -167,6 +168,7 @@ export class EpicCoordinator {
   private readonly repoDir: string;
   private readonly git: Pick<EpicGit, 'branchExists' | 'revParse' | 'symbolicBranch' | 'isAncestor' | 'isContentContained'>;
   private readonly runWorkflow: EpicRunWorkflow;
+  private readonly syncPublished: ((epicRef: TrackerRef) => Promise<void>) | undefined;
   private readonly retire: (epicRef: TrackerRef) => Promise<void>;
   private readonly escalateFn: (epicRef: TrackerRef, reason: string) => void;
   private readonly onError: (msg: string) => void;
@@ -201,6 +203,8 @@ export class EpicCoordinator {
     repoDir: string;
     git?: Pick<EpicGit, 'branchExists' | 'revParse' | 'symbolicBranch' | 'isAncestor' | 'isContentContained'>;
     runWorkflow: EpicRunWorkflow;
+    /** Pick up Member work merged on the remote copy of the integration branch. */
+    syncPublished?: (epicRef: TrackerRef) => Promise<void>;
     /** Retire the integration branch after a successful integrate. */
     retire: (epicRef: TrackerRef) => Promise<void>;
     /** Epic-level escalation surface (verify fail/inconclusive or integrate failure). */
@@ -229,6 +233,7 @@ export class EpicCoordinator {
     this.repoDir = deps.repoDir;
     this.git = deps.git ?? Git;
     this.runWorkflow = deps.runWorkflow;
+    this.syncPublished = deps.syncPublished;
     this.retire = deps.retire;
     this.escalateFn = deps.escalate;
     this.now = deps.now ?? (() => Date.now());
@@ -316,6 +321,9 @@ export class EpicCoordinator {
       return { status: 'waiting', reason: 'default branch is detached; deferring the integrate' };
     }
 
+    const blocked = await this.syncBlock(target.ref, branch);
+    if (blocked) return blocked;
+
     const children = await epicChildRepos(this.repoDir, target.ref);
     const unmerged = await this.unmergedRepos(defaultBranch, children, branch);
     if (unmerged.length === 0) return await this.retireContained(target, branch);
@@ -395,6 +403,18 @@ export class EpicCoordinator {
     }
     this.operations.complete({ repoDir: this.repoDir, epicRef: target.ref });
     return { status: 'integrated', oid };
+  }
+
+  private async syncBlock(epicRef: TrackerRef, branch: string): Promise<EpicIntegrateOutcome | null> {
+    try {
+      await this.syncPublished?.(epicRef);
+      return null;
+    } catch (err) {
+      const reason = `could not sync ${branch} with its remote copy; deferring the integrate: ${errorMessage(err)}`;
+      logger.warn(`epic ${epicRef}: ${reason}`);
+      this.operations.fail({ repoDir: this.repoDir, epicRef, reason });
+      return { status: 'blocked', reason };
+    }
   }
 
   /** Whether `epicRef` currently has a integrate attempt in flight. */
@@ -1032,6 +1052,7 @@ export class EpicLifecycle {
       await retireChildEpicBranches(
         this.workingDir,
         epicRef,
+        (repo) => this.unpublish(repo, integrationBranchName(epicRef)),
         async ({ path, baseBranch }) => {
           await this.onIntegrationBranchRetired?.({ epicRef, branch: integrationBranchName(epicRef), baseBranch: baseBranch ?? 'HEAD', repo: path });
         },
@@ -1039,6 +1060,10 @@ export class EpicLifecycle {
       );
       return this.retireHomeBranch(epicRef);
     });
+  }
+
+  private unpublish(repo: { path: string; dir: string }, branch: string): Promise<void> {
+    return unpublishEpicBranch(repo, branch, (step) => this.onIntegrationBranchEvent?.(step));
   }
 
   private async retireHomeBranch(epicRef: TrackerRef): Promise<boolean> {
@@ -1065,6 +1090,7 @@ export class EpicLifecycle {
         if (!(await this.git.branchExists(worktreeDir, branch))) return;
         if ((await this.git.branchCheckedOutAt(worktreeDir, branch)) !== null) return;
         if (!(await this.git.isAncestor(worktreeDir, defaultBranch, branch))) return;
+        await this.unpublish({ path: HOME_REPO_PATH, dir: this.workingDir }, branch);
         await withRepoLock(this.workingDir, () => this.git.deleteBranch(worktreeDir, branch));
         retired = true;
       },

@@ -25,11 +25,12 @@ import {
   type EpicRefreshResolveTarget,
 } from '../execution/epic-coordinator.js';
 import type { MemberMergeState } from '../domain/epic-integrate-decision.js';
-import { currentIntegration, isMergeStep, mergeOidByRepo } from '../domain/epic-merge-events.js';
+import { currentIntegration, isMergeStep, mergeOidByRepo, type EpicBranchStep } from '../domain/epic-merge-events.js';
 import { epicVerifyFacts, type EpicVerifyFacts } from '../domain/epic-verify-facts.js';
 import { resolveEpicWorkflow } from '../domain/workflow-assignment.js';
 import { EpicWorktreePool } from '../execution/epic-worktree-pool.js';
 import { epicChildRepos } from '../execution/epic-repos.js';
+import { syncPublishedEpic } from '../execution/epic-publication.js';
 import { Git } from '../execution/git.js';
 import { forEachYielding } from '../reliability/yield.js';
 import type { CommandSpawn } from '../verification/command-verifier.js';
@@ -170,7 +171,7 @@ export class TrackerEpicService implements EpicService {
       await this.epicMergeEvents.append(workspace.id, epicRef, { step: 'retired', ...retired });
       this.onEpicMergeStep?.({ workspaceId: workspace.id, epicRef });
     });
-    epics.attachIntegrationBranchEvent(async (step) => {
+    const recordBranchStep = async (step: EpicBranchStep): Promise<void> => {
       if (!this.epicMergeEvents) return;
       const epicRef = parseIntegrationBranch(step.branch);
       if (epicRef === null) return;
@@ -181,7 +182,8 @@ export class TrackerEpicService implements EpicService {
       }
       await this.epicMergeEvents.append(workspace.id, epicRef, step);
       this.onEpicMergeStep?.({ workspaceId: workspace.id, epicRef });
-    });
+    };
+    epics.attachIntegrationBranchEvent(recordBranchStep);
     const entry: WorkspaceEpicEntry = { epics };
     if (this.integration !== 'lifecycle-only') {
       const { getConfig, prompts, mergeEpicIntegration, commandSpawn, workflows } = this.integration;
@@ -217,6 +219,7 @@ export class TrackerEpicService implements EpicService {
       const epicIntegrate = new EpicCoordinator({
         repoDir: workspace.workingDir,
         runWorkflow: (input) => workflowRunner.run(input),
+        syncPublished: (epicRef) => syncPublishedEpic(workspace.workingDir, epicRef, recordBranchStep),
         retire: async (epicRef) => {
           await worktrees.release(workspace.workingDir, epicRef);
           await epics.retireIntegrationBranch(epicRef);

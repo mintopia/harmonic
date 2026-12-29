@@ -7,7 +7,9 @@ import type { EpicWorkflowRef, Task , TrackerRef } from './types.js';
  * integration-branch cut observed outside a merge. */
 export type EpicBranchStep =
   | { step: 'branch-created'; branch: string; fromBranch: string; oid: string; repo?: string }
-  | { step: 'branch-create-failed'; branch: string; fromBranch: string; error: string; repo?: string };
+  | { step: 'branch-create-failed'; branch: string; fromBranch: string; error: string; repo?: string }
+  | { step: 'branch-published'; branch: string; remote: string; oid: string; repo?: string }
+  | { step: 'branch-unpublished'; branch: string; remote: string; repo?: string };
 
 export type EpicExportStep =
   | { step: 'export-built'; disposition: string; name: string; bytes: number; partial: boolean }
