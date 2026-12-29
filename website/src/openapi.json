@@ -8620,6 +8620,20 @@
             ],
             "example": null
           },
+          "disabledChildRepos": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "example": null
+          },
           "triageLabels": {
             "anyOf": [
               {
@@ -8739,6 +8753,7 @@
           "exportIncludeStates",
           "configuredTracker",
           "codeRepository",
+          "disabledChildRepos",
           "triageLabels",
           "archiveRetentionDays",
           "archiveRetentionMaxTotalMB",
@@ -10337,6 +10352,40 @@
           "createdAt"
         ]
       },
+      "ChildRepoProblemInput": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "not-ignored"
+              },
+              "ignoreLine": {
+                "type": "string",
+                "example": "/services/api/",
+                "description": "The line to add to the Working Directory's root .gitignore."
+              }
+            },
+            "required": [
+              "kind",
+              "ignoreLine"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "detached-head"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        ]
+      },
       "TrackerVerifyResultInput": {
         "anyOf": [
           {
@@ -10515,6 +10564,40 @@
           "detectedTracker",
           "detectedCodeRepository",
           "repoDocTriageLabels"
+        ]
+      },
+      "ChildRepoInput": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "example": "services/api",
+            "description": "Relative to the Working Directory, `/`-separated."
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "example": "main",
+            "description": "The checked-out branch; null when HEAD is detached."
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChildRepoProblemInput"
+            },
+            "description": "Why the Child Repo is unusable; empty when usable."
+          }
+        },
+        "required": [
+          "path",
+          "branch",
+          "problems"
         ]
       },
       "SecretStatusInput": {
@@ -20170,6 +20253,20 @@
             ],
             "example": null
           },
+          "disabledChildRepos": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "example": null
+          },
           "triageLabels": {
             "anyOf": [
               {
@@ -20289,6 +20386,7 @@
           "exportIncludeStates",
           "configuredTracker",
           "codeRepository",
+          "disabledChildRepos",
           "triageLabels",
           "archiveRetentionDays",
           "archiveRetentionMaxTotalMB",
@@ -21934,6 +22032,42 @@
         ],
         "additionalProperties": false
       },
+      "ChildRepoProblem": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "not-ignored"
+              },
+              "ignoreLine": {
+                "type": "string",
+                "example": "/services/api/",
+                "description": "The line to add to the Working Directory's root .gitignore."
+              }
+            },
+            "required": [
+              "kind",
+              "ignoreLine"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "detached-head"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
       "TrackerVerifyResult": {
         "anyOf": [
           {
@@ -22117,6 +22251,41 @@
           "detectedTracker",
           "detectedCodeRepository",
           "repoDocTriageLabels"
+        ],
+        "additionalProperties": false
+      },
+      "ChildRepo": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "example": "services/api",
+            "description": "Relative to the Working Directory, `/`-separated."
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "example": "main",
+            "description": "The checked-out branch; null when HEAD is detached."
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChildRepoProblem"
+            },
+            "description": "Why the Child Repo is unusable; empty when usable."
+          }
+        },
+        "required": [
+          "path",
+          "branch",
+          "problems"
         ],
         "additionalProperties": false
       },
@@ -28810,6 +28979,23 @@
                           "forgejo",
                           "git"
                         ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "disabledChildRepos": {
+                    "example": [
+                      "services/api"
+                    ],
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
                       },
                       {
                         "type": "null"
@@ -44678,6 +44864,70 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TrackerDetection"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No Workspace has that id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{id}/child-repos": {
+      "get": {
+        "tags": [
+          "Workspaces"
+        ],
+        "description": "The Child Repos found on disk below the Workspace's Working Directory, with any problem that makes each one unusable. A Child Repo is on unless the Workspace's disabledChildRepos lists it. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991,
+              "example": 4821
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sorted by path; empty when the Working Directory is not itself a git repo.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "childRepos": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ChildRepo"
+                      }
+                    }
+                  },
+                  "required": [
+                    "childRepos"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Sorted by path; empty when the Working Directory is not itself a git repo."
                 }
               }
             }

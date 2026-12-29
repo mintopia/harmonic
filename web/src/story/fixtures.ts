@@ -104,6 +104,7 @@ const workspace = {
   exportIncludeStates: null,
   configuredTracker: null,
   codeRepository: null,
+  disabledChildRepos: null,
   triageLabels: null,
   archiveRetentionDays: null,
   archiveRetentionMaxTotalMB: null,

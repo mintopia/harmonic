@@ -386,6 +386,15 @@ export const api: typeof RealApi = {
   scheduledJobs: () => ok({ jobs: [] }),
   operations: () => ok({ operations: [], recent: [] }),
   trackerKinds: () => ok({ kinds: trackerKindFixtures }),
+  childRepos: (_id: number) =>
+    ok({
+      childRepos: [
+        { path: 'packages/api', branch: 'main', problems: [] },
+        { path: 'packages/web', branch: 'develop', problems: [] },
+        { path: 'vendor/scratch', branch: 'main', problems: [{ kind: 'not-ignored' as const, ignoreLine: '/vendor/scratch/' }] },
+        { path: 'tools/old', branch: null, problems: [{ kind: 'detached-head' as const }] },
+      ],
+    }),
   trackerDetection: (_id: number) => ok({ detectedTracker: { name: 'GitHub', kind: 'github' }, detectedCodeRepository: 'github' as const, repoDocTriageLabels: {} }),
   verifyTracker: (_id: number) => ok({ ok: true as const, identity: 'octocat' }),
   verifyRepository: (_id: number) => ok({ ok: true as const, identity: 'octocat' }),

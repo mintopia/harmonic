@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { useAsyncResource } from '../useAsyncResource';
-import type { CodeRepositoryKind, JSONSchemaProperty, TrackerDetection, TrackerKindInfo, TrackerSource, VerifyResult, Workspace } from '../types';
+import type { ChildRepo, ChildRepoProblem, CodeRepositoryKind, JSONSchemaProperty, TrackerDetection, TrackerKindInfo, TrackerSource, VerifyResult, Workspace } from '../types';
 import {
   REPOSITORY_KINDS,
   REPOSITORY_LABEL,
@@ -10,11 +10,13 @@ import {
   applyTriageLabel,
   TRIAGE_SOURCE_LABEL,
   parseCodeRepositoryOverride,
+  toggleChildRepo,
   triageLabelSource,
   type TriageLabelSource,
 } from '../tracker-settings-model';
 import { btnGhost, field, selectField, tableHead } from '../ui';
 import { DEFAULT_TRIAGE_LABELS, type TriageLabels } from '../../../src/tracker/triage-defaults.js';
+import { CopyButton } from './CopyButton';
 import { FieldError, fieldLabel } from './SettingsSection';
 import { Switch } from './Switch';
 import type { WorkspaceRenderCtx } from './settings-schema';
@@ -589,8 +591,71 @@ export function CodeRepositorySection({ ctx }: { ctx: WorkspaceRenderCtx }) {
         resetKey={`${secretVersion}:${String(pristineWorkspace.codeRepository)}`}
         dot
       />
+      <ChildReposList ctx={ctx} />
     </div>
   );
+}
+
+function ChildReposList({ ctx }: { ctx: WorkspaceRenderCtx }) {
+  const { workspace, pristineWorkspace, errors } = ctx;
+  const list = useLoad(() => api.childRepos(workspace.id).then((r) => r.childRepos), `${workspace.id}:${pristineWorkspace.workingDir}`);
+  if (list.state.status === 'loading') return null;
+  if (list.state.status === 'error') return <LoadFailure message={list.state.message} onRetry={list.reload} />;
+  if (list.state.value.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1">
+      <span className={fieldLabel}>Child Repos</span>
+      <ul className="flex flex-col border-t border-hairline">
+        {list.state.value.map((repo) => (
+          <ChildRepoRow
+            key={repo.path}
+            repo={repo}
+            on={repo.problems.length === 0 && !(workspace.disabledChildRepos ?? []).includes(repo.path)}
+            onChange={(on) => ctx.setWorkspace({ ...workspace, disabledChildRepos: toggleChildRepo(workspace.disabledChildRepos, repo.path, on) })}
+          />
+        ))}
+      </ul>
+      <FieldError message={errors['disabledChildRepos']} />
+    </div>
+  );
+}
+
+function ChildRepoRow({ repo, on, onChange }: { repo: ChildRepo; on: boolean; onChange: (on: boolean) => void }) {
+  const unusable = repo.problems.length > 0;
+  return (
+    <li data-child-repo className="flex flex-col gap-1.5 border-b border-hairline py-2.5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Switch checked={on} disabled={unusable} onChange={onChange} label={`Child Repo ${repo.path}`} />
+        <span className="min-w-0 break-all font-data text-ink">{repo.path}</span>
+        {repo.branch !== null && <span className="min-w-0 break-all font-data text-small text-muted">{repo.branch}</span>}
+        {unusable && <span className="rounded-full bg-fail-tint px-2 py-0.5 text-micro font-bold text-fail">Unusable</span>}
+      </div>
+      {repo.problems.map((problem) => (
+        <ChildRepoReason key={problem.kind} problem={problem} />
+      ))}
+    </li>
+  );
+}
+
+function ChildRepoReason({ problem }: { problem: ChildRepoProblem }) {
+  switch (problem.kind) {
+    case 'not-ignored':
+      return (
+        <div className="flex flex-col gap-1 text-small text-muted">
+          <p>It isn’t gitignored. Add this line to the Working Directory’s .gitignore:</p>
+          <div className="flex items-center gap-1">
+            <code className="min-w-0 break-all font-data text-ink">{problem.ignoreLine}</code>
+            <CopyButton text={problem.ignoreLine} label={`Copy ${problem.ignoreLine}`} />
+          </div>
+        </div>
+      );
+    case 'detached-head':
+      return <p className="text-small text-muted">HEAD is detached. Check out a branch to use it.</p>;
+    default: {
+      const exhaustive: never = problem;
+      return exhaustive;
+    }
+  }
 }
 
 function tokenSource(kind: CodeRepositoryKind | null): string {

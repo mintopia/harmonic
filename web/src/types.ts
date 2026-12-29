@@ -492,6 +492,14 @@ export interface TrackerDetection {
   repoDocTriageLabels: NonNullable<Workspace['triageLabels']>;
 }
 
+export type ChildRepoProblem = { kind: 'not-ignored'; ignoreLine: string } | { kind: 'detached-head' };
+
+export interface ChildRepo {
+  path: string;
+  branch: string | null;
+  problems: ChildRepoProblem[];
+}
+
 export type VerifyResult = { ok: true; identity: string } | { ok: false; reason: string };
 
 export type TrackerSource = 'configured' | 'detected' | 'code-repository';
@@ -566,6 +574,8 @@ export interface Workspace {
   exportIncludeStates: ExportState[] | null;
   configuredTracker: { kind: string; settings?: Record<string, unknown> } | null;
   codeRepository: 'github' | 'gitlab' | 'forgejo' | 'git' | null;
+  /** Relative `/`-separated Child Repo paths switched off; `null` leaves every Child Repo on. */
+  disabledChildRepos: string[] | null;
   triageLabels: Partial<Record<'readyForAgent' | 'readyForHuman' | 'epic' | 'wayfinderMap', string>> | null;
   archiveRetentionDays: number | null;
   archiveRetentionMaxTotalMB: number | null;

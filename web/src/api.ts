@@ -1,6 +1,7 @@
 import type { PromptSegment, PromptStepKind } from '../../src/execution/prompt-assembly.js';
 import type { TrackerRef } from './types.js';
 import type {
+  ChildRepo,
   Prompt,
   WorkflowDocument,
   WorkflowIssue,
@@ -171,6 +172,7 @@ export const api = {
   scheduledJobs: () => request<unknown>('GET', '/api/scheduled-jobs'),
   operations: () => request<OperationForest>('GET', '/api/operations'),
   trackerKinds: () => request<{ kinds: TrackerKindInfo[] }>('GET', '/api/tracker-kinds'),
+  childRepos: (workspaceId: number) => request<{ childRepos: ChildRepo[] }>('GET', `/api/workspaces/${workspaceId}/child-repos`),
   trackerDetection: (workspaceId: number) => request<TrackerDetection>('GET', `/api/workspaces/${workspaceId}/tracker-detection`),
   verifyTracker: (workspaceId: number) => request<VerifyResult>('POST', `/api/workspaces/${workspaceId}/tracker/verify`),
   verifyRepository: (workspaceId: number) => request<VerifyResult>('POST', `/api/workspaces/${workspaceId}/repository/verify`),
@@ -394,6 +396,7 @@ export const api = {
       exportIncludeStates?: ExportState[] | null;
       configuredTracker?: Workspace['configuredTracker'];
       codeRepository?: Workspace['codeRepository'];
+      disabledChildRepos?: Workspace['disabledChildRepos'];
       triageLabels?: Workspace['triageLabels'];
       archiveRetentionDays?: number | null;
       archiveRetentionMaxTotalMB?: number | null;
