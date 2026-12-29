@@ -205,6 +205,12 @@ describe('agent and critic steps in a workflow pod', () => {
     expect(api.pods.size + api.secrets.size).toBe(0);
   });
 
+  it('names the Harness whose credential is missing', async () => {
+    const { task, run } = await start();
+    await engine(flow(agentStep('build').replace('harness: claude', 'harness: opencode')), []).run(task, run);
+    expect(escalations[0]).toContain('has no credential for Harness OpenCode.');
+  });
+
   it('does not retry a missing credential inside the attempts block', async () => {
     const text = `name: flow\ndescription: test\nruns_on: kind\nsteps:\n  - attempts:\n      max: 3\n      steps:\n        - id: build\n          uses: agent\n          with:\n            harness: claude\n            model: sonnet-5\n            prompt: do the work\n`;
     const { task, run } = await start();

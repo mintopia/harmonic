@@ -129,6 +129,7 @@ export function TaskForm({
               value={ov.harness}
               inherited={workspace?.harness ?? config.defaults.harness}
               inheritedFrom={inheritSource(workspace?.harness)}
+              format={harnessLabel}
               onChange={(harness) => set('harness', harness)}
             >
               {({ id, value, onChange }) => (
