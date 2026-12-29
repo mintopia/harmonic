@@ -40,14 +40,13 @@ export class AcpTurnFailedError extends Error {
   }
 }
 
-export interface FinalTurnMessage {
-  /** The harness's own id for the message, when it sends one. */
-  id: string | null;
+export interface LastTurnMessage {
+  harnessMessageId: string | null;
   text: string;
 }
 
 /** Returns the reason a turn failed when its last message is the harness's own error report, else null. */
-export type FindTurnError = (turn: { sessionId: string; lastMessage: FinalTurnMessage }) => Promise<string | null>;
+export type FindTurnError = (turn: { sessionId: string; lastMessage: LastTurnMessage }) => Promise<string | null>;
 
 const ACP_AUTH_REQUIRED = -32000;
 
@@ -188,7 +187,7 @@ export class AcpDriver {
    */
   private loading = false;
   private lastActivityAt = 0;
-  private lastMessage: FinalTurnMessage | null = null;
+  private lastMessage: LastTurnMessage | null = null;
   private readonly outstandingTools = new Set<string>();
   private completionGraceMs: number | null = null;
 
@@ -408,9 +407,9 @@ export class AcpDriver {
     if (update.sessionUpdate !== 'agent_message_chunk') return;
     const content = update.content as { type?: unknown; text?: unknown } | undefined;
     if (content?.type !== 'text' || typeof content.text !== 'string') return;
-    const id = typeof update.messageId === 'string' ? update.messageId : null;
-    const previous = this.lastMessage?.id === id ? this.lastMessage.text : '';
-    this.lastMessage = { id, text: previous + content.text };
+    const harnessMessageId = typeof update.messageId === 'string' ? update.messageId : null;
+    const previous = this.lastMessage?.harnessMessageId === harnessMessageId ? this.lastMessage.text : '';
+    this.lastMessage = { harnessMessageId, text: previous + content.text };
   }
 
   /**
