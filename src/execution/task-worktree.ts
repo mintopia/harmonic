@@ -26,6 +26,20 @@ export class ChildRepoUnusable extends Error {
   }
 }
 
+/** Without its own `.git`, git would silently answer for the enclosing Home Repo. */
+export function assertOwnRepo(path: string, dir: string): void {
+  if (path !== HOME_REPO_PATH && !existsSync(join(dir, '.git'))) throw new ChildRepoUnusable(path, `${dir} is no longer a git repository`);
+}
+
+export async function namingChildRepo<T>(path: string, operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (error instanceof GitError && path !== HOME_REPO_PATH) throw new GitError(`Child Repo ${path}: ${error.message}`, error.stderr);
+    throw error;
+  }
+}
+
 export function childWorktree(homeDir: string, worktreePath: string, path: string): ChildWorktree {
   return { path, repoDir: join(homeDir, path), worktreeDir: join(worktreePath, path) };
 }
@@ -39,7 +53,7 @@ export function recordedChildWorktrees(task: Pick<TaskRow, 'workingDir' | 'repos
 export type WorktreeAdded = 'already-there' | 'from-existing-branch' | 'from-base' | 'no-branch';
 
 /** A symlink on the way to a Child Repo's worktree would send git and `rm` to the live clone or to another Task's worktree. */
-async function unlinkSymlinks(worktreePath: string, childPath: string): Promise<void> {
+export async function unlinkSymlinks(worktreePath: string, childPath: string): Promise<void> {
   let current = worktreePath;
   for (const name of childPath.split('/')) {
     current = join(current, name);
@@ -82,14 +96,11 @@ export async function ensureChildWorktrees<C extends RecordedChildWorktree>(
     if (!ignored.has(`${path}/`) && !existsSync(join(worktreeDir, '.git'))) throw new ChildRepoUnusable(path, `the Task's branch does not gitignore it. Commit the ignore rule to the Home Repo's base branch, then retry`);
     if (baseBranch === null) throw new ChildRepoUnusable(path, 'it had no branch checked out when the Task started');
     if (!(await Git.branchExists(repoDir, baseBranch))) throw new ChildRepoUnusable(path, `its base branch ${baseBranch} no longer exists`);
-    try {
+    await namingChildRepo(path, async () => {
       const added = await ensureChildWorktree(child, branch, baseBranch);
       if (added === 'from-base' || added === 'from-existing-branch') await onAdded(child, added);
       ready.push({ ...child, baseBranch });
-    } catch (error) {
-      if (error instanceof GitError) throw new GitError(`Child Repo ${path}: ${error.message}`, error.stderr);
-      throw error;
-    }
+    });
   }
   return ready;
 }

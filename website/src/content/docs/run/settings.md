@@ -221,6 +221,8 @@ off and can't be changed, and the reason:
   Harmonic doesn't edit it for you.
 - **Detached HEAD**: the repository has no branch checked out. Check out a
   branch in that folder.
+- **Whitespace in the path**: the path contains a space, tab or newline, so
+  workflow commands can't list it safely. Rename the folder to use it.
 
 ### Triage Labels
 

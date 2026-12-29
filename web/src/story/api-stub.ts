@@ -394,6 +394,7 @@ export const api: typeof RealApi = {
         { path: 'packages/web', branch: 'develop', problems: [], detectedCodeRepository: 'gitlab' as const },
         { path: 'vendor/scratch', branch: 'main', problems: [{ kind: 'not-ignored' as const, ignoreLine: '/vendor/scratch/' }], detectedCodeRepository: null },
         { path: 'tools/old', branch: null, problems: [{ kind: 'detached-head' as const }], detectedCodeRepository: null },
+        { path: 'client work/site', branch: 'main', problems: [{ kind: 'whitespace-in-path' as const }], detectedCodeRepository: null },
       ],
     }),
   trackerDetection: (_id: number) => ok({ detectedTracker: { name: 'GitHub', kind: 'github' }, detectedCodeRepository: 'github' as const, repoDocTriageLabels: {} }),

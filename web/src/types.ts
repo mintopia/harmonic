@@ -505,7 +505,7 @@ export interface TrackerDetection {
   repoDocTriageLabels: NonNullable<Workspace['triageLabels']>;
 }
 
-export type ChildRepoProblem = { kind: 'not-ignored'; ignoreLine: string } | { kind: 'detached-head' };
+export type ChildRepoProblem = { kind: 'not-ignored'; ignoreLine: string } | { kind: 'detached-head' } | { kind: 'whitespace-in-path' };
 
 export interface ChildRepo {
   path: string;
