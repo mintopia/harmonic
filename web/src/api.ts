@@ -399,6 +399,7 @@ export const api = {
       configuredTracker?: Workspace['configuredTracker'];
       codeRepository?: Workspace['codeRepository'];
       disabledChildRepos?: Workspace['disabledChildRepos'];
+      childCodeRepositories?: Workspace['childCodeRepositories'];
       triageLabels?: Workspace['triageLabels'];
       archiveRetentionDays?: number | null;
       archiveRetentionMaxTotalMB?: number | null;

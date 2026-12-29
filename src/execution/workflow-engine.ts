@@ -27,6 +27,7 @@ import { HARNESS_CREDENTIALS, LOCAL_TARGET } from './execution-targets.js';
 import { ticketBranch, type PodOpener } from './pod-opener.js';
 import type { PodSession } from './pod-session.js';
 import type { PodTranscripts } from './pod-transcript.js';
+import type { PullRequestRepo, PullRequestsResult } from './pull-requests.js';
 import { buildWorkflowCriticPrompt, renderAgentPrompt, withChildRepos, type RepoRevision } from './prompt-assembly.js';
 import { appendFeedback, type DriveFields } from './prompt-template.js';
 import type { EnginePrompts } from '../domain/bundled-prompts.js';
@@ -101,7 +102,7 @@ export interface WorkflowEngineDeps<S extends EngineSubject = TaskRow> {
   cwdFor: (task: S) => string;
   baseBranchFor: (task: S) => Promise<string>;
   mergeBranch?: (task: S, run: AttemptRow) => Promise<MergeIntoBaseOutcome>;
-  openPullRequest?: (task: S, run: AttemptRow) => Promise<string | null>;
+  openPullRequests?: (task: S, run: AttemptRow, repos: readonly PullRequestRepo[]) => Promise<PullRequestsResult>;
   closeTicket?: (task: S, comment: string | undefined) => Promise<boolean>;
   markTicketClosePending?: (task: S) => Promise<void>;
   commentOnTicket?: (task: S, body: string) => Promise<boolean>;
@@ -538,6 +539,8 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
         return this.executeAgent(ctx, resolved, stepRunId, attempt, pod);
       case 'critic':
         return this.executeCritic(ctx, resolved, stepRunId, attempt, pod);
+      case 'open-pr':
+        return this.openPullRequests(ctx);
       default:
         return this.execute(ctx.task, ctx.run, resolved, env, ctx.secrets, { pass: attempt, stepId: resolved.id, stepRunId }, pod);
     }
@@ -678,14 +681,15 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     return { path: repo.path, baseBranch, baseOid: await Git.mergeBase(dir, baseBranch, 'HEAD') };
   }
 
-  private async childRepoCommits(task: S, branch: string): Promise<string[]> {
+  private async changedChildRepos(task: S, branch: string): Promise<{ path: string; baseBranch: string; commits: number }[]> {
     const cwd = this.deps.cwdFor(task);
-    const changed: string[] = [];
+    const changed: { path: string; baseBranch: string; commits: number }[] = [];
     if (cwd === task.workingDir) return changed;
     for (const repo of task.repos ?? []) {
       if (repo.path === HOME_REPO_PATH) continue;
-      const count = await Git.commitCount(join(cwd, repo.path), 'HEAD', branch, '--not', await this.worktreeBaseBranch(task, repo));
-      if (count > 0) changed.push(`${repo.path} (${count} ${count === 1 ? 'commit' : 'commits'})`);
+      const baseBranch = await this.worktreeBaseBranch(task, repo);
+      const commits = await Git.commitCount(join(cwd, repo.path), 'HEAD', branch, '--not', baseBranch);
+      if (commits > 0) changed.push({ path: repo.path, baseBranch, commits });
     }
     return changed;
   }
@@ -821,7 +825,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     return { outcome: verdict.verdict, summary: mask(verdict.summary), stdout: mask(result.stdout), exitCode: result.code, output: mask(output) };
   }
 
-  private async executeBranchAction(task: S, run: AttemptRow, action: 'merge' | 'open-pr' | 'artifact'): Promise<StepResult> {
+  private async executeBranchAction(task: S, run: AttemptRow, action: 'merge' | 'artifact'): Promise<StepResult> {
     const done = (outcome: WorkflowStepOutcome, summary: string, outputs?: Partial<WorkflowStepOutputs>): StepResult => ({
       outcome,
       summary,
@@ -831,27 +835,44 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       ...(outputs ? { outputs } : {}),
     });
     if (run.branch == null || run.baseBranch == null) {
-      const inPlace = action !== 'open-pr' && this.deps.cwdFor(task) === task.workingDir;
+      const inPlace = this.deps.cwdFor(task) === task.workingDir;
       return inPlace ? done('pass', 'the Ticket works in place') : done('inconclusive', 'the Ticket has no branch');
     }
     if (action === 'artifact') return done('pass', `kept branch ${run.branch} as an artifact`, { branch: run.branch });
-    const unmergeable = await this.childRepoCommits(task, run.branch);
-    if (unmergeable.length > 0) return done('fail', `${action} publishes only the Home Repo, but these Child Repos have commits on ${run.branch}: ${unmergeable.join(', ')}. Nothing was published`);
-    if (action === 'merge') {
-      if (!this.deps.mergeBranch) return done('inconclusive', 'merge is not available');
-      const merged = await this.deps.mergeBranch(task, run);
-      if (merged.ok) {
-        const { resolved } = merged;
-        const via = resolved ? ` after ${resolved.turns} conflict resolve ${resolved.turns === 1 ? 'turn' : 'turns'}` : '';
-        return done('pass', `merged ${run.branch} into ${run.baseBranch}${via}`, { branch: run.branch, ...(resolved ? { conflictedFiles: resolved.files } : {}) });
-      }
-      return done(merged.reason === 'conflict' ? 'conflict' : 'fail', merged.detail, merged.conflictedFiles ? { conflictedFiles: merged.conflictedFiles } : undefined);
+    const unmergeable = await this.changedChildRepos(task, run.branch);
+    if (unmergeable.length > 0) {
+      const named = unmergeable.map(({ path, commits }) => `${path} (${commits} ${commits === 1 ? 'commit' : 'commits'})`).join(', ');
+      return done('fail', `merge publishes only the Home Repo, but these Child Repos have commits on ${run.branch}: ${named}. Nothing was published`);
     }
-    if (!this.deps.openPullRequest) return done('inconclusive', 'open-pr is not available');
-    const url = await this.deps.openPullRequest(task, run);
-    if (url === null) return done('inconclusive', 'no pull request was opened: the repository has no forge to open one on');
-    const number = pullRequestNumber(url);
-    return done('pass', `opened ${url}`, { url, ...(number === null ? {} : { number }) });
+    if (!this.deps.mergeBranch) return done('inconclusive', 'merge is not available');
+    const merged = await this.deps.mergeBranch(task, run);
+    if (merged.ok) {
+      const { resolved } = merged;
+      const via = resolved ? ` after ${resolved.turns} conflict resolve ${resolved.turns === 1 ? 'turn' : 'turns'}` : '';
+      return done('pass', `merged ${run.branch} into ${run.baseBranch}${via}`, { branch: run.branch, ...(resolved ? { conflictedFiles: resolved.files } : {}) });
+    }
+    return done(merged.reason === 'conflict' ? 'conflict' : 'fail', merged.detail, merged.conflictedFiles ? { conflictedFiles: merged.conflictedFiles } : undefined);
+  }
+
+  private async openPullRequests(ctx: RunContext<S>): Promise<StepResult> {
+    const { task, run } = ctx;
+    const mask = maskerFor(ctx.secrets);
+    const { branch, baseBranch } = run;
+    try {
+      if (branch == null || baseBranch == null) return inconclusiveStep('the Ticket has no branch', mask);
+      if (!this.deps.openPullRequests) return inconclusiveStep('open-pr is not available', mask);
+      const cwd = this.deps.cwdFor(task);
+      const children = await this.changedChildRepos(task, branch);
+      const stray: string[] = [];
+      for (const { path } of children) if ((await Git.commitCount(join(cwd, path), 'HEAD', '--not', branch)) > 0) stray.push(path);
+      if (stray.length > 0) return { ...inconclusiveStep(`these Child Repos have commits that are not on ${branch}: ${stray.join(', ')}. Nothing was published`, mask), outcome: 'fail' };
+      const pushed = ctx.mixed || ctx.location !== LOCAL_TARGET;
+      const homeChanged = pushed || children.length === 0 || (await Git.commitCount(cwd, branch, '--not', baseBranch)) > 0;
+      const repos = [...(homeChanged ? [{ path: HOME_REPO_PATH, baseBranch, pushed }] : []), ...children.map((child) => ({ path: child.path, baseBranch: child.baseBranch, pushed: false }))];
+      return pullRequestsStep(await this.deps.openPullRequests(task, run, repos), (task.repos ?? []).length > 1, mask);
+    } catch (error) {
+      return inconclusiveStep(errorMessage(error), mask);
+    }
   }
 
   private async optionRoute(task: S, code: string, stepId: string): Promise<{ route: ResolvedRoute } | { failure: StepResult }> {
@@ -1024,7 +1045,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       if (step.uses === 'post-merge-check') return await this.postMergeCheck(task, run, step, env, secrets);
       if (step.uses === 'cleanup') return await this.cleanup(task, run);
       if (step.uses === 'comment' || step.uses === 'close-ticket') return await this.trackerAction(task, step);
-      if (step.uses === 'merge' || step.uses === 'open-pr' || step.uses === 'artifact') return await this.executeBranchAction(task, run, step.uses);
+      if (step.uses === 'merge' || step.uses === 'artifact') return await this.executeBranchAction(task, run, step.uses);
       if (step.run === undefined) {
         return { outcome: 'inconclusive', summary: 'action not yet supported', stdout: '', exitCode: null, output: '' };
       }
@@ -1101,7 +1122,19 @@ async function markGit(cwd: string, pod?: PodSession): Promise<GitMark> {
   };
 }
 
-function pullRequestNumber(url: string): number | null {
-  const match = /\/(\d+)\/?$/.exec(new URL(url).pathname);
-  return match ? Number(match[1]) : null;
+function withNumber<T extends { url: string }>(pullRequest: T): T & { number?: number } {
+  const match = /\/(\d+)\/?$/.exec(pullRequest.url);
+  return match ? { ...pullRequest, number: Number(match[1]) } : pullRequest;
+}
+
+function pullRequestsStep({ opened, failures }: PullRequestsResult, namesRepos: boolean, mask: (text: string) => string): StepResult {
+  const [first] = opened;
+  const outputs: Partial<WorkflowStepOutputs> = {
+    ...(first ? withNumber({ url: first.url }) : {}),
+    ...(opened.length > 1 || (first && failures.length > 0) ? { pullRequests: opened.map(withNumber) } : {}),
+  };
+  if (failures.length === 0) return { outcome: 'pass', summary: `opened ${opened.map(({ url }) => url).join(', ')}`, stdout: '', exitCode: null, output: '', outputs };
+  if (!namesRepos) return { ...inconclusiveStep(failures.map(({ detail }) => detail).join('; '), mask), outputs };
+  const named = failures.map(({ repo, detail }) => `${repo === HOME_REPO_PATH ? 'the Home Repo' : `Child Repo ${repo}`}: ${detail}`);
+  return { ...inconclusiveStep(named.join('; '), mask), outcome: 'fail', outputs };
 }

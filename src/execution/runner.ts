@@ -29,6 +29,7 @@ import type { ClassifierOutcome, WorkflowClassifierOutcome } from '../domain/rou
 import { NO_CLASSIFIER, type WorkflowClassifierRecord } from '../domain/tasks.js';
 import { DomainError, GitError } from '../domain/errors.js';
 import { kubernetesTargetOf, kubernetesWorkflowRefusal, mixedWorkflowRefusal } from './workspace-execution-targets.js';
+import { NO_FORGE } from './pull-requests.js';
 import { mergeRemoteTicketBranch } from './remote-merge.js';
 import { AttemptStore, type AttemptGuardrailSnapshot } from '../domain/attempts.js';
 import type { EscalationCause } from '../domain/task-routing.js';
@@ -238,7 +239,7 @@ export class Runner {
       },
       closeTicket: (task, comment) => this.autoDrive?.closeTicket(task, comment) ?? Promise.resolve(false),
       commentOnTicket: (task, body) => this.autoDrive?.commentOnTicket(task, body) ?? Promise.resolve(false),
-      openPullRequest: (task, run) => this.autoDrive?.openPullRequest(task, run) ?? Promise.resolve(null),
+      openPullRequests: async (task, run, repos) => (await this.autoDrive?.openPullRequests(task, run, repos)) ?? { opened: [], failures: repos.map(({ path }) => ({ repo: path, detail: NO_FORGE })) },
       ...(workflows?.pods
         ? {
             pods: createPodOpener<TaskRow>({

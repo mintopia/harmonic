@@ -357,6 +357,7 @@ const attemptSchema = z
     verifiedHeadOid: z.string().nullable().meta({ example: '0f758cd2200565e7605902a86c2827c65ad25ce0' }),
     /** The PR/MR the open-PR Merge Fate opened for this Attempt; null when none was opened (other fates, or a Code Repository that opens none). */
     pullRequestUrl: z.string().nullable().meta({ example: 'https://github.com/mintopia/harmonic/pull/812' }),
+    pullRequests: z.array(z.object({ repo: z.string().meta({ example: 'services/api' }), url: z.string().meta({ example: 'https://github.com/mintopia/harmonic/pull/812' }) })).describe("Every PR/MR open for this Attempt, one per changed repo; `repo` is '.' for the Home Repo."),
     usage: attemptUsageSchema.nullable(),
     /** Total tool calls this Attempt's session made. */
     toolCalls: z.number().meta({ example: 63 }),

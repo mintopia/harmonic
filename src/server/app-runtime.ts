@@ -349,7 +349,7 @@ export async function createRuntime(deps: {
       }, { op: 'autoDrive.recordTicketCloseFailed', level: 'warn', context: { taskId: task.id } });
     },
     resolveRepository,
-    (run, url) => attempts.update(run.id, { pullRequestUrl: url }).then(() => undefined),
+    (run, opened) => attempts.update(run.id, { pullRequestUrl: opened[0]?.url ?? null, pullRequests: opened }).then(() => undefined),
   );
   const epicOperations = new EpicOperations();
   const gitBreaker = new GitCircuitBreaker();

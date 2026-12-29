@@ -208,6 +208,11 @@ is on by default; switch one off and save to leave it out. Submodules, linked
 worktrees and `node_modules` are not listed. The list is hidden when there are
 none.
 
+Each usable row also shows the forge detected from that repo's `origin`, or
+"None detected from the origin remote". Use the select below it to pick a
+different forge for that repo, or **Detected from origin** to go back. A
+Forgejo Child Repo adds the `FORGEJO_TOKEN` field above.
+
 A Child Repo that can't be used shows an **Unusable** chip, a switch that is
 off and can't be changed, and the reason:
 

@@ -54,6 +54,7 @@ export const stepRunOutputsSchema = z
     conflictedFiles: z.array(z.string()).optional().meta({ description: 'Rebase or merge: files left in conflict.' }),
     url: z.string().optional().meta({ description: 'Publish: the PR or MR URL.' }),
     number: z.number().int().optional().meta({ description: 'Publish: the PR or MR number.' }),
+    pullRequests: z.array(z.object({ repo: z.string(), url: z.string(), number: z.number().int().optional() })).optional().meta({ description: 'Publish: every PR or MR opened, one per changed repo; set only when several repos changed. `url` and `number` are then the first one\'s.' }),
     branch: z.string().optional().meta({ description: 'Publish: the branch pushed.' }),
     verdict: z.enum(['pass', 'fail', 'inconclusive']).optional().meta({ description: 'Critic: its verdict.' }),
     reason: z.string().optional().meta({ description: 'Critic: why.' }),

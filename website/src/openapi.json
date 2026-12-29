@@ -211,6 +211,30 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "pullRequests": {
+            "description": "Publish: every PR or MR opened, one per changed repo; set only when several repos changed. `url` and `number` are then the first one's.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repo": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "number": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "repo",
+                "url"
+              ]
+            }
+          },
           "branch": {
             "description": "Publish: the branch pushed.",
             "type": "string"
@@ -6086,6 +6110,27 @@
             ],
             "example": "https://github.com/mintopia/harmonic/pull/812"
           },
+          "pullRequests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repo": {
+                  "type": "string",
+                  "example": "services/api"
+                },
+                "url": {
+                  "type": "string",
+                  "example": "https://github.com/mintopia/harmonic/pull/812"
+                }
+              },
+              "required": [
+                "repo",
+                "url"
+              ]
+            },
+            "description": "Every PR/MR open for this Attempt, one per changed repo; `repo` is '.' for the Home Repo."
+          },
           "usage": {
             "anyOf": [
               {
@@ -6162,6 +6207,7 @@
           "baseBranch",
           "verifiedHeadOid",
           "pullRequestUrl",
+          "pullRequests",
           "usage",
           "toolCalls",
           "startedAt",
@@ -8818,6 +8864,29 @@
             ],
             "example": null
           },
+          "childCodeRepositories": {
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "enum": [
+                    "github",
+                    "gitlab",
+                    "forgejo",
+                    "git"
+                  ]
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "example": null
+          },
           "triageLabels": {
             "anyOf": [
               {
@@ -8938,6 +9007,7 @@
           "configuredTracker",
           "codeRepository",
           "disabledChildRepos",
+          "childCodeRepositories",
           "triageLabels",
           "archiveRetentionDays",
           "archiveRetentionMaxTotalMB",
@@ -10742,12 +10812,30 @@
               "$ref": "#/components/schemas/ChildRepoProblemInput"
             },
             "description": "Why the Child Repo is unusable; empty when usable."
+          },
+          "detectedCodeRepository": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "github",
+                  "gitlab",
+                  "forgejo",
+                  "git"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Code Repository kind detected from the Child Repo's origin remote; null when it has no recognisable origin."
           }
         },
         "required": [
           "path",
           "branch",
-          "problems"
+          "problems",
+          "detectedCodeRepository"
         ]
       },
       "SecretStatusInput": {
@@ -11856,6 +11944,31 @@
             "type": "integer",
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
+          },
+          "pullRequests": {
+            "description": "Publish: every PR or MR opened, one per changed repo; set only when several repos changed. `url` and `number` are then the first one's.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repo": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "number": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "repo",
+                "url"
+              ],
+              "additionalProperties": false
+            }
           },
           "branch": {
             "description": "Publish: the branch pushed.",
@@ -17803,6 +17916,28 @@
             ],
             "example": "https://github.com/mintopia/harmonic/pull/812"
           },
+          "pullRequests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repo": {
+                  "type": "string",
+                  "example": "services/api"
+                },
+                "url": {
+                  "type": "string",
+                  "example": "https://github.com/mintopia/harmonic/pull/812"
+                }
+              },
+              "required": [
+                "repo",
+                "url"
+              ],
+              "additionalProperties": false
+            },
+            "description": "Every PR/MR open for this Attempt, one per changed repo; `repo` is '.' for the Home Repo."
+          },
           "usage": {
             "anyOf": [
               {
@@ -17879,6 +18014,7 @@
           "baseBranch",
           "verifiedHeadOid",
           "pullRequestUrl",
+          "pullRequests",
           "usage",
           "toolCalls",
           "startedAt",
@@ -20606,6 +20742,29 @@
             ],
             "example": null
           },
+          "childCodeRepositories": {
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "enum": [
+                    "github",
+                    "gitlab",
+                    "forgejo",
+                    "git"
+                  ]
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "example": null
+          },
           "triageLabels": {
             "anyOf": [
               {
@@ -20726,6 +20885,7 @@
           "configuredTracker",
           "codeRepository",
           "disabledChildRepos",
+          "childCodeRepositories",
           "triageLabels",
           "archiveRetentionDays",
           "archiveRetentionMaxTotalMB",
@@ -22583,12 +22743,30 @@
               "$ref": "#/components/schemas/ChildRepoProblem"
             },
             "description": "Why the Child Repo is unusable; empty when usable."
+          },
+          "detectedCodeRepository": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "github",
+                  "gitlab",
+                  "forgejo",
+                  "git"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Code Repository kind detected from the Child Repo's origin remote; null when it has no recognisable origin."
           }
         },
         "required": [
           "path",
           "branch",
-          "problems"
+          "problems",
+          "detectedCodeRepository"
         ],
         "additionalProperties": false
       },
@@ -29365,6 +29543,32 @@
                         "items": {
                           "type": "string",
                           "minLength": 1
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "childCodeRepositories": {
+                    "example": {
+                      "services/api": "gitlab"
+                    },
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "enum": [
+                            "github",
+                            "gitlab",
+                            "forgejo",
+                            "git"
+                          ]
                         }
                       },
                       {

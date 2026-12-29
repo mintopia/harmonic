@@ -32,7 +32,7 @@ function runningAttempt(over: Partial<TaskAttemptRow> = {}): TaskAttemptRow {
     stat: null,
     repoDiffs: null,
     verifiedHeadOid: null,
-    pullRequestUrl: null,
+    pullRequestUrl: null, pullRequests: [],
     startOid: null,
     usage: null,
     cost: null,

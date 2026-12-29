@@ -135,6 +135,8 @@ export const workspaceOverridesSchema = z.object({
   codeRepository: codeRepositorySchema.nullable().optional().meta({ example: 'github' }),
   /** Child Repos (Working Directory-relative, `/`-separated) switched off; null leaves every detected Child Repo on. */
   disabledChildRepos: z.array(excludedDirectorySchema).nullable().optional().meta({ example: ['services/api'] }),
+  /** Code Repository kind per Child Repo path; null detects every Child Repo's from its origin. */
+  childCodeRepositories: z.record(excludedDirectorySchema, codeRepositorySchema).nullable().optional().meta({ example: { 'services/api': 'gitlab' } }),
   /** Triage Label overrides per role; null inherits the repo's role table, then the defaults. */
   triageLabels: triageLabelsOverrideSchema.nullable().optional(),
   /** Archive retention overrides; a null field inherits `config.archive.retain`. */
@@ -195,6 +197,7 @@ export const OVERRIDE_KEYS = [
   'configuredTracker',
   'codeRepository',
   'disabledChildRepos',
+  'childCodeRepositories',
   'triageLabels',
   'archiveRetentionDays',
   'archiveRetentionMaxTotalMB',
@@ -293,6 +296,7 @@ export class WorkspaceService {
       configuredTracker: o.configuredTracker != null ? JSON.stringify(o.configuredTracker) : null,
       codeRepository: o.codeRepository,
       disabledChildRepos: o.disabledChildRepos,
+      childCodeRepositories: o.childCodeRepositories,
       triageLabels: o.triageLabels != null ? JSON.stringify(o.triageLabels) : null,
       archiveRetentionDays: o.archiveRetentionDays,
       archiveRetentionMaxTotalMB: o.archiveRetentionMaxTotalMB,

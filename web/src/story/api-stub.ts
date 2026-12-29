@@ -11,9 +11,10 @@ const q = new URLSearchParams(window.location.search);
 export const stepVariant: f.StepVariant = runningStory ? 'running' : q.get('interrupted') === '1' ? 'interrupted' : q.get('passes') === '1' ? 'passes' : q.get('state') === 'escalated' ? 'failed' : 'single';
 export const noAttemptStory = q.get('noattempt') === '1';
 export const withWorkflowStory = workflowStory || stepVariant !== 'single' || noAttemptStory;
-const lastRun = { running: { state: 'running' as const, finishedAt: null, pullRequestUrl: null, reason: null }, interrupted: { state: 'failed' as const, reason: 'interrupted by process death', pullRequestUrl: null }, failed: { state: 'failed' as const, reason: 'pnpm test failed — 2 assertions in guardrail-defaults.test.ts.', pullRequestUrl: null } } as const;
+const lastRun = { running: { state: 'running' as const, finishedAt: null, pullRequestUrl: null, pullRequests: [], reason: null }, interrupted: { state: 'failed' as const, reason: 'interrupted by process death', pullRequestUrl: null, pullRequests: [] }, failed: { state: 'failed' as const, reason: 'pnpm test failed — 2 assertions in guardrail-defaults.test.ts.', pullRequestUrl: null, pullRequests: [] } };
 const lastAttempt = { running: { state: 'running' as const, endedAt: null }, interrupted: { state: 'failed' as const }, failed: { state: 'escalated' as const, escalationReason: 'escalated to human: verify failed' } } as const;
-const storyRuns = noAttemptStory ? [] : f.runs.map((r, i, all) => (i === all.length - 1 && stepVariant in lastRun ? { ...r, ...lastRun[stepVariant as keyof typeof lastRun] } : r));
+const twoPullRequests = [{ repo: '.', url: 'https://github.com/acme/harmonic-core/pull/214' }, { repo: 'services/payments-gateway', url: 'https://github.com/acme/payments-gateway/pull/58' }];
+const storyRuns = noAttemptStory ? [] : f.runs.map((r, i, all) => (i === all.length - 1 ? { ...r, ...(q.get('prs') === '2' ? { pullRequests: twoPullRequests } : {}), ...(stepVariant in lastRun ? lastRun[stepVariant as keyof typeof lastRun] : {}) } : r));
 const storyAttempts = noAttemptStory ? [] : f.attempts.map((a, i, all) => (i === all.length - 1 ? { ...a, ...(stepVariant in lastAttempt ? lastAttempt[stepVariant as keyof typeof lastAttempt] : {}), harness: 'claude', model: 'claude-opus-4-8', stepRuns: f.stepRunsFor(stepVariant) } : a));
 export const storyExecution: Task['execution'] = podParam === null ? null : { target: 'k8s-prod', podName: 'harmonic-task-482-7f9c', podState: podParam as 'pending' | 'running' | 'deleted' | 'lost', namespace: 'harmonic-agents', image: 'harmonic-harnesses:2.19.0', source: 'workflow' };
 export const workflowTaskFields = { workflowRef: 'Security review on label@4', workflowChosen: 'label' as const, workflowLabel: 'security', execution: storyExecution };
@@ -389,10 +390,10 @@ export const api: typeof RealApi = {
   childRepos: (_id: number) =>
     ok({
       childRepos: [
-        { path: 'packages/api', branch: 'main', problems: [] },
-        { path: 'packages/web', branch: 'develop', problems: [] },
-        { path: 'vendor/scratch', branch: 'main', problems: [{ kind: 'not-ignored' as const, ignoreLine: '/vendor/scratch/' }] },
-        { path: 'tools/old', branch: null, problems: [{ kind: 'detached-head' as const }] },
+        { path: 'packages/api', branch: 'main', problems: [], detectedCodeRepository: 'github' as const },
+        { path: 'packages/web', branch: 'develop', problems: [], detectedCodeRepository: 'gitlab' as const },
+        { path: 'vendor/scratch', branch: 'main', problems: [{ kind: 'not-ignored' as const, ignoreLine: '/vendor/scratch/' }], detectedCodeRepository: null },
+        { path: 'tools/old', branch: null, problems: [{ kind: 'detached-head' as const }], detectedCodeRepository: null },
       ],
     }),
   trackerDetection: (_id: number) => ok({ detectedTracker: { name: 'GitHub', kind: 'github' }, detectedCodeRepository: 'github' as const, repoDocTriageLabels: {} }),

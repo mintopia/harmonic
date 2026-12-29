@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
 import type { AsyncDbHandle } from '../db/async.js';
-import { workflowStepRuns, type WorkflowStepOutcome, type WorkflowStepRunRow } from '../db/schema.js';
+import { workflowStepRuns, type RepoPullRequest, type WorkflowStepOutcome, type WorkflowStepRunRow } from '../db/schema.js';
 import type { TrackerRef } from '../tracker/adapter.js';
 
 /** Who a step run belongs to: a Task, or a stored Epic identified by workspace and tracker refs. */
@@ -18,6 +18,10 @@ function ownerWhere(owner: StepRunOwner) {
   return 'taskId' in owner ? eq(workflowStepRuns.taskId, owner.taskId) : and(eq(workflowStepRuns.workspaceId, owner.workspaceId), eq(workflowStepRuns.epicRef, owner.epicRef));
 }
 
+export interface PullRequestOutput extends RepoPullRequest {
+  number?: number;
+}
+
 export interface WorkflowStepOutputs {
   stdout: string;
   exitCode: number | null;
@@ -25,6 +29,8 @@ export interface WorkflowStepOutputs {
   conflictedFiles?: string[];
   url?: string;
   number?: number;
+  /** Every PR/MR of a Task that changed several repos; `url` and `number` are then the first one's. */
+  pullRequests?: PullRequestOutput[];
   branch?: string;
   verdict?: 'pass' | 'fail' | 'inconclusive';
   reason?: string;

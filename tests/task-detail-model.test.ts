@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pullRequestLink, attemptIdentityModel, contentPanel, defaultSelection, taskStats, type StatsAttempt } from '../web/src/task-detail-model.js';
+import { pullRequestsOf, pullRequestLabel, attemptIdentityModel, contentPanel, defaultSelection, taskStats, type StatsAttempt } from '../web/src/task-detail-model.js';
 import type { AttemptSummary, Cost, ModelUsage } from '../web/src/types.js';
 
 const tok = (input: number, output: number, cacheReadTokens = 0, cacheWriteTokens = 0): ModelUsage => ({
@@ -256,16 +256,26 @@ describe('attemptIdentityModel', () => {
   });
 });
 
-describe('pullRequestLink', () => {
-  it('is the newest Attempt that opened a PR/MR, or null when none did', () => {
-    expect(pullRequestLink([])).toBeNull();
-    expect(pullRequestLink([{ number: 1, pullRequestUrl: null }])).toBeNull();
+describe('pullRequestsOf', () => {
+  const pr = (repo: string, n: number) => ({ repo, url: `https://github.com/o/${repo === '.' ? 'r' : 'api'}/pull/${n}` });
+  it('is the newest PR of each repo across the Attempts, the Home Repo first', () => {
+    expect(pullRequestsOf([])).toEqual([]);
+    expect(pullRequestsOf([{ number: 1, pullRequests: [] }])).toEqual([]);
     expect(
-      pullRequestLink([
-        { number: 1, pullRequestUrl: 'https://github.com/o/r/pull/1' },
-        { number: 2, pullRequestUrl: 'https://github.com/o/r/pull/2' },
-        { number: 3, pullRequestUrl: null },
+      pullRequestsOf([
+        { number: 1, pullRequests: [pr('.', 1)] },
+        { number: 2, pullRequests: [pr('.', 2), pr('services/api', 3)] },
+        { number: 4, pullRequests: [] },
+        { number: 3, pullRequests: [pr('services/api', 4)] },
       ]),
-    ).toBe('https://github.com/o/r/pull/2');
+    ).toEqual([pr('.', 2), pr('services/api', 4)]);
+  });
+});
+
+describe('pullRequestLabel', () => {
+  it('names the repo and the number parsed from the URL', () => {
+    expect(pullRequestLabel({ repo: '.', url: 'https://github.com/o/r/pull/12' })).toEqual({ repo: 'Home Repo', number: 12 });
+    expect(pullRequestLabel({ repo: 'services/api', url: 'https://gitlab.com/o/r/-/merge_requests/7/' })).toEqual({ repo: 'services/api', number: 7 });
+    expect(pullRequestLabel({ repo: 'a', url: 'https://example.com/pr/abc' })).toEqual({ repo: 'a', number: null });
   });
 });

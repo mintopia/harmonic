@@ -257,11 +257,46 @@ describe('Child Repo settings through the API', () => {
     const { body } = await server.api('GET', `/api/workspaces/${id}/child-repos`);
     expect(body).toEqual({
       childRepos: [
-        { path: 'a', branch: 'main', problems: [] },
-        { path: 'b', branch: 'main', problems: [] },
+        { path: 'a', branch: 'main', problems: [], detectedCodeRepository: null },
+        { path: 'b', branch: 'main', problems: [], detectedCodeRepository: null },
       ],
     });
     expect(await disabledIn(server, id)).toBeNull();
+  });
+
+  it('detects each Child Repo\'s forge from its origin, null without one', async () => {
+    const server = await start();
+    const id = await workspaceWith(server, 'home', ['a', 'b']);
+    const wd = (await server.api('GET', `/api/workspaces/${id}`)).body.workingDir as string;
+    git(join(wd, 'a'), 'remote', 'add', 'origin', 'https://github.com/octo/api.git');
+    const { body } = await server.api('GET', `/api/workspaces/${id}/child-repos`);
+    expect(body.childRepos.map((r: { path: string; detectedCodeRepository: string | null }) => [r.path, r.detectedCodeRepository])).toEqual([
+      ['a', 'github'],
+      ['b', null],
+    ]);
+  });
+
+  it('round-trips childCodeRepositories per Workspace and clears with null', async () => {
+    const server = await start();
+    const first = await workspaceWith(server, 'first', ['a']);
+    const second = await workspaceWith(server, 'second', ['a']);
+    const patched = await server.api('PATCH', `/api/workspaces/${first}`, { childCodeRepositories: { a: 'forgejo' } });
+    expect(patched.status).toBe(200);
+    expect(patched.body.childCodeRepositories).toEqual({ a: 'forgejo' });
+    expect((await server.api('GET', `/api/workspaces/${second}`)).body.childCodeRepositories).toBeNull();
+    await server.api('PATCH', `/api/workspaces/${first}`, { childCodeRepositories: null });
+    expect((await server.api('GET', `/api/workspaces/${first}`)).body.childCodeRepositories).toBeNull();
+  });
+
+  it.each([
+    ['a bad kind', { a: 'bitbucket' }],
+    ['a bad path', { '../x': 'github' }],
+    ['a trailing slash path', { 'a/': 'github' }],
+    ['an array', ['github']],
+  ])('rejects childCodeRepositories with %s with 400', async (_name, value) => {
+    const server = await start();
+    const id = await workspaceWith(server, 'home', ['a']);
+    expect((await server.api('PATCH', `/api/workspaces/${id}`, { childCodeRepositories: value })).status).toBe(400);
   });
 
   it('switches one off, keeps it per Workspace, and clears with null', async () => {

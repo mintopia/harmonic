@@ -91,7 +91,6 @@ describe('a Task worktree of a Home Repo (#1050)', () => {
       cwdFor: () => path,
       baseBranchFor: async () => 'main',
       mergeBranch: async () => { merged.push('home'); return { ok: true, mode: 'cas', oid: 'x', baseBranch: 'main', branch }; },
-      openPullRequest: async () => { merged.push('pr'); return 'https://example.com/pull/1'; },
       agent: {} as never,
       escalate: async (_task, _run, reason) => { failures.push(reason); },
       complete: async () => undefined,
@@ -315,18 +314,16 @@ describe('a Task worktree of a Home Repo (#1050)', () => {
     });
   });
 
-  for (const action of ['merge', 'open-pr']) {
-    it(`fails the ${action} step before publishing anything when a Child Repo has commits`, async () => {
-      await provision();
-      const oid = commitFile(join(path, API), 'feature.txt', 'work\n');
-      const merged: string[] = [];
-      const failures: string[] = [];
-      await engine(`  - id: publish\n    uses: ${action}\n`, merged, failures).run(task, await attempts.get(run.id));
-      expect(merged).toEqual([]);
-      expect(failures.join()).toContain('services/api (1 commit)');
-      expect(git(api, 'rev-parse', branch)).toBe(oid);
-    });
-  }
+  it('fails the merge step before publishing anything when a Child Repo has commits', async () => {
+    await provision();
+    const oid = commitFile(join(path, API), 'feature.txt', 'work\n');
+    const merged: string[] = [];
+    const failures: string[] = [];
+    await engine('  - id: publish\n    uses: merge\n', merged, failures).run(task, await attempts.get(run.id));
+    expect(merged).toEqual([]);
+    expect(failures.join()).toContain('services/api (1 commit)');
+    expect(git(api, 'rev-parse', branch)).toBe(oid);
+  });
 
   it('fails the merge step when the Task branch has commits but the Child Repo worktree has left it', async () => {
     await provision();

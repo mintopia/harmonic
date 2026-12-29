@@ -366,6 +366,21 @@ export const Git = {
     return Git.revParse(dir, 'HEAD');
   },
 
+  /** Overwrites only what this branch once pointed at, so a reviewer's push to a PR branch is never lost, even once fetched. */
+  async pushTaskBranch(dir: string, remote: string, branch: string): Promise<void> {
+    const ref = `refs/heads/${branch}`;
+    const local = await Git.revParse(dir, ref);
+    const url = await git(dir, 'remote', 'get-url', '--push', remote);
+    const tip = await Git.remoteBranchTip(dir, url, branch).catch((err: unknown) => {
+      throw new GitError(`could not read ${branch} on ${remote}: ${errorMessage(err).replaceAll(url, remote)}`, '');
+    });
+    if (tip === local) return;
+    if (tip !== null && !(await Git.isAncestor(dir, local, tip)) && !(await git(dir, 'reflog', 'show', '--format=%H', ref)).split('\n').includes(tip)) {
+      throw new GitError(`${branch} on ${remote} has commits this branch does not have; merge them, or delete the remote branch`, '');
+    }
+    await git(dir, 'push', `--force-with-lease=${ref}:${tip ?? ''}`, remote, `${ref}:${ref}`);
+  },
+
   resetHardTo: (dir: string, oid: string) => withRepoLock(dir, () => git(dir, 'reset', '--hard', oid)),
 
   /** Add a disposable worktree with a DETACHED HEAD at `oid` — no branch is

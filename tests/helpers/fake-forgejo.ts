@@ -17,7 +17,16 @@ export interface FakeContainer {
   issues: number[];
 }
 
+export interface FakePull {
+  number: number;
+  body: string;
+  head: { ref: string; repo_id: number };
+  base: { ref: string; repo_id: number };
+  state: 'open' | 'closed';
+}
+
 export interface FakeForgejoOptions {
+  pullRequests?: FakePull[];
   issues: FakeIssue[];
   /** issue number -> numbers of the issues that block it */
   dependencies?: Record<number, number[]>;
@@ -33,6 +42,7 @@ export interface FakeForgejo {
   milestones: FakeContainer[];
   comments: Array<{ issue: number; body: string }>;
   pulls: unknown[];
+  pullRequests: FakePull[];
   requests: Array<{ method: string; path: string; auth: string | null }>;
 }
 
@@ -58,6 +68,7 @@ export function fakeForgejo(options: FakeForgejoOptions): FakeForgejo {
     milestones: options.milestones ?? [],
     comments: [],
     pulls: [],
+    pullRequests: options.pullRequests ?? [],
     requests: [],
   };
   const me = options.me ?? 'harmonic-bot';
@@ -147,9 +158,28 @@ export function fakeForgejo(options: FakeForgejoOptions): FakeForgejo {
       if (method === 'PATCH') found.state = body.state;
       return json(rawContainer(found));
     }
+    const rawPull = (p: FakePull) => ({ number: p.number, html_url: `https://forge.test/owner/name/pulls/${p.number}`, body: p.body, head: p.head, base: p.base });
+    if (method === 'GET' && path === '/repos/owner/name/pulls') {
+      const state = u.searchParams.get('state');
+      return json(page(fake.pullRequests.filter((p) => !state || p.state === state).map(rawPull), u.searchParams));
+    }
     if (method === 'POST' && path === '/repos/owner/name/pulls') {
       fake.pulls.push(body);
-      return json({ number: 1, html_url: 'https://forge.test/owner/name/pulls/1' }, 201);
+      const created: FakePull = {
+        number: fake.pullRequests.length + 1,
+        body: body.body,
+        head: { ref: body.head, repo_id: 1 },
+        base: { ref: body.base, repo_id: 1 },
+        state: 'open',
+      };
+      fake.pullRequests.push(created);
+      return json(rawPull(created), 201);
+    }
+    if ((m = /^\/repos\/owner\/name\/pulls\/(\d+)$/.exec(path)) && method === 'PATCH') {
+      const found = fake.pullRequests.find((p) => p.number === Number(m![1]));
+      if (!found) return json({ message: 'not found' }, 404);
+      found.body = body.body;
+      return json(rawPull(found));
     }
     return json({ message: `unhandled ${method} ${path}` }, 500);
   };

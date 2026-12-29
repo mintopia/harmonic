@@ -102,6 +102,7 @@ export interface StepRunOutputs {
   conflictedFiles?: string[];
   url?: string;
   number?: number;
+  pullRequests?: Array<{ repo: string; url: string; number?: number }>;
   branch?: string;
   verdict?: 'pass' | 'fail' | 'inconclusive';
   reason?: string;
@@ -510,6 +511,7 @@ export interface ChildRepo {
   path: string;
   branch: string | null;
   problems: ChildRepoProblem[];
+  detectedCodeRepository: CodeRepositoryKind | null;
 }
 
 export type VerifyResult = { ok: true; identity: string } | { ok: false; reason: string };
@@ -588,6 +590,8 @@ export interface Workspace {
   codeRepository: 'github' | 'gitlab' | 'forgejo' | 'git' | null;
   /** Relative `/`-separated Child Repo paths switched off; `null` leaves every Child Repo on. */
   disabledChildRepos: string[] | null;
+  /** Code Repository override per Child Repo path; `null` detects every Child Repo's from its origin. */
+  childCodeRepositories: Record<string, CodeRepositoryKind> | null;
   triageLabels: Partial<Record<'readyForAgent' | 'readyForHuman' | 'epic' | 'wayfinderMap', string>> | null;
   archiveRetentionDays: number | null;
   archiveRetentionMaxTotalMB: number | null;
@@ -821,6 +825,7 @@ export interface AttemptSummary {
   baseBranch: string | null;
   /** The PR/MR the open-PR Merge Fate opened for this Attempt; null when none was opened. */
   pullRequestUrl: string | null;
+  pullRequests: Array<{ repo: string; url: string }>;
   usage: {
     totals: AttemptUsageTotals | null;
     models: Record<string, ModelUsage>;

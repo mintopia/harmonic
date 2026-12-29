@@ -639,6 +639,13 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
+        },
+        "pull_requests": {
+          "name": "pull_requests",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
         }
       },
       "indexes": {

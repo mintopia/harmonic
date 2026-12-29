@@ -53,7 +53,7 @@ determines what happens after verification:
 | Step | What happens |
 | --- | --- |
 | `merge` | Merge the branch into its base branch. |
-| `open-pr` | Push the branch and open a pull request for your usual PR flow. |
+| `open-pr` | Push the branch and open a pull request for your usual PR flow. In a Workspace with Child Repos, it opens one pull request per changed repo. |
 | `artifact` | Leave the branch or output for you or CI to pick up. |
 
 `implement` ships with `merge`. These steps apply to worktree-isolated
@@ -63,7 +63,11 @@ Harmonic reconciles base-branch movement and handles conflicts.
 
 When an Attempt opens a pull or merge request, a **PR / MR** link appears on
 the Task page above the Attempt details, taking you to the request on the forge.
-If multiple Attempts open requests, the link points to the newest one.
+If multiple Attempts open requests, it shows each repo's newest one.
+
+When a Task changes several repos, one request is opened for each. The Task
+page lists them all by repo, and each request links to the others and to the
+ticket. A retry reuses requests that are still open instead of opening new ones.
 
 After a successful merge, Harmonic closes the mirrored ticket in the tracker.
 If the close fails, the Task still completes and shows a **ticket close

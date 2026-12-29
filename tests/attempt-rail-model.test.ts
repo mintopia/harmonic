@@ -4,7 +4,7 @@ import type { AttemptSummary, StepRun } from '../web/src/types.js';
 
 function run(over: Partial<AttemptSummary> = {}): AttemptSummary {
   return {
-    pullRequestUrl: null,
+    pullRequestUrl: null, pullRequests: [],
     id: 1,
     taskId: 7,
     number: 1,
