@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startServer, stubHarness, waitFor, type TestServer } from './helpers.js';
+import { cancelRunningTasks, startServer, stubHarness, waitFor, type TestServer } from './helpers.js';
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync('git', ['-C', cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { encoding: 'utf8' });
@@ -38,8 +38,7 @@ describe('direct-mode Tasks whose repo sets overlap take turns (#1061)', () => {
 
   afterEach(async () => {
     await server.api('PATCH', '/api/config', { autoRunner: { enabled: false } });
-    const { tasks } = (await server.api('GET', '/api/tasks')).body;
-    for (const { id, state } of tasks) if (state !== 'cancelled') await server.api('POST', `/api/tasks/${id}/cancel`);
+    await cancelRunningTasks(server);
     await server.close();
     rmSync(homeDir, { recursive: true, force: true });
   });

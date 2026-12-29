@@ -86,7 +86,7 @@ export class WorkContextQueue {
    */
   async admit<T>(task: TaskRow, start: () => Promise<T | undefined>): Promise<T | undefined> {
     if (task.isolationMode !== 'direct') return start();
-    this.detections.delete(repoKey(task.workingDir));
+    this.detections.clear();
     const repos = await this.repoSet(task);
     return withWorkContextLock('direct', async () => {
       const holding = await this.deps.listTasks(HOLDING_STATES);

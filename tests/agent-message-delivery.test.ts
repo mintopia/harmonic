@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq, sql } from 'drizzle-orm';
 import { tasks, agentMessages, type AgentMessageRecipient, type AgentMessageRow } from '../src/db/schema.js';
-import { startServer, stubHarness, waitFor, type TestServer, withArchivedPrompt, allWorkspaces, makeSettingsStore, seedWorkspace } from './helpers.js';
+import { ownWorkingDir, startServer, stubHarness, waitFor, type TestServer, withArchivedPrompt, allWorkspaces, makeSettingsStore, seedWorkspace } from './helpers.js';
 import { trackerRef } from '../src/tracker/adapter.js';
 import { openAsyncDb, type AsyncDbHandle } from '../src/db/async.js';
 import { baselineConfig } from '../src/config.js';
@@ -49,7 +49,7 @@ describe('agent message delivery (stub Harness, run-control seam)', () => {
   }
 
   async function sender() {
-    const created = await server.api('POST', '/api/tasks', { prompt: 'sender' });
+    const created = await server.api('POST', '/api/tasks', { prompt: 'sender', workingDir: ownWorkingDir() });
     const started = await server.api('POST', `/api/tasks/${created.body.id}/run`);
     await waitFor(async () => (await server.api('GET', `/api/tasks/${created.body.id}`)).body.state === 'done');
     const workspaceId = (await server.app.ctx.tasks.get(created.body.id)).workspaceId!;
@@ -62,7 +62,7 @@ describe('agent message delivery (stub Harness, run-control seam)', () => {
   }
 
   async function liveRecipient() {
-    const created = await server.api('POST', '/api/tasks', { prompt: JSON.stringify({ waitForSteer: true }) });
+    const created = await server.api('POST', '/api/tasks', { prompt: JSON.stringify({ waitForSteer: true }), workingDir: ownWorkingDir() });
     const id = created.body.id as number;
     await inEpic(id);
     await server.api('POST', `/api/tasks/${id}/run`);
@@ -71,7 +71,7 @@ describe('agent message delivery (stub Harness, run-control seam)', () => {
   }
 
   async function readyRecipient() {
-    const created = await server.api('POST', '/api/tasks', { prompt: 'held recipient' });
+    const created = await server.api('POST', '/api/tasks', { prompt: 'held recipient', workingDir: ownWorkingDir() });
     await inEpic(created.body.id);
     return created.body.id as number;
   }
