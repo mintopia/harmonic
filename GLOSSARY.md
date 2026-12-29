@@ -825,8 +825,8 @@ enabled — the one-click **automation gate** that stops *new* pickups. It does
 orthogonal control (an operator may leave running Tasks alone while switching
 automation off, or freeze everything mid-flight without disabling automation).
 It also honours the Work Context
-House Rule as a pick predicate: it will not start an Attempt into a Work
-Context already occupied by a working Ticket.
+House Rule: it will not start an Attempt into a Work Context another Ticket
+already holds.
 _Avoid_: daemon, worker pool
 
 **Guardrail**:
@@ -849,8 +849,12 @@ The (Working Directory + branch) an automatic execution occupies — in *direct*
 mode the shared directory on its live branch, in *worktree* mode the Task's own
 worktree and branch. The unit of the **House Rule**: at most **one automatic
 execution per Work Context** may be working at once, so unverified work is
-never stacked on top of. Enforced by the Auto-Runner as a pick predicate
-(ADR-0001) — a scheduler predicate, never a lease.
+never stacked on top of. In *direct* mode it covers every repo the Ticket can
+change: two direct-mode Tickets take turns when one's Working Directory is the
+other's, or is a usable, switched-on **Child Repo** of it (ADR-0060). A
+*working* or *paused* Ticket holds it. The rule applies to every start, by the
+Auto-Runner or by hand; a Ticket that has to wait stays *ready* and names the
+holder. Checked when a Ticket starts (ADR-0001), never a lease.
 _Avoid_: workspace (that is the board container), sandbox
 
 **Verification**:

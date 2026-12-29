@@ -294,7 +294,7 @@ describe('RunControl.steerSettled — an escalated Task that never recorded a Se
     const start = vi.fn(async () => ({ id: 42 }) as TaskAttemptRow);
 
     const deps: RunControlDeps = {
-      taskService: { get: vi.fn(async () => task), requeue } as unknown as RunControlDeps['taskService'],
+      taskService: { get: vi.fn(async () => task), requeue, workContexts: { assertFree: vi.fn(async () => {}) } } as unknown as RunControlDeps['taskService'],
       attempts: {} as unknown as RunControlDeps['attempts'],
       activeRuns,
       events: {} as unknown as RunControlDeps['events'],

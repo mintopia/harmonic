@@ -3,7 +3,7 @@ import { type AppConfig, type DeepPartial } from '../src/config.js';
 import type { Task } from '../web/src/types.js';
 import { Git } from '../src/execution/git.js';
 import { type Ticket, trackerRef } from '../src/tracker/adapter.js';
-import { startServer, stubHarness, type TestServer, waitFor, waitForCleanupSteps, withArchivedPrompt } from './helpers.js';
+import { cancelRunningTasks, startServer, stubHarness, type TestServer, waitFor, waitForCleanupSteps, withArchivedPrompt } from './helpers.js';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -240,6 +240,7 @@ describe('task-steering', () => {
       overrides.drive = { prompt: scenarioPrompt };
       server = await startServer(overrides);
     });
+    afterEach(() => cancelRunningTasks(server));
     afterAll(async () => {
       await server.close();
     });

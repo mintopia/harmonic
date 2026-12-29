@@ -1,6 +1,6 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { type AppConfig, type DeepPartial } from '../src/config.js';
-import { startServer, stubHarness, type TestServer, waitFor, withArchivedPrompt } from './helpers.js';
+import { cancelRunningTasks, startServer, stubHarness, type TestServer, waitFor, withArchivedPrompt } from './helpers.js';
 import { trackerRef as brandRef } from '../src/tracker/adapter.js';
 
 describe('steering/resuming a Task whose Session is incompatible or stranded (issue: 409 after pause+resume across an upgrade)', () => {
@@ -20,6 +20,7 @@ describe('steering/resuming a Task whose Session is incompatible or stranded (is
     overrides.drive = { prompt: scenarioPrompt };
     server = await startServer(overrides);
   });
+  afterEach(() => cancelRunningTasks(server));
   afterAll(async () => {
     await server.close();
   });

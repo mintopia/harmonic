@@ -816,7 +816,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
         body: steerInputSchema,
         response: {
           200: okResponseSchema.describe("The message was injected into the running turn or queued at the next boundary of the task's active Attempt, continued its last Attempt's resumable session in a fresh Attempt, resumed a paused task and delivered the message, or relaunched a stranded working task."),
-          409: errorResponse('The task is in a state that cannot be steered (draft, ready, done, or cancelled).'),
+          409: errorResponse('The task is in a state that cannot be steered (draft, ready, done, or cancelled), or it is escalated and another direct-mode Task holds a repository it needs.'),
         },
       },
     },
@@ -922,7 +922,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
         params: idParamsSchema,
         response: {
           200: taskSchema.describe('The task, now done and merged.'),
-          409: errorResponse('The task is not escalated, has no candidate to accept (the branch has no commits ahead of its base), or the merging failed (the detail says why); it stays escalated.'),
+          409: errorResponse('The task is not escalated, has no candidate to accept (the branch has no commits ahead of its base), needs a repository another direct-mode Task holds, or the merging failed (the detail says why); it stays escalated.'),
         },
       },
     },
@@ -946,7 +946,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
         response: {
           200: taskSchema.describe('The task, back in the Attempt loop.'),
           400: errorResponse('Session re-use was requested without `startNow` or with a changed Harness, or only one of `harness`/`model` was sent.'),
-          409: errorResponse('The task is not escalated.'),
+          409: errorResponse('The task is not escalated, or `startNow` was sent while another direct-mode Task holds a repository it needs; it stays escalated.'),
         },
       },
     },
@@ -1046,9 +1046,12 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
     {
       schema: {
         tags: ['Attempts'],
-        description: 'Start an attempt for a ready task.',
+        description: 'Start an attempt for a ready task. A direct-mode Task waits its turn: while another Task holds its Working Directory, or a Child Repo they share, it stays `ready` and the request is refused.',
         params: idParamsSchema,
-        response: { 201: attemptSchema.describe('The attempt that just started.') },
+        response: {
+          201: attemptSchema.describe('The attempt that just started.'),
+          409: errorResponse('The task is not ready, or another direct-mode Task (named in the message) holds a repository it needs.'),
+        },
       },
     },
     async (req, reply) => {

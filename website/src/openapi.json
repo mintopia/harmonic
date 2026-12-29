@@ -20,6 +20,40 @@
       }
     },
     "schemas": {
+      "ChildRepoProblemInput": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "not-ignored"
+              },
+              "ignoreLine": {
+                "type": "string",
+                "example": "/services/api/",
+                "description": "The line to add to the Working Directory's root .gitignore."
+              }
+            },
+            "required": [
+              "kind",
+              "ignoreLine"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "detached-head"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        ]
+      },
       "ErrorResponseInput": {
         "type": "object",
         "properties": {
@@ -10352,40 +10386,6 @@
           "createdAt"
         ]
       },
-      "ChildRepoProblemInput": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "const": "not-ignored"
-              },
-              "ignoreLine": {
-                "type": "string",
-                "example": "/services/api/",
-                "description": "The line to add to the Working Directory's root .gitignore."
-              }
-            },
-            "required": [
-              "kind",
-              "ignoreLine"
-            ]
-          },
-          {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "const": "detached-head"
-              }
-            },
-            "required": [
-              "kind"
-            ]
-          }
-        ]
-      },
       "TrackerVerifyResultInput": {
         "anyOf": [
           {
@@ -11507,6 +11507,42 @@
         },
         "required": [
           "outcome"
+        ]
+      },
+      "ChildRepoProblem": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "not-ignored"
+              },
+              "ignoreLine": {
+                "type": "string",
+                "example": "/services/api/",
+                "description": "The line to add to the Working Directory's root .gitignore."
+              }
+            },
+            "required": [
+              "kind",
+              "ignoreLine"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "detached-head"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          }
         ]
       },
       "ErrorResponse": {
@@ -22032,42 +22068,6 @@
         ],
         "additionalProperties": false
       },
-      "ChildRepoProblem": {
-        "oneOf": [
-          {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "const": "not-ignored"
-              },
-              "ignoreLine": {
-                "type": "string",
-                "example": "/services/api/",
-                "description": "The line to add to the Working Directory's root .gitignore."
-              }
-            },
-            "required": [
-              "kind",
-              "ignoreLine"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "kind": {
-                "type": "string",
-                "const": "detached-head"
-              }
-            },
-            "required": [
-              "kind"
-            ],
-            "additionalProperties": false
-          }
-        ]
-      },
       "TrackerVerifyResult": {
         "anyOf": [
           {
@@ -24991,7 +24991,7 @@
             }
           },
           "409": {
-            "description": "The task is in a state that cannot be steered (draft, ready, done, or cancelled).",
+            "description": "The task is in a state that cannot be steered (draft, ready, done, or cancelled), or it is escalated and another direct-mode Task holds a repository it needs.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25249,7 +25249,7 @@
             }
           },
           "409": {
-            "description": "The task is not escalated, has no candidate to accept (the branch has no commits ahead of its base), or the merging failed (the detail says why); it stays escalated.",
+            "description": "The task is not escalated, has no candidate to accept (the branch has no commits ahead of its base), needs a repository another direct-mode Task holds, or the merging failed (the detail says why); it stays escalated.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25343,7 +25343,7 @@
             }
           },
           "409": {
-            "description": "The task is not escalated.",
+            "description": "The task is not escalated, or `startNow` was sent while another direct-mode Task holds a repository it needs; it stays escalated.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25659,7 +25659,7 @@
         "tags": [
           "Attempts"
         ],
-        "description": "Start an attempt for a ready task. Key scopes: full, attempt.",
+        "description": "Start an attempt for a ready task. A direct-mode Task waits its turn: while another Task holds its Working Directory, or a Child Repo they share, it stays `ready` and the request is refused. Key scopes: full, attempt.",
         "parameters": [
           {
             "schema": {
@@ -25680,6 +25680,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AttemptSummary"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The task is not ready, or another direct-mode Task (named in the message) holds a repository it needs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }

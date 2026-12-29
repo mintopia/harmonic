@@ -473,6 +473,7 @@ export class Runner {
   /** Resume an escalated ticket, optionally recording guidance for its next Attempt. */
   async resumeWithGuidance(task: TaskRow, guidance: string, options: { startNow: boolean; reuseSession: boolean }): Promise<void> {
     const { startNow, reuseSession } = options;
+    if (startNow) await this.taskService.workContexts.assertFree(task);
     await this.repinWorkflow(task);
     const trimmed = guidance.trim();
     if (!trimmed && !startNow) {
@@ -499,8 +500,11 @@ export class Runner {
   /** Operator Accept (ADR-0038): overrides the failed workflow step and resumes the workflow after it on the same Attempt. */
   async acceptWorkflowStep(task: TaskRow, run: AttemptRow): Promise<void> {
     const pinned = await this.workflowTaskFor(task);
-    await this.workflowEngine.acceptFailed(pinned);
-    const working = await this.taskService.setState(task.id, 'working');
+    const working = await this.taskService.workContexts.admit(task, async () => {
+      await this.workflowEngine.acceptFailed(pinned);
+      return this.taskService.setState(task.id, 'working');
+    });
+    if (!working) return;
     await this.beginRun(working, undefined, await this.attempts.get(run.id));
   }
 
@@ -510,7 +514,7 @@ export class Runner {
    * ticket that left `ready` meanwhile is left alone.
    */
   async escalateUnspawned(taskId: number, reason: string): Promise<void> {
-    const task = await this.taskService.claimReady(taskId);
+    const task = await this.taskService.claimForEscalation(taskId);
     if (!task) return;
     const run = await this.attempts.create(task.id);
     await this.settleEscalated(task, run, reason, {});
