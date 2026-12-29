@@ -14,7 +14,7 @@ import {
 import { touchOverlay } from '../../ui';
 import { CopyButton, revealOnHover } from '../CopyButton';
 import { Icon } from '../Icon';
-import { providerLabel } from '../TaskIdentity';
+import { harnessLabel } from '../../../../src/domain/harness.js';
 import { EventStream } from './EventStream';
 
 function clockTime(at: number): string {
@@ -79,7 +79,7 @@ export function Transcript({ events, conversation }: { events: ConversationEvent
     setFollowing(true);
   };
 
-  const agentLabel = providerLabel(conversation?.harness ?? '');
+  const agentLabel = harnessLabel(conversation?.harness ?? '');
   const userRoleLabel = 'text-label font-bold uppercase tracking-[0.09em] text-muted';
   const agentRoleLabel = 'text-label font-bold uppercase tracking-[0.09em] text-accent';
 

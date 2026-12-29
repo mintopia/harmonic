@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
-import { HARNESS_IDS } from '../src/domain/harness.js';
-import { providerLabel } from '../web/src/components/TaskIdentity.js';
+import { harnessLabel, HARNESS_IDS } from '../src/domain/harness.js';
 import { WorkflowBuilder } from '../web/src/components/workflows/WorkflowBuilder.js';
 import { cleanup, mountComponent } from './component-smoke-harness.js';
 
@@ -30,12 +29,12 @@ const optionPairs = (select: HTMLSelectElement) => [...select.options].map((o) =
 
 describe('Harness display names', () => {
   it('gives every Harness id a display name distinct from the raw id', () => {
-    for (const id of HARNESS_IDS) expect(providerLabel(id)).not.toBe(id);
-    expect(HARNESS_IDS.map(providerLabel)).toEqual(['Claude', 'Codex', 'Copilot', 'OpenCode']);
+    for (const id of HARNESS_IDS) expect(harnessLabel(id)).not.toBe(id);
+    expect(HARNESS_IDS.map(harnessLabel)).toEqual(['Claude', 'Codex', 'Copilot', 'OpenCode']);
   });
 
   it('returns an unknown Harness id as given', () => {
-    expect(providerLabel('mystery')).toBe('mystery');
+    expect(harnessLabel('mystery')).toBe('mystery');
   });
 
   it('offers every Harness in the workflow builder, with ids as values', async () => {

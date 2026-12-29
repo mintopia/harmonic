@@ -1,5 +1,5 @@
 import type { TrackerRef } from './types.js';
-import { providerLabel } from './components/TaskIdentity.js';
+import { harnessLabel } from '../../src/domain/harness.js';
 import { epicLabel, taskKey } from './id-format.js';
 import type {
   AgentMessage,
@@ -68,7 +68,7 @@ export function commonEpicId(participants: readonly AgentMessageThreadParticipan
 
 export function threadParticipantsLine(thread: AgentMessageThread): string {
   const names = thread.participants.map((p) =>
-    p.deleted ? 'deleted Task' : `${taskKey(p.taskId)}${p.harness ? ` ${providerLabel(p.harness)}` : ''}`,
+    p.deleted ? 'deleted Task' : `${taskKey(p.taskId)}${p.harness ? ` ${harnessLabel(p.harness)}` : ''}`,
   );
   const epic = commonEpicId(thread.participants);
   const epicAddressed = thread.messages.some((m) => m.recipients.length > 1);
@@ -360,7 +360,7 @@ export function segmentThread(thread: AgentMessageThread, now: number): Transcri
         identity: identityFor(thread.participants, message.senderTaskId),
         name: participantLabel(message.senderDeleted && sender ? { ...sender, deleted: true } : sender, message.senderTaskId),
         harness: sender?.harness ?? null,
-        harnessLabel: sender?.harness ? providerLabel(sender.harness) : '',
+        harnessLabel: sender?.harness ? harnessLabel(sender.harness) : '',
         attemptLabel: message.senderAttemptNumber === null ? null : `Attempt ${message.senderAttemptNumber}`,
         time: clockTime(message.createdAt),
         messages: [],
@@ -423,7 +423,7 @@ export function agentCards(thread: AgentMessageThread): AgentCard[] {
       identity: identityFor(thread.participants, p.taskId),
       deleted: p.deleted,
       harness: p.harness,
-      harnessLabel: p.harness ? providerLabel(p.harness) : '',
+      harnessLabel: p.harness ? harnessLabel(p.harness) : '',
       title: p.deleted ? 'deleted Task' : (p.title ?? ''),
       model: p.model,
       state: p.state,

@@ -1,5 +1,4 @@
-import type { HarnessId } from '../../src/domain/harness.js';
-import { providerLabel } from './components/TaskIdentity.js';
+import { harnessLabel, type HarnessId } from '../../src/domain/harness.js';
 import type {
   ConnectionTestRequest,
   TargetCredential,
@@ -363,7 +362,7 @@ export interface CredentialRowView {
 }
 
 export function credentialRowView(credential: TargetCredential): CredentialRowView {
-  const label = providerLabel(credential.harness);
+  const label = harnessLabel(credential.harness);
   const subscription = credential.kind === 'oauth-token';
   const kindLabel = credential.harness === 'claude' && subscription ? 'Claude subscription · OAuth token' : subscription ? 'OAuth token' : 'API key';
   const note = credential.set
@@ -398,7 +397,7 @@ export interface CredentialPanelCopy {
 }
 
 export function credentialPanelCopy(credential: TargetCredential): CredentialPanelCopy {
-  const label = providerLabel(credential.harness);
+  const label = harnessLabel(credential.harness);
   const claude = credential.harness === 'claude' && credential.kind === 'oauth-token';
   const noun = claude ? 'token' : 'API key';
   return {

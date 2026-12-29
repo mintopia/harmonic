@@ -1,11 +1,10 @@
 import { findInterpolations, interpolate, type ExpressionContext } from '../domain/workflow-expression.js';
 import { CRITIC_VERDICT_CONTRACT, READ_ONLY_RESTRAINT, type EnginePrompts } from '../domain/bundled-prompts.js';
+import { harnessLabel } from '../domain/harness.js';
 import type { ClassifierInput } from '../domain/route-classifier.js';
 import { codeIndexRepoGuidance, expandIncludes, fillTemplate, renderPrompt } from './prompt-template.js';
 
 const criticRole = (prompts: EnginePrompts): string => renderPrompt('criticRole', prompts, { readOnlyRestraint: READ_ONLY_RESTRAINT });
-
-const harnessLabel = (harness: string): string => harness.charAt(0).toUpperCase() + harness.slice(1);
 
 export const composePauseMessage = (template: string, prompts: EnginePrompts): string => expandIncludes(template, prompts);
 

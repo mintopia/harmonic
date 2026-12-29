@@ -22,7 +22,7 @@ import { ModelOptionsEditor } from './ModelOptionsEditor';
 import { enabledOptionCount } from './model-option-model';
 import { RouteClassifierSettings } from './RouteClassifierSettings';
 import { GlobalClassifierSettings } from './GlobalClassifierSettings';
-import { providerLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import { SecuritySection } from './SecuritySection';
 import { ArchiveRetentionSection, DestinationsSection, ExportSection, RedactionSection, AddDestinationButton, archiveStripRules } from './ArchiveExportSettings';
 import type { SettingTab } from '../../../src/domain/settings-registry.js';
@@ -1501,7 +1501,7 @@ function agentStripRules(ctx: RenderCtx): ResolutionRule[] {
     {
       caption: 'Always matches',
       name: 'Default agent',
-      note: [providerLabel(harness), model].filter(Boolean).join(' · '),
+      note: [harnessLabel(harness), model].filter(Boolean).join(' · '),
       href: `#${sectionAnchor('Default agent')}`,
       always: true,
     },

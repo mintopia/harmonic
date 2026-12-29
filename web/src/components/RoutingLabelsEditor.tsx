@@ -22,7 +22,7 @@ import { field } from '../ui';
 import { DiscoveryModelPicker } from './DiscoveryModelPicker';
 import { fieldLabel } from './SettingsSection';
 import { firstIssueMessage, isIssueVisible, issuesByIndex } from './routing-label-overlay-model';
-import { providerLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import { defaultHarnessId } from './verification-override-model';
 
 type RoutingLabel = AppConfig['routingLabels'][number];
@@ -167,10 +167,10 @@ export function RouteCells({
       >
         {harnesses.map((h) => (
           <option key={h} value={h}>
-            {providerLabel(h)}
+            {harnessLabel(h)}
           </option>
         ))}
-        {!config.harnesses[item.harness] && <option value={item.harness}>{providerLabel(item.harness)} (not configured)</option>}
+        {!config.harnesses[item.harness] && <option value={item.harness}>{harnessLabel(item.harness)} (not configured)</option>}
       </select>
       <div className={`min-w-0 ${stackedCell}`}>
         <DiscoveryModelPicker

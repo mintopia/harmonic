@@ -14,7 +14,7 @@ import { TaskActions } from './TaskActions';
 import { LifecycleTimeline } from './ticket/LifecycleTimeline';
 import { runFailureBannerLabel, runForAttempt } from '../attempt-timeline-model';
 import { contentPanel, defaultSelection, taskStats, type ContentSelection } from '../task-detail-model';
-import { providerLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import { isAtLiveEdge } from '../follow-tail-model';
 import { labelType, mergeStatusPill, statePillShape } from '../ui';
 import { useScrollToPanel } from '../useScrollToPanel';
@@ -332,7 +332,7 @@ export function TicketPage({
                     showPending={selectedRun.id === latestAttemptId && (selectedRun.state === 'running' || task.state === 'paused')}
                     execution={task.execution}
                     primaryModel={task.model}
-                    agent={providerLabel(task.harness)}
+                    agent={harnessLabel(task.harness)}
                     baseDir={attempts.find((a) => a.number === selectedRun.number)?.workingDir ?? task.workingDir}
                   />
                 ) : (

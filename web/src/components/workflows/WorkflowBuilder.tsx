@@ -3,9 +3,8 @@ import { DndContext, MeasuringStrategy, PointerSensor, pointerWithin, useDraggab
 import { api } from '../../api';
 import type { ModelOption } from '../../types';
 import { useAsyncResource } from '../../useAsyncResource';
-import { HARNESS_IDS, isHarnessId } from '../../../../src/domain/harness.js';
+import { harnessLabel, HARNESS_IDS, isHarnessId } from '../../../../src/domain/harness.js';
 import { WORKFLOW_ACTIONS } from '../../../../src/domain/workflow.js';
-import { providerLabel } from '../TaskIdentity';
 import { field, labelType, selectField } from '../../ui';
 import { messageParts, type WorkflowEditorIssue } from '../../workflow-editor-model';
 import {
@@ -126,7 +125,7 @@ function stepDetail(step: BuilderStep): string {
   if (step.prompt !== undefined) parts.push(step.uses === 'critic' ? '' : `prompt ${step.prompt}`);
   if (step.run !== undefined) parts.push(step.run);
   if (step.option !== undefined) parts.push(`option ${step.option}`);
-  if (step.harness !== undefined) parts.push([providerLabel(step.harness), step.model].filter(Boolean).join(' · '));
+  if (step.harness !== undefined) parts.push([harnessLabel(step.harness), step.model].filter(Boolean).join(' · '));
   if (step.condition !== undefined) parts.push(`if: ${step.condition}`);
   return parts.filter(Boolean).join('  ');
 }
@@ -195,7 +194,7 @@ function StepForm({ step, ctx }: { step: BuilderStep; ctx: Ctx }) {
               {modelOptions.map((o) => (
                 <option key={o.id} value={o.id}>
                   {o.id}
-                  {o.harness ? ` · ${providerLabel(o.harness)} · ${o.model}` : ''}
+                  {o.harness ? ` · ${harnessLabel(o.harness)} · ${o.model}` : ''}
                 </option>
               ))}
             </select>
@@ -205,7 +204,7 @@ function StepForm({ step, ctx }: { step: BuilderStep; ctx: Ctx }) {
               <option value="">Default</option>
               {harnesses.map((h) => (
                 <option key={h} value={h}>
-                  {providerLabel(h)}
+                  {harnessLabel(h)}
                 </option>
               ))}
             </select>

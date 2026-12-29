@@ -1,21 +1,9 @@
 import { createElement, type ReactNode } from 'react';
-import { isHarnessId, type HarnessId } from '../../../src/domain/harness.js';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import { toolChip } from '../ui.js';
-
-const PROVIDER_LABELS: Record<HarnessId, string> = {
-  claude: 'Claude',
-  codex: 'Codex',
-  copilot: 'Copilot',
-  opencode: 'OpenCode',
-};
 
 function el(type: string, props: Record<string, unknown>, ...children: ReactNode[]) {
   return createElement(type, props, ...children);
-}
-
-export function providerLabel(harness: string): string {
-  const normalized = harness.trim().toLowerCase();
-  return isHarnessId(normalized) ? PROVIDER_LABELS[normalized] : harness;
 }
 
 const CLAUDE_MODEL = /^(?:[\w.-]+\/)*(?:claude-)?(opus|sonnet|haiku)-(\d+)(?:[-.](\d{1,2}))?(?:-\d{8})?$/;
@@ -39,7 +27,7 @@ export function ProviderChip({
   compact?: boolean;
   className?: string;
 }) {
-  const label = providerLabel(harness);
+  const label = harnessLabel(harness);
   const modeClass = compact ? 'gap-1.5 pr-1.5 sm:pr-2' : 'gap-2';
 
   return el(
