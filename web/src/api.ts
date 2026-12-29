@@ -66,7 +66,7 @@ import type {
 import type { Epic, EpicIntegrateOutcome } from './epic-model.js';
 import type { Stats } from './stats-model.js';
 import type { OperationForest } from './operations-model.js';
-import type { WorktreeInventoryEntry } from './worktree-inventory-model.js';
+import type { UnsavedClone, WorktreeInventoryEntry } from './worktree-inventory-model.js';
 
 /** Where a Resolved Prompt is archived: an Attempt by id, or an Epic's Attempt by number (an Epic may have no Attempt row). */
 /** The unsaved classifier settings a Test sends; the server fills the rest from the saved Workspace. */
@@ -303,8 +303,14 @@ export const api = {
     const query = params.toString();
     return request<{ worktrees: WorktreeInventoryEntry[]; total: number; reconciledAt: number | null }>('GET', query ? `/api/worktrees?${query}` : '/api/worktrees');
   },
-  dirtyWorktreeFiles: (id: string, workspaceId?: number) => request<{ files: string[] }>('GET', `/api/worktrees/${encodeURIComponent(id)}/dirty-files${workspaceId === undefined ? '' : `?workspaceId=${workspaceId}`}`),
-  cleanupWorktree: (id: string, workspaceId?: number) => request<{ removed: boolean }>('POST', `/api/worktrees/${encodeURIComponent(id)}/cleanup${workspaceId === undefined ? '' : `?workspaceId=${workspaceId}`}`),
+  dirtyWorktreeFiles: (id: string, workspaceId?: number) => request<{ files: string[]; clones: UnsavedClone[] }>('GET', `/api/worktrees/${encodeURIComponent(id)}/dirty-files${workspaceId === undefined ? '' : `?workspaceId=${workspaceId}`}`),
+  cleanupWorktree: (id: string, { workspaceId, discardClones }: { workspaceId?: number; discardClones?: boolean } = {}) => {
+    const params = new URLSearchParams();
+    if (workspaceId !== undefined) params.set('workspaceId', String(workspaceId));
+    if (discardClones) params.set('discardClones', 'true');
+    const query = params.toString();
+    return request<{ removed: boolean }>('POST', `/api/worktrees/${encodeURIComponent(id)}/cleanup${query ? `?${query}` : ''}`);
+  },
   reconcileWorktrees: (workspaceId?: number) => request<{ removed: number; recreated: number; flagged: number }>('POST', `/api/operations/reconcile${workspaceId === undefined ? '' : `?workspaceId=${workspaceId}`}`),
   executionTargets: () => request<{ targets: ExecutionTarget[]; total: number }>('GET', '/api/execution-targets'),
   createExecutionTarget: (body: ExecutionTargetBody) => request<ExecutionTarget>('POST', '/api/execution-targets', body),

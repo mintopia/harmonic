@@ -3,6 +3,7 @@ import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { GitError } from './errors.js';
 import { forEachYielding } from '../reliability/yield.js';
 import { startOperation } from '../telemetry/operations.js';
+import { WorktreeKeptError } from '../execution/unsaved-clones.js';
 
 /** A non-terminal Task the runner may still be, or become, active on. */
 export interface ActiveTask {
@@ -53,8 +54,8 @@ function parseTaskId(name: string): number | null {
 /**
  * Boot/periodic worktree reconciliation. A live Task's worktree is recreated
  * when missing; a terminal Task's clean worktree is removed; anything dirty,
- * unreadable, or unrecognized is left on disk for the inventory to surface to
- * an operator. Only paths under the managed worktree root are ever touched.
+ * unreadable, unrecognized, or holding unsaved clones is left on disk for the
+ * inventory to surface to an operator. Only paths under the managed worktree root are ever touched.
  */
 export class WorktreeReconciler {
   private readonly managedRoot: string;
@@ -193,6 +194,10 @@ export class WorktreeReconciler {
       const didRemove = await this.git.removeWorktreeAndDeleteBranch(workspace.workingDir, path, worktree.branch, async () => {
         const stillActive = (await this.activeTasks()).some((task) => task.id === taskId);
         return !stillActive && !(await this.git.isDirty(path));
+      }).catch((error: unknown) => {
+        if (!(error instanceof WorktreeKeptError)) throw error;
+        flagged++;
+        return false;
       });
       if (didRemove) {
         removed++;

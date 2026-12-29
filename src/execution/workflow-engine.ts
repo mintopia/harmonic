@@ -21,6 +21,7 @@ import { exitCodeToVerdict, OUTPUT_CHAR_CAP, type CommandSpawn } from '../verifi
 import type { MergeIntoBaseOutcome } from './branch-merge.js';
 import type { StepRunArchiveRef } from '../archive/task-archive.js';
 import { Git } from './git.js';
+import { WorktreeKeptError } from './unsaved-clones.js';
 import { HARNESS_CREDENTIALS, LOCAL_TARGET } from './execution-targets.js';
 import { ticketBranch, type PodOpener } from './pod-opener.js';
 import type { PodSession } from './pod-session.js';
@@ -854,7 +855,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       const verdict = exitCodeToVerdict(result);
       return { outcome: verdict.verdict, summary: mask(verdict.summary), stdout: mask(result.stdout), exitCode: result.code, output: mask(result.output) };
     } finally {
-      await Git.removeWorktree(task.workingDir, checkout).catch(() => undefined);
+      await Git.removeWorktree(task.workingDir, checkout, { discardClones: true }).catch(() => undefined);
       await rm(scratch, { recursive: true, force: true });
     }
   }
@@ -863,7 +864,13 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     const done = (outcome: WorkflowStepOutcome, summary: string): StepResult => ({ outcome, summary, stdout: '', exitCode: null, output: '' });
     const worktree = this.deps.cwdFor(task);
     if (worktree === task.workingDir) return done('pass', 'the Ticket has no worktree to retire');
-    const removed = await Git.removeWorktreeAndDeleteBranch(task.workingDir, worktree, run.branch, async () => true);
+    let removed: boolean;
+    try {
+      removed = await Git.removeWorktreeAndDeleteBranch(task.workingDir, worktree, run.branch, async () => true);
+    } catch (error) {
+      if (error instanceof WorktreeKeptError) return done('pass', error.message);
+      throw error;
+    }
     return done('pass', removed ? `retired ${worktree}${run.branch ? ` and branch ${run.branch}` : ''}` : 'nothing to retire');
   }
 

@@ -1544,6 +1544,23 @@
           "nextRunAt"
         ]
       },
+      "UnsavedCloneInput": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "example": "vendor/lib"
+          },
+          "reason": {
+            "type": "string",
+            "example": "1 unpushed commit"
+          }
+        },
+        "required": [
+          "path",
+          "reason"
+        ]
+      },
       "WorktreeInventoryEntryInput": {
         "type": "object",
         "properties": {
@@ -1658,6 +1675,13 @@
             ],
             "example": 3
           },
+          "unsavedClones": {
+            "readOnly": true,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnsavedCloneInput"
+            }
+          },
           "state": {
             "type": "string",
             "enum": [
@@ -1680,6 +1704,7 @@
           "sizeBytes",
           "dirty",
           "changeCount",
+          "unsavedClones",
           "state"
         ]
       },
@@ -12949,6 +12974,24 @@
         ],
         "additionalProperties": false
       },
+      "UnsavedClone": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "example": "vendor/lib"
+          },
+          "reason": {
+            "type": "string",
+            "example": "1 unpushed commit"
+          }
+        },
+        "required": [
+          "path",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
       "WorktreeInventoryEntry": {
         "type": "object",
         "properties": {
@@ -13065,6 +13108,13 @@
             ],
             "example": 3
           },
+          "unsavedClones": {
+            "readOnly": true,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnsavedClone"
+            }
+          },
           "state": {
             "type": "string",
             "enum": [
@@ -13087,6 +13137,7 @@
           "sizeBytes",
           "dirty",
           "changeCount",
+          "unsavedClones",
           "state"
         ],
         "additionalProperties": false
@@ -43031,7 +43082,7 @@
         "tags": [
           "Worktrees"
         ],
-        "description": "Human-only, confirmed removal of a managed worktree and its Harmonic branch. Dirty and unreadable worktrees are never removed automatically; this is the explicit operator disposition path. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "Human-only, confirmed removal of a managed worktree and its Harmonic branch. Dirty and unreadable worktrees are never removed automatically; this is the explicit operator disposition path. A worktree holding a clone with unpushed or uncommitted work is refused unless `discardClones` is `true`. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "parameters": [
           {
             "schema": {
@@ -43042,6 +43093,19 @@
             "in": "query",
             "name": "workspaceId",
             "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "in": "query",
+            "name": "discardClones",
+            "required": false,
+            "description": "`true` also discards clones inside the worktree that hold unpushed or uncommitted work."
           },
           {
             "schema": {
@@ -43102,6 +43166,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "A clone inside the worktree holds unpushed or uncommitted work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -43111,7 +43185,7 @@
         "tags": [
           "Worktrees"
         ],
-        "description": "The uncommitted paths that a forced cleanup would discard. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "The uncommitted paths, and the clones with unpushed or uncommitted work, that a forced cleanup would discard. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "parameters": [
           {
             "schema": {
@@ -43144,7 +43218,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The uncommitted files that cleanup would discard.",
+            "description": "The unsaved work that cleanup would discard.",
             "content": {
               "application/json": {
                 "schema": {
@@ -43155,13 +43229,21 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "clones": {
+                      "readOnly": true,
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/UnsavedClone"
+                      }
                     }
                   },
                   "required": [
-                    "files"
+                    "files",
+                    "clones"
                   ],
                   "additionalProperties": false,
-                  "description": "The uncommitted files that cleanup would discard."
+                  "description": "The unsaved work that cleanup would discard."
                 }
               }
             }

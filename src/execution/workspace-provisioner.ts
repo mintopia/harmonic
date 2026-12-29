@@ -3,6 +3,7 @@ import type { SpawnProcessGroup } from './process-groups.js';
 import { existsSync, mkdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { Git } from './git.js';
+import { describeClones, WorktreeKeptError } from './unsaved-clones.js';
 import { GitError } from '../domain/errors.js';
 import { attempted, bestEffort, errorMessage } from '../error-handling.js';
 import { adapterFor } from './harness/registry.js';
@@ -29,6 +30,12 @@ export interface WorkspaceProvisionerDeps {
   spawnProcessGroup: SpawnProcessGroup;
   /** Absent → a Close with no Attempt drops its cleanup row. */
   taskEvents?: TaskEventAppender | undefined;
+}
+
+function notRemovedEvent(worktree: string, err: unknown): Record<string, unknown> {
+  return err instanceof WorktreeKeptError
+    ? { event: 'worktree-kept', worktree, reason: describeClones(err.clones) }
+    : { event: 'worktree-remove-failed', worktree, error: errorMessage(err) };
 }
 
 export class WorkspaceProvisioner {
@@ -80,8 +87,8 @@ export class WorkspaceProvisioner {
         await dropIndexForPath(removedPath);
         await this.record(run, { event: 'worktree-removed', worktree });
       } catch (err) {
-        logger.error(`task ${task.id} close: worktree removal failed: ${String(err)}`);
-        await this.record(run, { event: 'worktree-remove-failed', worktree, error: errorMessage(err) });
+        logger[err instanceof WorktreeKeptError ? 'warn' : 'error'](`task ${task.id} close: worktree not removed: ${String(err)}`);
+        await this.record(run, notRemovedEvent(worktree, err));
       }
     }
     if (run.branch && (await Git.branchCheckedOutAt(task.workingDir, run.branch).catch(() => null)) === null) {
@@ -105,8 +112,8 @@ export class WorkspaceProvisioner {
         await dropIndexForPath(worktreePath);
         await this.recordTask(task, { event: 'worktree-removed', worktree });
       } catch (err) {
-        logger.error(`task ${task.id} close: worktree removal failed: ${String(err)}`);
-        await this.recordTask(task, { event: 'worktree-remove-failed', worktree, error: errorMessage(err) });
+        logger[err instanceof WorktreeKeptError ? 'warn' : 'error'](`task ${task.id} close: worktree not removed: ${String(err)}`);
+        await this.recordTask(task, notRemovedEvent(worktree, err));
       }
     }
     const branch = this.branchForTask(task);
@@ -200,7 +207,12 @@ export class WorkspaceProvisioner {
     mkdirSync(this.deps.worktreesDir, { recursive: true });
 
     if (existsSync(path) && !(await Git.isValidWorktree(task.workingDir, path))) {
-      await Git.discardOrphanWorktree(task.workingDir, path);
+      try {
+        await Git.discardOrphanWorktree(task.workingDir, path);
+      } catch (err) {
+        await this.record(run, notRemovedEvent(worktree, err));
+        throw err;
+      }
       await this.record(run, { event: 'worktree-discarded', worktree });
     }
 
@@ -275,7 +287,7 @@ export class WorkspaceProvisioner {
       await Git.removeWorktree(repoDir, path);
       await this.record(run, { event: 'worktree-removed', worktree });
     } catch (err) {
-      await this.record(run, { event: 'worktree-remove-failed', worktree, error: errorMessage(err) });
+      await this.record(run, notRemovedEvent(worktree, err));
     }
   }
 }

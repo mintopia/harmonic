@@ -8,6 +8,7 @@ import { TaskService } from '../src/domain/tasks.js';
 import { AttemptStore } from '../src/domain/attempts.js';
 import { SessionStore, type DispatchSessionInput } from '../src/domain/sessions.js';
 import { SessionRetirementCoordinator } from '../src/domain/session-retirement-coordinator.js';
+import { WorktreeKeptError } from '../src/execution/unsaved-clones.js';
 import type { RetentionConfig } from '../src/domain/session-retirement.js';
 import type { AttemptRow } from '../src/db/schema.js';
 import type { SettingsStore } from '../src/server/settings-store.js';
@@ -239,12 +240,12 @@ describe('Session retirement (issue #148)', () => {
       const run = await runForSession(s.id);
       await runs.update(run.id, { state: 'passed' });
       await sessions.beginRetiring(s.id, 'merged', now);
-      const retired: [number, { worktree: string; error?: string }][] = [];
-      const coord = new SessionRetirementCoordinator(sessions, runs, vi.fn(async () => {}), cfg, () => now, (r, info) => retired.push([r.id, info]));
+      const retired: unknown[] = [];
+      const coord = new SessionRetirementCoordinator(sessions, runs, vi.fn(async () => {}), cfg, () => now, (r, worktree, outcome) => retired.push([r.id, worktree, outcome]));
 
       await coord.drain(now);
 
-      expect(retired).toEqual([[run.id, { worktree: 'run-1' }]]);
+      expect(retired).toEqual([[run.id, 'run-1', { kind: 'removed' }]]);
     });
 
     it('notifies onRetired with the failure — a removal failure is never recorded as a clean removal', async () => {
@@ -253,15 +254,33 @@ describe('Session retirement (issue #148)', () => {
       const run = await runForSession(s.id);
       await runs.update(run.id, { state: 'passed' });
       await sessions.beginRetiring(s.id, 'merged', now);
-      const retired: [number, { worktree: string; error?: string }][] = [];
+      const retired: unknown[] = [];
       const removeWorktree = vi.fn(async () => {
         throw new Error('worktree already gone');
       });
-      const coord = new SessionRetirementCoordinator(sessions, runs, removeWorktree, cfg, () => now, (r, info) => retired.push([r.id, info]));
+      const coord = new SessionRetirementCoordinator(sessions, runs, removeWorktree, cfg, () => now, (r, worktree, outcome) => retired.push([r.id, worktree, outcome]));
 
       await coord.drain(now);
 
-      expect(retired).toEqual([[run.id, { worktree: 'run-1', error: 'worktree already gone' }]]);
+      expect(retired).toEqual([[run.id, 'run-1', { kind: 'failed', error: 'worktree already gone' }]]);
+      expect((await sessions.get(s.id)).status).toBe('retired');
+    });
+
+    it('notifies onRetired with the clones that kept the worktree, and still retires the Session', async () => {
+      const s = await dispatch();
+      await sessions.bindWorktree(s.id, '/repo', '/wt/run-1', now);
+      const run = await runForSession(s.id);
+      await runs.update(run.id, { state: 'passed' });
+      await sessions.beginRetiring(s.id, 'merged', now);
+      const retired: unknown[] = [];
+      const removeWorktree = vi.fn(async () => {
+        throw new WorktreeKeptError('/wt/run-1', [{ path: 'vendor/lib', reason: '1 unpushed commit' }]);
+      });
+      const coord = new SessionRetirementCoordinator(sessions, runs, removeWorktree, cfg, () => now, (r, worktree, outcome) => retired.push([r.id, worktree, outcome]));
+
+      await coord.drain(now);
+
+      expect(retired).toEqual([[run.id, 'run-1', { kind: 'kept', clones: 'vendor/lib (1 unpushed commit)' }]]);
       expect((await sessions.get(s.id)).status).toBe('retired');
     });
 

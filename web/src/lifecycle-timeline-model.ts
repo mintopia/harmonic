@@ -251,6 +251,8 @@ function lifecycleRow(payload: Record<string, unknown> | null): RowCore {
       return { label: "Couldn't commit leftover work", detail: text(payload?.error), tone: 'failed', tag: 'GIT' };
     case 'worktree-retained':
       return { label: `Kept worktree ${text(payload?.worktree) ?? ''} for the warm session`, detail: null, tone: 'neutral', tag: 'GIT' };
+    case 'worktree-kept':
+      return { label: `Kept worktree ${text(payload?.worktree) ?? ''}: a clone inside holds unsaved work`, detail: text(payload?.reason), tone: 'neutral', tag: 'GIT' };
     case 'worktree-removed':
       return { label: `Removed worktree ${text(payload?.worktree) ?? ''}`, detail: null, tone: 'neutral', tag: 'GIT' };
     case 'worktree-remove-failed':
