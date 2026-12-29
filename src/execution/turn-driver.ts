@@ -11,7 +11,7 @@ import { indexWorktree } from './code-index.js';
 import type { AutoDrive } from './auto-drive.js';
 import type { AppConfig, HarnessConfig } from '../config.js';
 import type { TaskRow, AttemptRow } from '../db/schema.js';
-import { AcpDriver } from '../acp/driver.js';
+import { AcpDriver, AcpTurnFailedError } from '../acp/driver.js';
 import { maskValues } from '../secrets/mask.js';
 import type { SessionStore } from '../domain/sessions.js';
 import { repoKey } from './repo-lock.js';
@@ -181,6 +181,7 @@ export class TurnDriver {
     } catch (err) {
       await finalize();
       if (active.externallySettled || this.deps.isShuttingDown()) return haltResult('settled');
+      if (err instanceof AcpTurnFailedError) throw err;
       throw await withStderrTail(err, stderr);
     } finally {
       guardrails.disarm();
@@ -251,7 +252,7 @@ export class TurnDriver {
   private async finishCompletedTurn(ctx: TurnContext, driven: DrivenTurn): Promise<AgentDriveResult> {
     const { task, run, harness, workspace, turn, driver, listeners, finalize, record } = ctx;
     record('lifecycle', { event: 'finished', stopReason: driven.result.stopReason ?? null });
-    if (!driven.escalating && !listeners.stoppedShort) {
+    if (!driven.escalating && !listeners.stoppedShort && !driven.failure) {
       await this.completion.stampVerifiedHead({ run, workspace });
     }
     await finalize();
@@ -264,6 +265,7 @@ export class TurnDriver {
       record('lifecycle', { event: 'stopped-short', reason: listeners.stoppedShort });
       throw new Error(listeners.stoppedShort);
     }
+    if (driven.failure) throw driven.failure;
     return emptyDrive(turn, driver.sessionId);
   }
 
@@ -279,7 +281,7 @@ export class TurnDriver {
     const usage = await this.deps.usage.collectUsageSafe({ harnessId: task.harness, harness, cwd: workspace.cwd, attemptId: run.id, promptResult: result });
     if (usage?.contextTokens != null) this.deps.activeRuns.setLastTurnContextTokens(run.id, usage.contextTokens);
     noteModelMismatch(task, usage, record);
-    await this.deps.attempts.update(run.id, { stopReason: result?.stopReason ?? null, usage: usage ? JSON.stringify(usage) : null });
+    await this.deps.attempts.update(run.id, { stopReason: result?.stopReason ?? null, ...(usage ? { usage: JSON.stringify(usage) } : {}) });
   }
 
   /** Prepares the workspace and spawns the harness; a handled failure settles the run and reports `ok: false`. */
@@ -395,6 +397,7 @@ export class TurnDriver {
       this.deps.getConfig().guardrails.promptInactivityTimeoutMinutes * 60_000,
       undefined,
       adapterFor(task.harness).login?.(harness.env),
+      adapterFor(task.harness).turnErrorFinder?.(harness),
     );
     const active: ActiveRun = {
       attemptId: run.id,

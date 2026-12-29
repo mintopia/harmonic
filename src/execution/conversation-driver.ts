@@ -2,7 +2,7 @@ import type { ChildProcess } from 'node:child_process';
 import { killProcessGroup, type SpawnProcessGroup } from './process-groups.js';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { AcpDriver, AcpLoginRequiredError } from '../acp/driver.js';
+import { AcpDriver, AcpLoginRequiredError, AcpTurnFailedError } from '../acp/driver.js';
 import { parsePermissionRequest, type PermissionRequest } from '../acp/permission-request.js';
 import {
   parseFormElicitation,
@@ -531,7 +531,7 @@ export class ConversationDriver {
         }
         return null;
       },
-    }, undefined, undefined, adapterFor(convo.harness).login?.(harness.env));
+    }, undefined, undefined, adapterFor(convo.harness).login?.(harness.env), adapterFor(convo.harness).turnErrorFinder?.(harness));
   }
 
   private async establishSession(entry: ActiveConversation, convo: ConversationRow, mcpServers: unknown[]): Promise<void> {
@@ -598,6 +598,7 @@ export class ConversationDriver {
           const message = err instanceof Error ? err.message : String(err);
           operation.fail(message);
           await this.record(entry.conversationId, 'lifecycle', { event: 'error', message });
+          if (err instanceof AcpTurnFailedError) await this.accumulateTurnUsage(entry.conversationId, err.result);
           if (!this.shuttingDown) {
             this.teardown(entry);
             await this.store.end(entry.conversationId);

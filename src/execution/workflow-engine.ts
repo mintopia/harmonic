@@ -1,3 +1,4 @@
+import { AcpTurnFailedError } from '../acp/driver.js';
 import { usageFromAcp } from './usage.js';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -602,8 +603,14 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       await this.recordStepPrompt(ctx, stepRunId, route, prompt);
       const before = await markGit(cwd, pod);
       const dirtyBefore = await isDirty(cwd, pod);
-      const result = await this.driveCritic({ ctx, step, stepRunId, pass, pod, route, cwd }, prompt);
-      if (result.usage) await this.deps.stepRuns.setUsage(stepRunId, usageFromAcp(result.usage, route.model));
+      const recordUsage = async (usage: Record<string, unknown> | undefined): Promise<void> => {
+        if (usage) await this.deps.stepRuns.setUsage(stepRunId, usageFromAcp(usage, route.model));
+      };
+      const result = await this.driveCritic({ ctx, step, stepRunId, pass, pod, route, cwd }, prompt).catch(async (error: unknown) => {
+        if (error instanceof AcpTurnFailedError) await recordUsage(error.result.usage);
+        throw error;
+      });
+      await recordUsage(result.usage);
       const output = mask(result.output);
       const after = await markGit(cwd, pod);
       const changed = gitMarkMoved(before, after) || (!dirtyBefore && (await isDirty(cwd, pod)));

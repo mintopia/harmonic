@@ -163,7 +163,7 @@ export function createAcpCriticDrive(spawnProcessGroup: SpawnProcessGroup): Crit
           }
           return null;
         },
-      }, undefined, undefined, adapterFor(req.harnessId).login?.(req.harness.env));
+      }, undefined, undefined, adapterFor(req.harnessId).login?.(req.harness.env), adapterFor(req.harnessId).turnErrorFinder?.(req.harness));
 
       const kill = (): void => killProcessGroup(child);
 

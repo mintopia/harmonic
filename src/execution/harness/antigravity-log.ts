@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { access, readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import type { FindTurnError, LastTurnMessage } from '../../acp/driver.js';
 import { orFallback, reportFailure, type FailureReport } from '../../error-handling.js';
 import { forEachYielding } from '../../reliability/yield.js';
 import { dominantModel, foldModels, usageFromModels, type ParsedSession, type ProcessNode, type UsageTurn } from '../usage.js';
@@ -310,6 +311,48 @@ export const antigravityUsage: UsageCollector = {
   modelsFromSessionLog: (file) => scanLogSync(file).models,
   toolName: (payload) => text(asRecord(payload)?.name),
 };
+
+const ERROR_REPLY_PREFIX = '⚠ agent executor error:';
+const REPLY_LOG_TIMEOUT_MS = 2_000;
+const REPLY_LOG_POLL_MS = 100;
+
+/** Real replies are logged under the step their ACP message id names; Antigravity's own error reports are not logged. */
+function isLoggedReply(line: string, message: LastTurnMessage): boolean {
+  const row = asRecord(parseJson(line));
+  const response = responseOf(row);
+  if (!row || !response) return false;
+  const step = /^step-(\d+)$/.exec(message.harnessMessageId ?? '')?.[1];
+  return step === undefined ? response.content?.trim() === message.text.trim() : row.step_index === Number(step);
+}
+
+class LoggedReplySearch implements LineAccumulator {
+  found = false;
+
+  constructor(private readonly message: LastTurnMessage) {}
+
+  fold(line: string): void {
+    this.found ||= isLoggedReply(line, this.message);
+  }
+}
+
+async function waitForLoggedReply(file: string, message: LastTurnMessage): Promise<boolean> {
+  const cursor = new LineCursor(file, () => new LoggedReplySearch(message));
+  const deadline = Date.now() + REPLY_LOG_TIMEOUT_MS;
+  for (;;) {
+    await cursor.advance();
+    if (cursor.acc.found) return true;
+    if (Date.now() >= deadline) return false;
+    await new Promise((done) => setTimeout(done, REPLY_LOG_POLL_MS));
+  }
+}
+
+export const antigravityTurnErrorFinder = ({ sessionLogDir }: { sessionLogDir?: string | undefined }): FindTurnError =>
+  async ({ sessionId, lastMessage }) => {
+    const reason = lastMessage.text.trim();
+    if (!reason.startsWith(ERROR_REPLY_PREFIX)) return null;
+    const logged = isTraversalSafeSegment(sessionId) && (await waitForLoggedReply(logFile(brainDir(sessionLogDir), sessionId), lastMessage));
+    return logged ? null : reason;
+  };
 
 const TARGET_ARGS = ['CommandLine', 'Path', 'Role', 'ToolName', 'Message', 'Name', 'Action'];
 

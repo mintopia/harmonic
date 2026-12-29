@@ -32,6 +32,22 @@ export class AcpLoginRequiredError extends Error {
   }
 }
 
+/** The harness ended the turn normally, but its last message was a report that the turn had failed. */
+export class AcpTurnFailedError extends Error {
+  constructor(message: string, public readonly result: PromptResult) {
+    super(message);
+    this.name = 'AcpTurnFailedError';
+  }
+}
+
+export interface LastTurnMessage {
+  harnessMessageId: string | null;
+  text: string;
+}
+
+/** Returns the reason a turn failed when its last message is the harness's own error report, else null. */
+export type FindTurnError = (turn: { sessionId: string; lastMessage: LastTurnMessage }) => Promise<string | null>;
+
 const ACP_AUTH_REQUIRED = -32000;
 
 /** How one harness process logs in over ACP. */
@@ -171,6 +187,7 @@ export class AcpDriver {
    */
   private loading = false;
   private lastActivityAt = 0;
+  private lastMessage: LastTurnMessage | null = null;
   private readonly outstandingTools = new Set<string>();
   private completionGraceMs: number | null = null;
 
@@ -183,10 +200,12 @@ export class AcpDriver {
     private readonly handshakeTimeoutMs: number = DEFAULT_HANDSHAKE_TIMEOUT_MS,
     /** ACP login for a harness that needs one; its key is masked in everything the harness sends. */
     private readonly login?: AcpLogin,
+    private readonly findTurnError?: FindTurnError,
   ) {
     this.connection = new AcpConnection(child.stdin!, child.stdout!, {
       onSessionUpdate: (params) => {
         this.observeActivity(params.update);
+        this.observeMessage(params.update);
         handlers.onSessionUpdate(params.update, this.loading);
       },
       onRequest: handlers.onRequest,
@@ -384,8 +403,18 @@ export class AcpDriver {
       this.outstandingTools.delete(id);
   }
 
+  private observeMessage(update: { sessionUpdate: string; [key: string]: unknown }): void {
+    if (update.sessionUpdate !== 'agent_message_chunk') return;
+    const content = update.content as { type?: unknown; text?: unknown } | undefined;
+    if (content?.type !== 'text' || typeof content.text !== 'string') return;
+    const harnessMessageId = typeof update.messageId === 'string' ? update.messageId : null;
+    const previous = this.lastMessage?.harnessMessageId === harnessMessageId ? this.lastMessage.text : '';
+    this.lastMessage = { harnessMessageId, text: previous + content.text };
+  }
+
   /**
-   * One prompt turn on the current session; rejects if the harness dies first.
+   * One prompt turn on the current session; rejects if the harness dies first,
+   * and with {@link AcpTurnFailedError} if its last message reports a failure.
    * When an inactivity bound is configured it also rejects with
    * {@link AcpPromptTimeoutError} — after cancelling the in-flight turn — if the
    * harness falls silent (no `session/update`, no outstanding tool call) for
@@ -393,9 +422,14 @@ export class AcpDriver {
    * instead of blocking forever.
    */
   async prompt(prompt: unknown): Promise<PromptResult> {
+    this.lastMessage = null;
     const request = this.connection.request('session/prompt', { sessionId: this.sessionId, prompt });
-    if (!this.promptInactivityTimeoutMs) return this.race(request);
-    return this.race(this.withInactivityTimeout(request, this.promptInactivityTimeoutMs));
+    const result: PromptResult = await this.race(
+      this.promptInactivityTimeoutMs ? this.withInactivityTimeout(request, this.promptInactivityTimeoutMs) : request,
+    );
+    const reason = this.lastMessage && (await this.findTurnError?.({ sessionId: this.sessionId, lastMessage: this.lastMessage }));
+    if (reason) throw new AcpTurnFailedError(reason, result);
+    return result;
   }
 
   private withInactivityTimeout<T>(request: Promise<T>, timeoutMs: number): Promise<T> {
