@@ -2,8 +2,10 @@ import { resolve } from 'node:path';
 import { dropIndexForPath } from '../execution/code-index.js';
 import { isInside, WorktreeReconciler } from '../domain/worktree-reconciler.js';
 import { worktreeId, WorktreeInventory } from '../domain/worktree-inventory.js';
+import { forEachYielding } from '../reliability/yield.js';
 import { singleFlight } from '../reliability/single-flight.js';
 import { Git, type RemoveWorktreeOptions } from '../execution/git.js';
+import { presentChildWorktrees, TaskWorktreeGit } from '../execution/task-worktree.js';
 import { WorktreeKeptError, type UnsavedClone } from '../execution/unsaved-clones.js';
 import { DomainError } from '../domain/errors.js';
 import type { TaskRow } from '../db/schema.js';
@@ -25,6 +27,15 @@ export interface WorktreeServices {
   worktreesReconciledAt: () => number | null;
 }
 
+async function dirtyFilesOfEveryRepo(worktreePath: string, homeDir: string | undefined): Promise<string[]> {
+  const files = await Git.dirtyFiles(worktreePath);
+  if (homeDir === undefined) return files;
+  await forEachYielding(presentChildWorktrees(homeDir, worktreePath, await TaskWorktreeGit.childRepoPaths(homeDir)), async ({ path, worktreeDir }) => {
+    files.push(...(await Git.dirtyFiles(worktreeDir)).map((file) => `${path}/${file}`));
+  });
+  return files;
+}
+
 export function createWorktreeServices(deps: {
   workspaces: WorkspaceService;
   tasks: TaskService;
@@ -36,7 +47,7 @@ export function createWorktreeServices(deps: {
   const worktreeInventory = new WorktreeInventory(
     () => workspaces.list(),
     () => tasks.list(),
-    Git,
+    TaskWorktreeGit,
     worktreesDir,
   );
   const worktreeReconciler = new WorktreeReconciler(
@@ -44,10 +55,10 @@ export function createWorktreeServices(deps: {
       const openTasks = await tasks.list({ state: 'open' });
       return openTasks
         .filter((task): task is TaskRow & { workspaceId: number } => task.workspaceId != null)
-        .map((task) => ({ id: task.id, workspaceId: task.workspaceId }));
+        .map((task) => ({ id: task.id, workspaceId: task.workspaceId, repos: task.repos }));
     },
     () => workspaces.list(),
-    Git,
+    TaskWorktreeGit,
     worktreesDir,
     dropIndexForPath,
   );
@@ -67,12 +78,12 @@ export function createWorktreeServices(deps: {
     const workspace = await workspaces.get(entry.workspaceId);
     if (!workspace) return false;
 
-    const removed = await Git.removeWorktreeAndDeleteBranch(
+    const removed = await TaskWorktreeGit.removeWorktreeAndDeleteBranch(
       workspace.workingDir,
       worktreePath,
       entry.branch,
       async () => isInside(managedWorktreesRoot, resolve(worktreePath)),
-      options,
+      { ...options, unmergedBranches: 'delete' },
     ).catch(async (error: unknown) => {
       if (!(error instanceof WorktreeKeptError)) throw error;
       await publishWorktrees();
@@ -94,7 +105,8 @@ export function createWorktreeServices(deps: {
     if (!isInside(managedWorktreesRoot, worktreePath)) {
       throw new DomainError('forbidden', 'worktree is outside Harmonic’s managed worktree root');
     }
-    return { files: entry.dirty ? await Git.dirtyFiles(worktreePath) : [], clones: entry.unsavedClones };
+    const files = entry.dirty ? await dirtyFilesOfEveryRepo(worktreePath, (await workspaces.get(entry.workspaceId))?.workingDir) : [];
+    return { files, clones: entry.unsavedClones };
   };
   type ReconciliationResult = Awaited<ReturnType<WorktreeReconciler['reconcile']>>;
   const reconciliationFlights = new Map<number | null, Promise<ReconciliationResult>>();

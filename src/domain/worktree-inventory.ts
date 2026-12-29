@@ -5,6 +5,7 @@ import type { TaskOrigin, TaskState } from '../db/schema.js';
 import { GitError } from './errors.js';
 import { isEphemeralMergeWorktree } from '../execution/ephemeral-merge-worktree.js';
 import type { UnsavedClone } from '../execution/unsaved-clones.js';
+import { belongsToHomeRepoTask, presentChildWorktrees } from '../execution/task-worktree.js';
 import type { WorktreeRecord } from './worktree-reconciler.js';
 
 export type WorktreeState = 'Active' | 'Stale' | 'Dirty' | 'Unreadable' | 'Orphan' | 'Missing';
@@ -46,6 +47,7 @@ interface InventoryTask {
 }
 
 export interface WorktreeInventoryRepository {
+  childRepoPaths(homeDir: string): Promise<readonly string[]>;
   listWorktrees(repoDir: string): Promise<readonly WorktreeRecord[]>;
   changeCount(dir: string): Promise<number>;
   isValidWorktree(repoDir: string, worktreePath: string): Promise<boolean>;
@@ -114,12 +116,14 @@ export class WorktreeInventory {
       }
       const baseCheckout = resolve(workspace.workingDir);
       const listedTaskIds = new Set<number>();
+      let childPaths: Promise<readonly string[]> | undefined;
       await forEachYielding(listed, async (worktree) => {
-        if (resolve(worktree.path) === baseCheckout || isEphemeralMergeWorktree(worktree.path)) return;
+        if (resolve(worktree.path) === baseCheckout || isEphemeralMergeWorktree(worktree.path) || belongsToHomeRepoTask(this.worktreesDir, worktree.path, listed)) return;
         const taskId = taskIdFor(worktree.path);
         if (taskId !== null) listedTaskIds.add(taskId);
         const task = taskId === null ? undefined : byId.get(taskId);
-        entries.push(await this.entryFor(workspace, worktree, task, byTrackerRef));
+        const children = taskId === null ? [] : presentChildWorktrees(workspace.workingDir, worktree.path, await (childPaths ??= this.git.childRepoPaths(workspace.workingDir)));
+        entries.push(await this.entryFor(workspace, worktree, task, byTrackerRef, children.map(({ worktreeDir }) => worktreeDir)));
       });
       await forEachYielding(tasks, async (task) => {
         if (task.state !== 'working' || listedTaskIds.has(task.id)) return;
@@ -144,6 +148,7 @@ export class WorktreeInventory {
     worktree: WorktreeRecord,
     task: InventoryTask | undefined,
     byTrackerRef: ReadonlyMap<TrackerRef, InventoryTask>,
+    childWorktreeDirs: readonly string[],
   ): Promise<WorktreeInventoryEntry> {
     const path = worktree.path;
     const subject = task ? subjectFor(task, byTrackerRef) : null;
@@ -154,11 +159,12 @@ export class WorktreeInventory {
         }
         return { workspaceId: workspace.id, path, branch: worktree.branch, subject, sizeBytes: null, dirty: null, changeCount: null, unsavedClones: await this.git.unsavedClones(path), state: 'Unreadable' };
       }
-      const [sizeBytes, changeCount, unsavedClones] = await Promise.all([
+      const [sizeBytes, changeCounts, unsavedClones] = await Promise.all([
         this.git.worktreeSize(path).catch(() => null),
-        this.git.changeCount(path),
+        Promise.all([path, ...childWorktreeDirs].map((dir) => this.git.changeCount(dir))),
         this.git.unsavedClones(path),
       ]);
+      const changeCount = changeCounts.reduce((total, count) => total + count, 0);
       const dirty = changeCount > 0;
       const state: WorktreeState = !task ? 'Orphan' : terminalStates.has(task.state) ? 'Stale' : dirty ? 'Dirty' : 'Active';
       return { workspaceId: workspace.id, path, branch: worktree.branch, subject, sizeBytes, dirty, changeCount, unsavedClones, state };

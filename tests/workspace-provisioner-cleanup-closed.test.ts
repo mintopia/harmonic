@@ -42,6 +42,7 @@ function setup(over: Partial<WorkspaceProvisionerDeps> = {}, session: { worktree
     taskEvents: { appendEvent: vi.fn(async (_id: number, p: Record<string, unknown>) => void taskEvents.push(p)) },
     ...over,
   } as unknown as WorkspaceProvisionerDeps;
+  vi.spyOn(Git, 'assertRemovable').mockResolvedValue();
   const removeWorktree = vi.spyOn(Git, 'removeWorktree').mockImplementation(async () => {
     calls.push('removeWorktree');
   });

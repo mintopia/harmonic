@@ -38,6 +38,8 @@ import type { TaskService } from '../domain/tasks.js';
 import { resolveGuardrails } from '../domain/setting-override.js';
 import { SessionContinuation } from './session-continuation.js';
 import { EpicMergeEventStore } from '../domain/epic-merge-events.js';
+import { ChildRepoUnusable } from './task-worktree.js';
+import { WorktreeKeptError } from './unsaved-clones.js';
 import { MergeCoordinator, BaseBranchUnresolved, EpicBaseNotReady, type EpicIntegrationMergeInput, type MergeCoordinatorDeps } from './merge-coordinator.js';
 export { BaseBranchUnresolved, EpicBaseNotReady };
 import { GuardrailEventStore } from '../domain/guardrail-events.js';
@@ -756,8 +758,8 @@ export class Runner {
     } catch (err) {
       if (err instanceof EpicBaseNotReady) {
         await this.coordinateSettle(task, run, 'failed', { runState: 'failed', taskAction: 'ready', reason: err.reason });
-      } else if (err instanceof BaseBranchUnresolved) {
-        await this.settleEscalated(task, run, err.reason, {});
+      } else if (err instanceof BaseBranchUnresolved || err instanceof ChildRepoUnusable || err instanceof WorktreeKeptError) {
+        await this.settleEscalated(task, run, err.message, {});
       } else if (err instanceof GitError) {
         const cls = classifyGitFailure([err.stderr, err.message].filter(Boolean).join('\n'));
         const failure = this.gitBreaker?.recordFailure(repoKey(task.workingDir));

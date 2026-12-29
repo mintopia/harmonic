@@ -21,6 +21,7 @@ import { exitCodeToVerdict, OUTPUT_CHAR_CAP, type CommandSpawn } from '../verifi
 import type { MergeIntoBaseOutcome } from './branch-merge.js';
 import type { StepRunArchiveRef } from '../archive/task-archive.js';
 import { Git } from './git.js';
+import { retireTaskWorktree } from './task-worktree.js';
 import { WorktreeKeptError } from './unsaved-clones.js';
 import { HARNESS_CREDENTIALS, LOCAL_TARGET } from './execution-targets.js';
 import { ticketBranch, type PodOpener } from './pod-opener.js';
@@ -455,7 +456,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       if (ctx.halted) return null;
       const failed = step.parallel ? await this.runGroup(ctx, step, firstPosition + index, attempt) : await this.runStep(ctx, step, firstPosition + index, attempt);
       if (failed === null) continue;
-      if (failed.outcome === 'conflict') await Git.abortRebase(this.deps.cwdFor(task));
+      if (failed.outcome === 'conflict') for (const { dir } of this.checkouts(task)) await Git.abortRebase(dir);
       if (onFailure === 'record') continue;
       const tail = failed.output.length > ESCALATION_OUTPUT_CHARS ? failed.output.slice(-ESCALATION_OUTPUT_CHARS) : failed.output;
       const reason = `workflow step ${failed.stepId} ${failed.outcome}: ${failed.summary}`;
@@ -630,7 +631,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       const { route } = routed;
       const cwd = pod ? pod.repoDir : this.deps.cwdFor(task);
       const repos = this.checkouts(task, pod);
-      const prompt = buildWorkflowCriticPrompt(await this.renderPrompt(options.prompt, await this.promptFields(task, context, route, cwd), context), agent.prompts(), await repoRevisions(this.recordedCheckouts(task, pod)));
+      const prompt = buildWorkflowCriticPrompt(await this.renderPrompt(options.prompt, await this.promptFields(task, context, route, cwd), context), agent.prompts(), await repoRevisions(await this.basedCheckouts(task, pod)));
       await this.recordStepPrompt(ctx, stepRunId, route, prompt);
       const before = await markRepos(repos, pod);
       const dirtyBefore = await dirtyRepos(repos, pod);
@@ -652,8 +653,41 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
   }
 
   private recordedCheckouts(task: S, pod?: PodSession): RecordedCheckout[] {
-    if (pod || this.deps.cwdFor(task) !== task.workingDir) return [];
-    return (task.repos ?? []).map((repo) => ({ ...repo, dir: join(task.workingDir, repo.path) }));
+    if (pod) return [];
+    const cwd = this.deps.cwdFor(task);
+    return (task.repos ?? []).map((repo) => ({ ...repo, dir: join(cwd, repo.path) }));
+  }
+
+  private async basedCheckouts(task: S, pod?: PodSession): Promise<RecordedCheckout[]> {
+    const recorded = this.recordedCheckouts(task, pod);
+    if (recorded.length <= 1 || this.deps.cwdFor(task) === task.workingDir) return recorded;
+    const based: RecordedCheckout[] = [];
+    for (const { dir, ...repo } of recorded) based.push({ ...(await this.worktreeFork(task, repo, dir)), dir });
+    return based;
+  }
+
+  private async worktreeBaseBranch(task: S, repo: TaskRepo): Promise<string> {
+    if (repo.path === HOME_REPO_PATH) return this.deps.baseBranchFor(task);
+    if (repo.baseBranch === null) throw new Error(`Child Repo ${repo.path} has no recorded base branch`);
+    return repo.baseBranch;
+  }
+
+  /** A rebase moves the fork point past the recorded base, so it is read from the worktree. */
+  private async worktreeFork(task: S, repo: TaskRepo, dir: string): Promise<TaskRepo> {
+    const baseBranch = await this.worktreeBaseBranch(task, repo);
+    return { path: repo.path, baseBranch, baseOid: await Git.mergeBase(dir, baseBranch, 'HEAD') };
+  }
+
+  private async childRepoCommits(task: S, branch: string): Promise<string[]> {
+    const cwd = this.deps.cwdFor(task);
+    const changed: string[] = [];
+    if (cwd === task.workingDir) return changed;
+    for (const repo of task.repos ?? []) {
+      if (repo.path === HOME_REPO_PATH) continue;
+      const count = await Git.commitCount(join(cwd, repo.path), 'HEAD', branch, '--not', await this.worktreeBaseBranch(task, repo));
+      if (count > 0) changed.push(`${repo.path} (${count} ${count === 1 ? 'commit' : 'commits'})`);
+    }
+    return changed;
   }
 
   private async stepRoute(ctx: RunContext<S>, step: WorkflowStepDefinition, option: string | undefined, pod: PodSession | undefined, otherwise: () => Promise<ResolvedRoute>): Promise<{ route: OkRoute } | { failure: StepResult }> {
@@ -741,13 +775,34 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
   private async rebase(task: S, mask: (text: string) => string): Promise<StepResult> {
     const cwd = this.deps.cwdFor(task);
     if (cwd === task.workingDir) return { outcome: 'pass', summary: 'the Ticket works in place', stdout: '', exitCode: null, output: '' };
-    const baseOid = await Git.revParse(task.workingDir, await this.deps.baseBranchFor(task));
-    const rebased = await Git.rebaseOnto(cwd, baseOid);
-    if (rebased.ok) return { outcome: 'pass', summary: `rebased onto ${baseOid}`, stdout: '', exitCode: 0, output: '', outputs: { baseSha: baseOid, conflictedFiles: [] } };
-    const detail = mask(rebased.detail);
-    if (!rebased.conflict) return { outcome: 'inconclusive', summary: detail, stdout: '', exitCode: null, output: detail, outputs: { baseSha: baseOid, conflictedFiles: [] } };
-    const conflictedFiles = await Git.conflictedFiles(cwd);
-    return { outcome: 'conflict', summary: `rebase conflict in ${conflictedFiles.join(', ') || 'the working copy'}`, stdout: '', exitCode: null, output: detail, outputs: { baseSha: baseOid, conflictedFiles } };
+    const repos: TaskRepo[] = task.repos ?? [{ path: HOME_REPO_PATH, baseBranch: null, baseOid: null }];
+    const rebasedOnto: string[] = [];
+    let baseSha = '';
+    for (const repo of repos) {
+      const isHome = repo.path === HOME_REPO_PATH;
+      const dir = join(cwd, repo.path);
+      const baseOid = await Git.revParse(join(task.workingDir, repo.path), await this.worktreeBaseBranch(task, repo));
+      if (isHome) baseSha = baseOid;
+      const rebased = await Git.rebaseOnto(dir, baseOid);
+      if (rebased.ok) {
+        rebasedOnto.push(isHome ? baseOid : `${baseOid} in ${repo.path}`);
+        continue;
+      }
+      const detail = mask(rebased.detail);
+      const named = repos.length === 1 ? '' : isHome ? ' in the Home Repo' : ` in Child Repo ${repo.path}`;
+      if (!rebased.conflict) return { outcome: 'inconclusive', summary: named ? `rebase failed${named}: ${detail}` : detail, stdout: '', exitCode: null, output: detail, outputs: { baseSha, conflictedFiles: [] } };
+      const files = await Git.conflictedFiles(dir);
+      const where = files.join(', ') || 'the working copy';
+      return {
+        outcome: 'conflict',
+        summary: named ? `rebase conflict${named}: ${where}` : `rebase conflict in ${where}`,
+        stdout: '',
+        exitCode: null,
+        output: detail,
+        outputs: { baseSha, conflictedFiles: isHome ? files : files.map((file) => `${repo.path}/${file}`) },
+      };
+    }
+    return { outcome: 'pass', summary: `rebased onto ${rebasedOnto.join(', ')}`, stdout: '', exitCode: 0, output: '', outputs: { baseSha, conflictedFiles: [] } };
   }
 
   private async rebaseInPod(pod: PodSession, mask: (text: string) => string): Promise<StepResult> {
@@ -780,6 +835,8 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       return inPlace ? done('pass', 'the Ticket works in place') : done('inconclusive', 'the Ticket has no branch');
     }
     if (action === 'artifact') return done('pass', `kept branch ${run.branch} as an artifact`, { branch: run.branch });
+    const unmergeable = await this.childRepoCommits(task, run.branch);
+    if (unmergeable.length > 0) return done('fail', `${action} publishes only the Home Repo, but these Child Repos have commits on ${run.branch}: ${unmergeable.join(', ')}. Nothing was published`);
     if (action === 'merge') {
       if (!this.deps.mergeBranch) return done('inconclusive', 'merge is not available');
       const merged = await this.deps.mergeBranch(task, run);
@@ -817,7 +874,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       const cwd = pod ? pod.repoDir : this.deps.cwdFor(task);
       const fields = await this.promptFields(task, context, route, cwd);
       const opening = options.prompt === undefined ? await this.deps.agent.resolvePrompt(task.prompt) : await this.renderPrompt(options.prompt, fields, context);
-      const prompt = withChildRepos(opening, this.deps.agent.prompts(), this.recordedCheckouts(task, pod));
+      const prompt = withChildRepos(opening, this.deps.agent.prompts(), await this.basedCheckouts(task, pod));
       await this.recordStepPrompt(ctx, stepRunId, route, prompt);
       return await this.driveAgentTurns({ ctx, step, stepRunId, pass, pod, route, cwd }, options, fields, prompt);
     } catch (error) {
@@ -910,13 +967,14 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     const worktree = this.deps.cwdFor(task);
     if (worktree === task.workingDir) return done('pass', 'the Ticket has no worktree to retire');
     let removed: boolean;
+    const kept: string[] = [];
     try {
-      removed = await Git.removeWorktreeAndDeleteBranch(task.workingDir, worktree, run.branch, async () => true);
+      removed = await retireTaskWorktree(task.workingDir, worktree, run.branch, async () => true, { unmergedBranches: 'keep', onBranchKept: (path) => kept.push(path === HOME_REPO_PATH ? 'the Home Repo' : path) });
     } catch (error) {
       if (error instanceof WorktreeKeptError) return done('pass', error.message);
       throw error;
     }
-    return done('pass', removed ? `retired ${worktree}${run.branch ? ` and branch ${run.branch}` : ''}` : 'nothing to retire');
+    return done('pass', removed ? `retired ${worktree}${run.branch && !kept.includes('the Home Repo') ? ` and branch ${run.branch}` : ''}${kept.length > 0 ? `; kept the branch in ${kept.join(', ')}, which has unmerged commits` : ''}` : 'nothing to retire');
   }
 
   private async trackerAction(task: S, step: WorkflowStepDefinition): Promise<StepResult> {

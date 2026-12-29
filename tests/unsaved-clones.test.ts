@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { TaskWorktreeGit } from '../src/execution/task-worktree.js';
 import { Git } from '../src/execution/git.js';
 import { EpicWorktreePool } from '../src/execution/epic-worktree-pool.js';
 import { trackerRef } from '../src/tracker/adapter.js';
@@ -134,6 +135,44 @@ describe('a Task worktree holding a clone the agent made (#1051)', () => {
     expect(await Git.unsavedClones(join(f.managedRoot, 'gone'))).toEqual([]);
   });
 
+  it('is removed when it holds a submodule or the empty .git file of a killed `worktree add`', async () => {
+    const f = fixture();
+    git(f.worktree, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', `file://${f.upstream}`, 'sub');
+    mkdirSync(join(f.worktree, 'vendor', 'half'));
+    writeFileSync(join(f.worktree, 'vendor', 'half', '.git'), '');
+
+    await expect(remove(f)).resolves.toBe(true);
+    expect(existsSync(f.worktree)).toBe(false);
+  });
+
+  describe('and a linked worktree whose HEAD git cannot read', () => {
+    function linkedWithoutHead(): Fixture & { linked: string; adminDir: string } {
+      const f = fixture();
+      const linked = join(f.worktree, 'vendor', 'linked');
+      git(f.upstream, 'worktree', 'add', '-q', '--detach', linked);
+      commit(linked, 'only-here.txt');
+      const adminDir = join(f.upstream, '.git', 'worktrees', 'linked');
+      rmSync(join(adminDir, 'HEAD'));
+      return { ...f, linked, adminDir };
+    }
+
+    it('is kept, because its commits cannot be checked', async () => {
+      const f = linkedWithoutHead();
+
+      expect(await Git.unsavedClones(f.worktree)).toEqual([{ path: 'vendor/linked', reason: 'git could not read it' }]);
+      await expect(remove(f)).rejects.toThrow('vendor/linked (git could not read it)');
+      expect(existsSync(join(f.linked, 'only-here.txt'))).toBe(true);
+    });
+
+    it('is removed when the `worktree add` that made it never finished', async () => {
+      const f = linkedWithoutHead();
+      writeFileSync(join(f.adminDir, 'locked'), 'initializing');
+
+      await expect(remove(f)).resolves.toBe(true);
+      expect(existsSync(f.worktree)).toBe(false);
+    });
+  });
+
   it('is removed when the caller explicitly discards its clones', async () => {
     const f = fixture();
     commit(f.clone, 'work.txt');
@@ -145,7 +184,7 @@ describe('a Task worktree holding a clone the agent made (#1051)', () => {
     const f = fixture();
     commit(f.clone, 'work.txt');
     rmSync(join(f.worktree, '.git'));
-    await expect(Git.discardOrphanWorktree(f.repo, f.worktree)).rejects.toThrow('vendor/lib (1 unpushed commit)');
+    await expect(Git.clearUnusableWorktree(f.repo, f.worktree)).rejects.toThrow('vendor/lib (1 unpushed commit)');
     expect(existsSync(f.clone)).toBe(true);
   });
 
@@ -153,7 +192,7 @@ describe('a Task worktree holding a clone the agent made (#1051)', () => {
     const f = fixture();
     git(f.clone, 'checkout', '-q', '-b', 'feature');
     commit(f.clone, 'work.txt');
-    const reconciler = new WorktreeReconciler(async () => [], async () => [{ id: 1, workingDir: f.repo }], Git, f.managedRoot);
+    const reconciler = new WorktreeReconciler(async () => [], async () => [{ id: 1, workingDir: f.repo }], TaskWorktreeGit, f.managedRoot);
 
     await expect(reconciler.reconcile()).resolves.toEqual({ removed: 0, recreated: 0, flagged: 1 });
     expect(existsSync(f.clone)).toBe(true);

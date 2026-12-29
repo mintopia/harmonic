@@ -4,11 +4,14 @@ import { GitError } from './errors.js';
 import { forEachYielding } from '../reliability/yield.js';
 import { startOperation } from '../telemetry/operations.js';
 import { WorktreeKeptError } from '../execution/unsaved-clones.js';
+import { belongsToHomeRepoTask, presentChildWorktrees, recordedChildWorktrees, type ChildWorktree, type WorktreeAdded } from '../execution/task-worktree.js';
+import type { TaskRepo } from '../db/schema.js';
 
 /** A non-terminal Task the runner may still be, or become, active on. */
 export interface ActiveTask {
   id: number;
   workspaceId: number;
+  repos: TaskRepo[] | null;
 }
 
 type ActiveTaskSource = () => Promise<readonly ActiveTask[]>;
@@ -31,6 +34,8 @@ export interface WorktreeRepository {
   isValidWorktree(repoDir: string, worktreePath: string): Promise<boolean>;
   addWorktreeCheckout(repoDir: string, worktreePath: string, branch: string): Promise<unknown>;
   branchExists(repoDir: string, branch: string): Promise<boolean>;
+  childRepoPaths(homeDir: string): Promise<readonly string[]>;
+  ensureChildWorktree(child: ChildWorktree, branch: string, base: null): Promise<WorktreeAdded>;
   removeWorktreeAndDeleteBranch(
     repoDir: string,
     worktreePath: string,
@@ -153,17 +158,45 @@ export class WorktreeReconciler {
     let flagged = 0;
     await forEachYielding(active, async (task) => {
       const path = this.worktreePathForTask(task.id);
-      if (await this.git.isValidWorktree(workspace.workingDir, path)) return;
+      const branch = this.branchForTask(task.id);
+      if (await this.git.isValidWorktree(workspace.workingDir, path)) {
+        const children = await this.recreateMissingChildren(workspace, task, path, branch);
+        recreated += children.recreated;
+        flagged += children.flagged;
+        return;
+      }
       if (existsSync(path)) {
         flagged++;
         return;
       }
-      const branch = this.branchForTask(task.id);
       if (!(await this.git.branchExists(workspace.workingDir, branch))) return;
       await this.git.addWorktreeCheckout(workspace.workingDir, path, branch);
+      flagged += (await this.recreateMissingChildren(workspace, task, path, branch)).flagged;
       recreated++;
     });
     return { recreated, flagged };
+  }
+
+  private async recreateMissingChildren(workspace: ManagedWorkspace, task: ActiveTask, path: string, branch: string): Promise<{ recreated: number; flagged: number }> {
+    let recreated = false;
+    let flagged = false;
+    await forEachYielding(recordedChildWorktrees({ workingDir: workspace.workingDir, repos: task.repos }, path), async (child) => {
+      if (existsSync(child.worktreeDir)) {
+        flagged ||= !(await this.git.isValidWorktree(child.repoDir, child.worktreeDir));
+        return;
+      }
+      if (!existsSync(child.repoDir)) return;
+      recreated = (await this.git.ensureChildWorktree(child, branch, null)) === 'from-existing-branch' || recreated;
+    });
+    return { recreated: Number(recreated), flagged: Number(flagged) };
+  }
+
+  private async isClean(path: string, children: readonly ChildWorktree[]): Promise<boolean> {
+    if (await this.git.isDirty(path)) return false;
+    for (const { repoDir, worktreeDir } of children) {
+      if (!(await this.git.isValidWorktree(repoDir, worktreeDir)) || (await this.git.isDirty(worktreeDir))) return false;
+    }
+    return true;
   }
 
   private async removeOrFlag(
@@ -173,9 +206,10 @@ export class WorktreeReconciler {
   ): Promise<{ removed: number; flagged: number }> {
     let removed = 0;
     let flagged = 0;
+    let childPaths: Promise<readonly string[]> | undefined;
     await forEachYielding(worktrees, async (worktree) => {
       const path = resolve(worktree.path);
-      if (!isInside(this.managedRoot, path)) return;
+      if (!isInside(this.managedRoot, path) || belongsToHomeRepoTask(this.managedRoot, path, worktrees)) return;
       const taskId = parseTaskId(basename(path));
       if (taskId === null) {
         flagged++;
@@ -187,13 +221,14 @@ export class WorktreeReconciler {
         flagged++;
         return;
       }
-      if (await this.git.isDirty(path)) {
+      const children = presentChildWorktrees(workspace.workingDir, path, await (childPaths ??= this.git.childRepoPaths(workspace.workingDir)));
+      if (!(await this.isClean(path, children))) {
         flagged++;
         return;
       }
       const didRemove = await this.git.removeWorktreeAndDeleteBranch(workspace.workingDir, path, worktree.branch, async () => {
         const stillActive = (await this.activeTasks()).some((task) => task.id === taskId);
-        return !stillActive && !(await this.git.isDirty(path));
+        return !stillActive && (await this.isClean(path, children));
       }).catch((error: unknown) => {
         if (!(error instanceof WorktreeKeptError)) throw error;
         flagged++;

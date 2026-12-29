@@ -87,6 +87,7 @@ describe('worktree inventory API (issue #482)', () => {
         state: 'Dirty',
       },
     ]);
+    vi.spyOn(Git, 'assertRemovable').mockResolvedValue();
     const remove = vi.spyOn(Git, 'removeWorktreeAndDeleteBranch').mockResolvedValue(true);
 
     const response = await server.api('POST', `/api/worktrees/${worktreeId({ workspaceId: 1, path: `${server.dataDir}/worktrees/task-42` })}/cleanup`);
@@ -140,6 +141,7 @@ describe('worktree inventory API (issue #482)', () => {
         state: 'Unreadable',
       },
     ]);
+    vi.spyOn(Git, 'assertRemovable').mockResolvedValue();
     const remove = vi.spyOn(Git, 'removeWorktreeAndDeleteBranch').mockResolvedValue(true);
 
     const response = await server.api('POST', `/api/worktrees/${worktreeId({ workspaceId: 1, path: '/outside/task-42' })}/cleanup`);
@@ -164,6 +166,7 @@ describe('worktree inventory API (issue #482)', () => {
         state: 'Stale',
       },
     ]);
+    vi.spyOn(Git, 'assertRemovable').mockResolvedValue();
     vi.spyOn(Git, 'removeWorktreeAndDeleteBranch').mockResolvedValue(false);
 
     const response = await server.api('POST', `/api/worktrees/${worktreeId({ workspaceId: 1, path })}/cleanup`);
@@ -187,6 +190,7 @@ describe('worktree inventory API (issue #482)', () => {
         state: 'Orphan',
       },
     ]);
+    vi.spyOn(Git, 'assertRemovable').mockResolvedValue();
     const remove = vi.spyOn(Git, 'removeWorktreeAndDeleteBranch').mockResolvedValue(true);
 
     const response = await server.api('POST', `/api/worktrees/${worktreeId({ workspaceId: 1, path })}/cleanup`);
