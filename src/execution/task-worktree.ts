@@ -1,4 +1,5 @@
 import { existsSync } from 'node:fs';
+import { lstat, unlink } from 'node:fs/promises';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { HOME_REPO_PATH, type TaskRepo, type TaskRow } from '../db/schema.js';
 import { GitError } from '../domain/errors.js';
@@ -6,7 +7,7 @@ import { forEachYielding } from '../reliability/yield.js';
 import { detectChildRepos } from '../repository/child-repos.js';
 import { Git, type RemoveWorktreeOptions } from './git.js';
 import { withRepoLock } from './repo-lock.js';
-import { WorktreeKeptError } from './unsaved-clones.js';
+import { assertNotOrphaned, WorktreeKeptError } from './unsaved-clones.js';
 
 /** Where a Child Repo lives, and where a Task worktree checks it out. */
 export interface ChildWorktree {
@@ -37,9 +38,21 @@ export function recordedChildWorktrees(task: Pick<TaskRow, 'workingDir' | 'repos
 
 export type WorktreeAdded = 'already-there' | 'from-existing-branch' | 'from-base' | 'no-branch';
 
+/** A symlink on the way to a Child Repo's worktree would send git and `rm` to the live clone or to another Task's worktree. */
+async function unlinkSymlinks(worktreePath: string, childPath: string): Promise<void> {
+  let current = worktreePath;
+  for (const name of childPath.split('/')) {
+    current = join(current, name);
+    const entry = await lstat(current).catch(() => null);
+    if (entry === null) return;
+    if (entry.isSymbolicLink()) return unlink(current);
+  }
+}
+
 /** A null `base` never cuts the branch. */
 export function ensureChildWorktree({ repoDir, worktreeDir }: ChildWorktree, branch: string, base: string | null): Promise<WorktreeAdded> {
   return withRepoLock(repoDir, async () => {
+    await assertNotOrphaned(worktreeDir);
     if ((await Git.clearUnusableWorktree(repoDir, worktreeDir)) === 'usable') return 'already-there';
     if (await Git.branchExists(repoDir, branch)) {
       await Git.addWorktreeCheckout(repoDir, worktreeDir, branch);
@@ -59,6 +72,7 @@ export async function ensureChildWorktrees<C extends RecordedChildWorktree>(
   onAdded: (child: C, added: Exclude<WorktreeAdded, 'already-there' | 'no-branch'>) => Promise<void>,
 ): Promise<(C & { baseBranch: string })[]> {
   const ready: (C & { baseBranch: string })[] = [];
+  await forEachYielding(children, ({ path }) => unlinkSymlinks(worktreePath, path));
   // The trailing slash matters: a directory-only ignore rule does not match a bare path that is not on disk yet.
   const ignored = await Git.ignoredPaths(worktreePath, children.map(({ path }) => `${path}/`));
   for (const child of children) {
@@ -99,8 +113,11 @@ export type UnmergedBranches = 'delete' | 'keep-in-children' | 'keep';
 
 const hasUnmergedCommits = async (repoDir: string, branch: string): Promise<boolean> => (await Git.commitsOnlyOn(repoDir, branch)) > 0;
 
-async function removeChildWorktrees(children: readonly ChildWorktree[]): Promise<void> {
-  await forEachYielding(children, ({ repoDir, worktreeDir }) => Git.removeRegisteredWorktree(repoDir, worktreeDir));
+async function removeChildWorktrees(worktreePath: string, children: readonly ChildWorktree[]): Promise<void> {
+  await forEachYielding(children, async ({ path, repoDir, worktreeDir }) => {
+    await unlinkSymlinks(worktreePath, path);
+    await Git.removeRegisteredWorktree(repoDir, worktreeDir);
+  });
 }
 
 async function childWorktreesOf(homeDir: string, worktreePath: string): Promise<ChildWorktree[]> {
@@ -116,7 +133,7 @@ async function assertNoUnsavedClones(worktreePath: string): Promise<void> {
 export function removeTaskWorktree(homeDir: string, worktreePath: string): Promise<void> {
   return withRepoLock(homeDir, async () => {
     await assertNoUnsavedClones(worktreePath);
-    await removeChildWorktrees(await childWorktreesOf(homeDir, worktreePath));
+    await removeChildWorktrees(worktreePath, await childWorktreesOf(homeDir, worktreePath));
     await Git.removeWorktree(homeDir, worktreePath);
   });
 }
@@ -138,7 +155,7 @@ export function retireTaskWorktree(
     if (!(await beforeRemove())) return false;
     if (!discardClones) await assertNoUnsavedClones(worktreePath);
     const children = await childWorktreesOf(homeDir, worktreePath);
-    await removeChildWorktrees(children);
+    await removeChildWorktrees(worktreePath, children);
     const childBranch = `harmonic/${basename(worktreePath)}`;
     await forEachYielding(children, async ({ path, repoDir }) => {
       if (!(await Git.branchExists(repoDir, childBranch))) return;

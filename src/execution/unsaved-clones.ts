@@ -38,6 +38,8 @@ const lines = (output: string): string[] => output.split('\n').filter((line) => 
 const counted = (count: number, singular: string, plural: string): string[] =>
   count === 0 ? [] : [`${count} ${count === 1 ? singular : plural}`];
 
+const ORPHANED = 'the repository it is a worktree of has moved, been replaced or been deleted';
+
 /** A `.git` directory marks a clone; a `.git` file marks a worktree or submodule, whose work lives on in the repository it points to unless that has gone. */
 export async function findUnsavedClones(worktreePath: string, runGit: RunGit): Promise<UnsavedClone[]> {
   if (!existsSync(worktreePath)) return [];
@@ -49,7 +51,7 @@ export async function findUnsavedClones(worktreePath: string, runGit: RunGit): P
   }
   const unsaved: UnsavedClone[] = [];
   await forEachYielding(clones, async (clone) => {
-    const reason = clone.orphaned ? 'the repository it is a worktree of has moved or been deleted' : await unsavedReason(clone.dir, runGit).catch(() => 'git could not read it');
+    const reason = clone.orphaned ? ORPHANED : await unsavedReason(clone.dir, runGit).catch(() => 'git could not read it');
     if (reason !== null) unsaved.push({ path: relative(worktreePath, clone.dir) || '.', reason });
   });
   return unsaved;
@@ -60,11 +62,18 @@ interface FoundClone {
   orphaned: boolean;
 }
 
-const WORKTREE_GIT_DIR = /^gitdir: (.+)\/worktrees\/[^/]+$/;
+const WORKTREE_GIT_DIR = /^gitdir: (.+\/worktrees\/[^/]+)$/;
 
 async function isOrphanedWorktree(gitFile: string): Promise<boolean> {
-  const repoGitDir = WORKTREE_GIT_DIR.exec((await readFile(gitFile, 'utf8')).trim())?.[1];
-  return repoGitDir !== undefined && !existsSync(resolve(dirname(gitFile), repoGitDir));
+  const gitDir = WORKTREE_GIT_DIR.exec((await readFile(gitFile, 'utf8')).trim())?.[1];
+  return gitDir !== undefined && !existsSync(resolve(dirname(gitFile), gitDir));
+}
+
+/** Rejects with {@link WorktreeKeptError} when `dir` is a worktree its repository no longer knows, so its edits cannot be checked. */
+export async function assertNotOrphaned(dir: string): Promise<void> {
+  const gitFile = join(dir, '.git');
+  const isWorktree = await stat(gitFile).then((s) => s.isFile(), () => false);
+  if (isWorktree && (await isOrphanedWorktree(gitFile))) throw new WorktreeKeptError(dir, [{ path: '.', reason: ORPHANED }]);
 }
 
 async function findClones(worktreePath: string): Promise<FoundClone[]> {

@@ -90,7 +90,7 @@ describe('worktree-mode Tasks get a worktree of every Child Repo (#1050)', () =>
     commitFile(home, '.gitignore', '/services/api/\n/services/web/\n');
     initRepo(api, 'trunk');
     initRepo(web, 'stable');
-    server = await startServer(stubHarness());
+    server = await startServer(stubHarness(), { criticDrive: { run: async () => ({ output: JSON.stringify({ verdict: 'pass', summary: 'fine' }), permissionRequests: [] }) } });
     workspaceId = (await server.app.ctx.workspaces.list())[0]!.id;
     await server.app.ctx.workspaces.update(workspaceId, { workingDir: home, isolationMode: 'worktree' });
     await server.app.ctx.settingsStore.updateGlobal({ maxAttempts: 1 });
@@ -128,6 +128,21 @@ describe('worktree-mode Tasks get a worktree of every Child Repo (#1050)', () =>
     expect(git(home, 'show', 'main:feature.txt')).toBe('work');
     await waitFor(async () => (branches(web).includes(`harmonic/task-${id}`) || branches(home).includes(`harmonic/task-${id}`) ? undefined : true));
     expectNothingLeft(id);
+  });
+
+  it('tells the agent every repo, and the Critic which ones changed since their base branch', async () => {
+    await server.legacy.setWorkspace(workspaceId, {
+      taskPreMergeCritics: [{ kind: 'local', enabled: true, critic: { id: 'critic-test', name: 'Test critic', issuePrompt: 'Review.', noIssuePrompt: 'Review.', harness: 'claude', model: 'stub-model', timeoutSeconds: 300 } }],
+    });
+    const id = await run(childCommit(CHILDREN.api, 'feature.txt'));
+    await waitState(id, 'escalated');
+
+    const { body } = await server.api('GET', `/api/tasks/${id}/workflow-steps`);
+    const promptOf = (action: string): string => body.steps.find((step: { action: string }) => step.action === action).resolvedPrompt;
+    expect(promptOf('agent')).toContain('- `.` (the Home Repo): base branch `main`\n- `services/api`: base branch `trunk`\n- `services/web`: base branch `stable`');
+    const candidate = git(api, 'rev-parse', `harmonic/task-${id}`);
+    expect(promptOf('critic')).toContain(`- \`services/api\`: base branch \`trunk\`, base revision ${git(api, 'rev-parse', 'trunk')}, candidate revision ${candidate}`);
+    expect(promptOf('critic')).toContain('- `services/web`: base branch `stable`, unchanged');
   });
 
   it('escalates at the merge step, naming the Child Repo, and keeps its commit and every base untouched', async () => {

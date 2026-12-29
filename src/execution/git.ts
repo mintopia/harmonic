@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { existsSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { access, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -203,9 +203,11 @@ async function assertNoUnsavedClones(worktreePath: string): Promise<void> {
   if (clones.length > 0) throw new WorktreeKeptError(worktreePath, clones);
 }
 
+/** Never the main checkout, which git lists first. */
 async function registeredWorktree(dir: string, worktreePath: string): Promise<ListedWorktree | undefined> {
   const target = canonicalPath(worktreePath);
-  return (await Git.listWorktrees(dir)).find((w) => canonicalPath(w.path) === target);
+  const [, ...linked] = await Git.listWorktrees(dir);
+  return linked.find((w) => canonicalPath(w.path) === target);
 }
 
 /** The directory goes first: git refuses to remove a worktree whose `.git` file is damaged, but not one that is missing. */
@@ -420,10 +422,8 @@ export const Git = {
   removeWorktree: (dir: string, worktreePath: string, { discardClones = false }: RemoveWorktreeOptions = {}): Promise<void> =>
     withRepoLock(dir, async () => {
       if (!discardClones) await assertNoUnsavedClones(worktreePath);
+      if (await registeredWorktree(dir, worktreePath)) return deregisterWorktree(dir, worktreePath);
       await git(dir, 'worktree', 'remove', '--force', worktreePath);
-      // `git worktree remove` drops a worktree whose registration git considers
-      // broken while leaving its directory behind.
-      rmSync(worktreePath, { recursive: true, force: true });
     }),
 
   /** Put `worktreePath` back on `branch`'s tip with no local changes. `clean -fd` leaves repositories cloned inside it alone. */
@@ -495,15 +495,10 @@ export const Git = {
     { discardClones = false }: RemoveWorktreeOptions = {},
   ): Promise<boolean> =>
     withRepoLock(dir, async () => {
-      const removeWorktreeIfRegistered = async (): Promise<void> => {
-        const target = canonicalPath(worktreePath);
-        const registered = (await Git.listWorktrees(dir)).some((w) => canonicalPath(w.path) === target);
-        if (registered) await git(dir, 'worktree', 'remove', '--force', worktreePath);
-        else await git(dir, 'worktree', 'prune');
-      };
       if (!(await beforeRemove())) return false;
       if (!discardClones) await assertNoUnsavedClones(worktreePath);
-      await removeWorktreeIfRegistered();
+      if (await registeredWorktree(dir, worktreePath)) await deregisterWorktree(dir, worktreePath);
+      else await git(dir, 'worktree', 'prune');
       if (branch?.startsWith('harmonic/') && (await Git.branchExists(dir, branch))) await gitRefWrite(dir, 'branch', '-D', branch);
       return true;
     }),

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { baselineConfig } from '../src/config.js';
@@ -16,6 +16,7 @@ import { BranchRetirementCoordinator } from '../src/execution/branch-retirement.
 import type { MergeCoordinator } from '../src/execution/merge-coordinator.js';
 import { TurnCompletion } from '../src/execution/turn-completion.js';
 import { ChildRepoUnusable, removeTaskWorktree, retireTaskWorktree, TaskWorktreeGit } from '../src/execution/task-worktree.js';
+import { WorktreeKeptError } from '../src/execution/unsaved-clones.js';
 import { withRepoLock } from '../src/execution/repo-lock.js';
 import { WorkflowEngine } from '../src/execution/workflow-engine.js';
 import { WorkspaceProvisioner } from '../src/execution/workspace-provisioner.js';
@@ -161,11 +162,6 @@ describe('a Task worktree of a Home Repo (#1050)', () => {
         git(api, 'worktree', 'add', '-q', '-b', branch, join(path, API), 'trunk');
         rmSync(path, { recursive: true });
       },
-      'a Child Repo directory is left but no longer registered': () => {
-        git(home, 'worktree', 'add', '-q', '-b', branch, path, 'main');
-        git(api, 'worktree', 'add', '-q', '-b', branch, join(path, API), 'trunk');
-        rmSync(join(api, '.git/worktrees/api'), { recursive: true });
-      },
     };
     for (const [name, crash] of Object.entries(crashes)) {
       it(`converges when ${name}`, async () => {
@@ -184,6 +180,68 @@ describe('a Task worktree of a Home Repo (#1050)', () => {
       await provision(true);
       expectWhole();
       expect(git(join(path, API), 'rev-parse', 'HEAD')).toBe(oid);
+    });
+  });
+
+  describe('a symlink where a Child Repo worktree belongs', () => {
+    const links: Record<string, (target: string) => void> = {
+      'on the Child Repo path': (target) => {
+        rmSync(join(path, API), { recursive: true });
+        symlinkSync(join(target, API), join(path, API));
+      },
+      'on its parent directory': (target) => {
+        rmSync(join(path, 'services'), { recursive: true });
+        symlinkSync(join(target, 'services'), join(path, 'services'));
+      },
+    };
+    for (const [name, link] of Object.entries(links)) {
+      it(`${name} never lets removal reach the live clone`, async () => {
+        await provision();
+        writeFileSync(join(api, 'live.txt'), 'x\n');
+        link(home);
+        await retireTaskWorktree(home, path, branch, async () => true);
+        expect(existsSync(join(api, 'live.txt'))).toBe(true);
+        expect(existsSync(join(api, '.git/HEAD'))).toBe(true);
+        expectGone();
+      });
+
+      it(`${name} never lets removal reach another Task's worktree`, async () => {
+        await provision();
+        const other = join(worktreesDir, 'task-999');
+        git(home, 'worktree', 'add', '-q', '-b', 'harmonic/task-999', other, 'main');
+        git(api, 'worktree', 'add', '-q', '-b', 'harmonic/task-999', join(other, API), 'trunk');
+        link(other);
+        await removeTaskWorktree(home, path);
+        expect(git(join(other, API), 'symbolic-ref', '--short', 'HEAD')).toBe('harmonic/task-999');
+        expect(existsSync(path)).toBe(false);
+      });
+
+      it(`${name} is replaced by a real worktree when the Task runs again`, async () => {
+        await provision();
+        link(home);
+        await provision(true);
+        expectWhole();
+        expect(git(api, 'symbolic-ref', '--short', 'HEAD')).toBe('trunk');
+      });
+    }
+  });
+
+  describe('a Child Repo that was cloned afresh under a Task worktree', () => {
+    beforeEach(async () => {
+      await provision();
+      writeFileSync(join(path, API, 'left.txt'), 'x\n');
+      renameSync(api, join(dir, 'moved-api'));
+      git(dir, 'clone', '-q', join(dir, 'moved-api'), api);
+    });
+
+    it('keeps the worktree on removal, because its edits can no longer be checked', async () => {
+      await expect(removeTaskWorktree(home, path)).rejects.toThrow('services/api');
+      expect(existsSync(join(path, API, 'left.txt'))).toBe(true);
+    });
+
+    it('keeps the worktree when the Task runs again', async () => {
+      await expect(provision(true)).rejects.toThrow(WorktreeKeptError);
+      expect(existsSync(join(path, API, 'left.txt'))).toBe(true);
     });
   });
 
@@ -333,6 +391,13 @@ describe('a Task worktree of a Home Repo (#1050)', () => {
     it('finishes when a Child Repo worktree has lost its .git file', async () => {
       await provision();
       rmSync(join(path, API, '.git'));
+      await clean();
+      expectGone();
+    });
+
+    it('finishes when the Home Repo worktree has a damaged .git file', async () => {
+      await provision();
+      writeFileSync(join(path, '.git'), 'junk');
       await clean();
       expectGone();
     });
