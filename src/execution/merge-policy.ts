@@ -352,10 +352,9 @@ export interface PendingMerge {
 
 type PublishFailure = Omit<Extract<MergePolicyOutcome, { kind: 'escalated' }>, 'kind'>;
 
-/** `cause` is set when git threw rather than refusing the merge. */
 export type PublishMergesOutcome =
   | { kind: 'merged'; mergeOids: string[] }
-  | ({ kind: 'stopped'; index: number; cause?: unknown } & PublishFailure);
+  | ({ kind: 'stopped'; index: number; thrown?: unknown } & PublishFailure);
 
 interface PublishSlot extends PendingMerge {
   mergeOid: string | null;
@@ -365,13 +364,13 @@ interface PublishSlot extends PendingMerge {
 
 type PublishBlock =
   | { kind: 'conflict'; slot: PublishSlot; conflict: ReconcileConflict }
-  | { kind: 'stopped'; slot: PublishSlot; failure: PublishFailure; cause?: unknown };
+  | { kind: 'stopped'; slot: PublishSlot; failure: PublishFailure; thrown?: unknown };
 
 async function guarded(slot: PublishSlot, step: () => Promise<PublishBlock | null>): Promise<PublishBlock | null> {
   try {
     return await step();
-  } catch (cause) {
-    return { kind: 'stopped', slot, failure: { reason: 'write-failed', message: errorMessage(cause) }, cause };
+  } catch (thrown) {
+    return { kind: 'stopped', slot, failure: { reason: 'write-failed', message: errorMessage(thrown) }, thrown };
   }
 }
 
@@ -441,7 +440,7 @@ export async function publishMerges(pending: readonly PendingMerge[]): Promise<P
     }
     if (block?.kind === 'stopped') {
       const { slot, failure } = block;
-      return { kind: 'stopped', index: slots.indexOf(slot), ...failure, ...('cause' in block ? { cause: block.cause } : {}) };
+      return { kind: 'stopped', index: slots.indexOf(slot), ...failure, ...('thrown' in block ? { thrown: block.thrown } : {}) };
     }
   }
 }
@@ -449,7 +448,7 @@ export async function publishMerges(pending: readonly PendingMerge[]): Promise<P
 export async function publishMerge(merge: BuiltMerge, deps: MergeBuildDeps): Promise<MergePolicyOutcome> {
   const outcome = await publishMerges([{ merge, deps }]);
   if (outcome.kind === 'merged') return { kind: 'merged', mergeOid: outcome.mergeOids[0]! };
-  if ('cause' in outcome) throw outcome.cause;
+  if ('thrown' in outcome) throw outcome.thrown;
   return { kind: 'escalated', reason: outcome.reason, message: outcome.message };
 }
 

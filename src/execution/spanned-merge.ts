@@ -30,10 +30,9 @@ export interface SpannedMergeInput {
   branch: string;
   repos: readonly TaskRepo[];
   conflictResolveTurns: number;
-  /** Why no resolve turn can run, when the Task asks for some. */
-  turnsUnavailable: string | null;
-  /** The merge commit each repo recorded, by path. A rebase after an interrupted publish hides it from the branch. */
-  recordedMerges: ReadonlyMap<string, string>;
+  noConflictTurnsReason: string | null;
+  /** After a rebase, the branch tip no longer identifies the merge commits an interrupted publish made. */
+  recordedMergeOidByRepoPath: ReadonlyMap<string, string>;
   runConflictTurn: (target: RepoMergeTarget, ctx: ConflictResolveContext) => Promise<void>;
   onStep: (repo: string, step: MergeStepEvent) => void;
   onPublished: (target: RepoMergeTarget) => Promise<void>;
@@ -66,21 +65,20 @@ class SpannedMerge {
     return outcome;
   }
 
-  /** Reads every repo even after one fails, so the failure can still list what merged. */
   private async readProgress(): Promise<MergeIntoBaseOutcome | null> {
-    let failure: { path: string; message: string } | undefined;
+    let firstFailure: { path: string; message: string } | undefined;
     await forEachYielding(this.input.repos, async (repo) => {
       try {
         await this.readRepo(repo);
       } catch (error) {
-        failure ??= { path: repo.path, message: errorMessage(error) };
+        firstFailure ??= { path: repo.path, message: errorMessage(error) };
       }
     });
-    return failure ? this.fail(failure.path, 'write-failed', failure.message) : null;
+    return firstFailure ? this.fail(firstFailure.path, 'write-failed', firstFailure.message) : null;
   }
 
   private async readRepo(repo: TaskRepo): Promise<void> {
-    const { homeDir, homeBase, branch, recordedMerges } = this.input;
+    const { homeDir, homeBase, branch, recordedMergeOidByRepoPath } = this.input;
     const { path } = repo;
     const dir = join(homeDir, path);
     assertOwnRepo(path, dir);
@@ -89,7 +87,7 @@ class SpannedMerge {
       this.waiting.push(target);
       return;
     }
-    const recorded = recordedMerges.get(path);
+    const recorded = recordedMergeOidByRepoPath.get(path);
     const mergeOid = (await Git.taskMergeCommit(dir, target.baseBranch, branch)) ?? (recorded !== undefined && (await Git.isAncestor(dir, target.baseBranch, recorded)) ? recorded : null);
     if (mergeOid === null) return;
     this.mergedEarlier.push(target);
@@ -166,7 +164,7 @@ class SpannedMerge {
     const unmerged = this.waiting.filter((target) => !this.mergedNow.includes(target));
     const rest = unmerged.length === 0 ? '' : ` Not merged: ${listTargets(unmerged)}.`;
     const progress = merged.length === 0 ? 'Nothing was published.' : `Merged: ${listTargets(merged)}.${rest} Retry merges only the rest.`;
-    const unavailable = reason === 'conflict' && this.input.turnsUnavailable !== null ? `${this.input.turnsUnavailable} It cannot run the conflict resolution turn. ` : '';
+    const unavailable = reason === 'conflict' && this.input.noConflictTurnsReason !== null ? `${this.input.noConflictTurnsReason} It cannot run the conflict resolution turn. ` : '';
     return {
       ok: false,
       reason: reason === 'conflict' ? 'conflict' : 'stale-base',
@@ -176,7 +174,6 @@ class SpannedMerge {
   }
 }
 
-/** All or nothing (ADR-0060). Repos whose base already holds the branch are skipped, so a rerun does only the rest. */
 export function mergeSpannedRepos(input: SpannedMergeInput): Promise<MergeIntoBaseOutcome> {
   return new SpannedMerge(input).run();
 }

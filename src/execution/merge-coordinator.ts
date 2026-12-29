@@ -249,8 +249,8 @@ export class MergeCoordinator {
         branch: run.branch!,
         repos,
         conflictResolveTurns: route.ok ? task.conflictResolveTurns : 0,
-        turnsUnavailable: !route.ok && task.conflictResolveTurns > 0 ? route.reason : null,
-        recordedMerges: await this.deps.attempts.repoMergesForTask(task.id),
+        noConflictTurnsReason: !route.ok && task.conflictResolveTurns > 0 ? route.reason : null,
+        recordedMergeOidByRepoPath: await this.deps.attempts.latestMergeOidByRepoPath(task.id),
         runConflictTurn: async ({ path, dir }, ctx) => {
           if (route.ok) await this.runConflictTurn(task, run, route, { ...ctx, repoDir: dir }, path);
         },

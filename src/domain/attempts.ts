@@ -485,8 +485,7 @@ export class AttemptStore {
     return rows.map((row) => deserializeAttemptEvent(row).payload);
   }
 
-  /** The last merge commit each repo recorded across the Task's Attempts, by repo path. */
-  async repoMergesForTask(taskId: number): Promise<Map<string, string>> {
+  async latestMergeOidByRepoPath(taskId: number): Promise<Map<string, string>> {
     const step = sql`json_extract(${attemptEvents.payload}, '$.step.step')`;
     const rows = await this.db.read((db) =>
       db

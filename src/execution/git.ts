@@ -1106,12 +1106,10 @@ export const Git = {
   unstagedPaths: async (dir: string): Promise<Set<string>> => new Set((await gitUntrimmed(dir, ['diff', '--name-only', '--no-renames', '-z'])).split('\0').filter(Boolean)),
 
   async indexMatches(dir: string, rev: string): Promise<boolean> {
-    try {
-      await git(dir, 'diff', '--cached', '--quiet', rev);
-      return true;
-    } catch {
-      return false;
-    }
+    const args = ['diff', '--cached', '--quiet', rev];
+    const { code, stderr } = await gitWithExitCode(dir, args);
+    if (code > 1) throw new GitError(`git ${args.join(' ')} failed: ${stderr.trim()}`, stderr);
+    return code === 0;
   },
 
   /** Per-path `A`/`M`/`D` status between two commit-ish revisions, straight

@@ -714,8 +714,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     return changed;
   }
 
-  /** Child Repos whose worktree has commits on neither the Task's branch nor the base, e.g. after a detached checkout. */
-  private async strayRepos(task: S, branch: string): Promise<string[]> {
+  private async childReposWithCommitsOffBranch(task: S, branch: string): Promise<string[]> {
     const cwd = this.deps.cwdFor(task);
     const stray: string[] = [];
     if (cwd === task.workingDir) return stray;
@@ -877,7 +876,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       return inPlace ? done('pass', 'the Ticket works in place') : done('inconclusive', 'the Ticket has no branch');
     }
     if (action === 'artifact') return done('pass', `kept branch ${run.branch} as an artifact`, { branch: run.branch });
-    const stray = await this.strayRepos(task, run.branch);
+    const stray = await this.childReposWithCommitsOffBranch(task, run.branch);
     if (stray.length > 0) return done('fail', strayCommits(stray, run.branch));
     const unmergeable = usesPods ? await this.changedChildRepos(task, run.branch) : [];
     if (unmergeable.length > 0) {
@@ -904,7 +903,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       if (branch == null || baseBranch == null) return inconclusiveStep('the Ticket has no branch', mask);
       if (!this.deps.openPullRequests) return inconclusiveStep('open-pr is not available', mask);
       const cwd = this.deps.cwdFor(task);
-      const stray = await this.strayRepos(task, branch);
+      const stray = await this.childReposWithCommitsOffBranch(task, branch);
       if (stray.length > 0) return { ...inconclusiveStep(strayCommits(stray, branch), mask), outcome: 'fail' };
       const children = await this.changedChildRepos(task, branch);
       const pushed = ctx.mixed || ctx.location !== LOCAL_TARGET;

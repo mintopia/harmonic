@@ -62,7 +62,7 @@ describe('mergeTicket across the repos a Task spans (#1053)', () => {
       getConfig: baselineConfig,
       prompts: bundledEnginePrompts,
       attempts: {
-        repoMergesForTask: async () => recordedMerges,
+        latestMergeOidByRepoPath: async () => recordedMerges,
         appendEvent: async (_id: number, { payload }: { payload: { event: string; repo: string; step: { step: string; mergeOid: string } } }) => {
           if (payload.event === 'merge-step') steps.push({ repo: payload.repo, step: payload.step.step });
           if (payload.event === 'merge-step' && payload.step.step === 'merged') recordedMerges.set(payload.repo, payload.step.mergeOid);
@@ -292,6 +292,18 @@ describe('mergeTicket across the repos a Task spans (#1053)', () => {
 
     expect(git(api, 'show', 'trunk:api.txt')).toBe('api');
     expect(readFileSync(join(home, 'shared.txt'), 'utf8')).toBe('operator\n');
+    expect(stepsOf('.')).toEqual(['checkout-synced']);
+  });
+
+  it('reports a merged repo whose index cannot be read instead of assuming its checkout is current', async () => {
+    commitOnBranch(home, 'home.txt', 'home\n');
+    commitOnBranch(api, 'api.txt', 'api\n');
+    git(home, 'update-ref', 'refs/heads/main', git(home, 'commit-tree', '-p', 'main', '-p', BRANCH, '-m', 'merge', `${BRANCH}^{tree}`));
+    writeFileSync(join(home, '.git/index'), 'not an index');
+
+    expect(await merge()).toMatchObject({ ok: true });
+
+    expect(git(api, 'show', 'trunk:api.txt')).toBe('api');
     expect(stepsOf('.')).toEqual(['checkout-synced']);
   });
 
