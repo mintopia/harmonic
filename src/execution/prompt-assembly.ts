@@ -77,6 +77,7 @@ export interface ConflictPromptContext {
   taskBranch: string;
   unmergedPaths: string[];
   baseDir: string;
+  repoDir: string;
 }
 
 const expandAndFill = (template: string, prompts: EnginePrompts, fields: Record<string, string | number>): string =>
@@ -89,6 +90,7 @@ export function renderConflictPrompt(template: string, prompts: EnginePrompts, c
     taskBranch: ctx.taskBranch,
     baseBranch: ctx.baseBranch,
     baseDir: ctx.baseDir,
+    repoDir: ctx.repoDir,
     paths: ctx.unmergedPaths.map((path) => `- ${path}`).join('\n'),
   });
 }
@@ -96,13 +98,14 @@ export function renderConflictPrompt(template: string, prompts: EnginePrompts, c
 export function renderEpicRefreshPrompt(
   template: string,
   prompts: EnginePrompts,
-  ctx: { defaultBranch: string; branch: string; detail: string; worktreePath: string },
+  ctx: { defaultBranch: string; branch: string; detail: string; worktreePath: string; repoDir: string },
 ): string {
   return expandAndFill(template, prompts, {
     defaultBranch: ctx.defaultBranch,
     branch: ctx.branch,
     detail: ctx.detail,
     baseDir: ctx.worktreePath,
+    repoDir: ctx.repoDir,
     // The Conflict resolution prompt merges baseBranch into taskBranch; a refresh merges the default branch into the Epic branch.
     baseBranch: ctx.branch,
     taskBranch: ctx.defaultBranch,
@@ -137,21 +140,27 @@ export interface RepoRevision extends TaskRepo {
   dirty: boolean;
 }
 
-function repoRevisionsSection(changed: readonly RepoRevision[]): string {
-  const intro = '## Repositories\nThis Task works across several separate git repositories.';
-  if (changed.length === 0) return `${intro} None of them has changed since the Task started.`;
-  const lines = changed.map((repo) => {
-    const label = repo.path === HOME_REPO_PATH ? `\`${repo.path}\` (the Home Repo)` : `\`${repo.path}\``;
-    const base = repo.baseOid ?? 'none (it had no commits when the Task started)';
-    return `- ${label}: base branch ${repo.baseBranch ?? 'none (detached HEAD)'}, base revision ${base}, candidate revision ${repo.candidateOid ?? 'none (no commits yet)'}${repo.dirty ? ', plus uncommitted changes' : ''}`;
-  });
-  return `${intro} These have changed since it started; paths are relative to the working directory. Compare the two revisions inside each one, for example \`git -C <path> diff <base> <candidate>\`.\n${lines.join('\n')}`;
+const isChanged = (repo: RepoRevision): boolean => repo.dirty || repo.candidateOid !== repo.baseOid;
+
+function repoLine({ path, baseBranch }: TaskRepo): string {
+  const label = path === HOME_REPO_PATH ? `\`${path}\` (the Home Repo)` : `\`${path}\``;
+  return `- ${label}: base branch ${baseBranch === null ? 'none (detached HEAD)' : `\`${baseBranch}\``}`;
 }
 
-export function buildWorkflowCriticPrompt(prompt: string, prompts: EnginePrompts, changedRepos?: readonly RepoRevision[]): string {
+function revisionLine(repo: RepoRevision): string {
+  if (!isChanged(repo)) return `${repoLine(repo)}, unchanged`;
+  const base = repo.baseOid ?? 'none (it had no commits when the Task started)';
+  return `${repoLine(repo)}, base revision ${base}, candidate revision ${repo.candidateOid ?? 'none (no commits yet)'}${repo.dirty ? ', plus uncommitted changes' : ''}`;
+}
+
+export function withChildRepos(prompt: string, prompts: EnginePrompts, repos: readonly TaskRepo[]): string {
+  return repos.length > 1 ? `${prompt}\n\n${renderPrompt('childRepos', prompts, { repos: repos.map(repoLine).join('\n') })}` : prompt;
+}
+
+export function buildWorkflowCriticPrompt(prompt: string, prompts: EnginePrompts, repos: readonly RepoRevision[] = []): string {
   const [operator, ...engine] = assembleStepPrompt('critic', prompt, prompts).map((segment) => segment.text);
-  return [operator, ...(changedRepos ? [repoRevisionsSection(changedRepos)] : []), ...engine]
-    .join('\n\n');
+  const childRepos = repos.length > 1 ? [renderPrompt('criticChildRepos', prompts, { repos: repos.map(revisionLine).join('\n') })] : [];
+  return [operator, ...childRepos, ...engine].join('\n\n');
 }
 
 export function buildClassifierPrompt(input: ClassifierInput, prompts: EnginePrompts): string {

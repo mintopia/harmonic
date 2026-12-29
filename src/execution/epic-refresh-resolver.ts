@@ -157,6 +157,7 @@ export class EpicRefreshResolver {
           branch: args.branch,
           detail: args.conflictDetail,
           worktreePath: args.worktreePath,
+          repoDir: args.target.repoDir,
         });
         await this.archiveAndRecord(args.target, prompt);
         await drive.run({

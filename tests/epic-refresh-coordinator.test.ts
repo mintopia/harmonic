@@ -638,7 +638,7 @@ describe('epic refresh corrective turn (issue #315)', () => {
     const prompt = await refreshPromptDriven('Refresh default');
     expect(prompt).not.toContain('${{ prompts.');
     expect(prompt).toMatch(/^## Epic integration refresh — merge conflict resolution\nMerging `develop` into the Epic integration branch `epic\/5` conflicted:\n/);
-    expect(prompt).toContain('has `epic/5` checked out with that merge in progress');
+    expect(prompt).toContain(`has \`epic/5\` checked out with that merge in progress, for the repository \`${repo}\``);
     expect(prompt).toContain("keeps both `epic/5`'s and `develop`'s work");
     expect(prompt.endsWith('Then complete the merge with `git commit --no-edit`.')).toBe(true);
     expect(prompt).not.toContain('Do not run `git commit`');

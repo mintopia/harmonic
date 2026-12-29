@@ -9,7 +9,7 @@ import { PromptLibrary } from '../src/domain/prompt-library-store.js';
 import { convertRetiredEditedPrompts, NO_RETIRED } from '../src/domain/retired-settings.js';
 import { buildWorkflowCriticPrompt, renderConflictPrompt, renderEpicRefreshPrompt } from '../src/execution/prompt-assembly.js';
 
-const conflictCtx = { turn: 2, baseBranch: 'develop', taskBranch: 'harmonic/task-7', unmergedPaths: ['a.ts', 'b.ts'], baseDir: '/tmp/base' };
+const conflictCtx = { turn: 2, baseBranch: 'develop', taskBranch: 'harmonic/task-7', unmergedPaths: ['a.ts', 'b.ts'], baseDir: '/tmp/base', repoDir: '/repo' };
 
 function renderAll(config: ReturnType<typeof loadBaselineConfig>, prompts: EnginePrompts) {
   return {
@@ -21,6 +21,7 @@ function renderAll(config: ReturnType<typeof loadBaselineConfig>, prompts: Engin
       branch: 'epic/1',
       detail: 'conflict in x',
       worktreePath: '/tmp/epic',
+      repoDir: '/repo',
     }),
   };
 }

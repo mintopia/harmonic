@@ -26,7 +26,7 @@ import { HARNESS_CREDENTIALS, LOCAL_TARGET } from './execution-targets.js';
 import { ticketBranch, type PodOpener } from './pod-opener.js';
 import type { PodSession } from './pod-session.js';
 import type { PodTranscripts } from './pod-transcript.js';
-import { buildWorkflowCriticPrompt, renderAgentPrompt, type RepoRevision } from './prompt-assembly.js';
+import { buildWorkflowCriticPrompt, renderAgentPrompt, withChildRepos, type RepoRevision } from './prompt-assembly.js';
 import { appendFeedback, type DriveFields } from './prompt-template.js';
 import type { EnginePrompts } from '../domain/bundled-prompts.js';
 import { PROMPT_CODE_PATTERN } from '../domain/prompt-library.js';
@@ -184,6 +184,8 @@ interface RepoCheckout {
   dir: string;
 }
 
+type RecordedCheckout = TaskRepo & RepoCheckout;
+
 type OkRoute = Extract<ResolvedRoute, { ok: true }>;
 
 interface AttemptedStep {
@@ -231,6 +233,13 @@ function namingChildRepos(summary: string, paths: readonly string[]): string {
 function namingDirtyRepos(prompt: string, paths: readonly string[]): string {
   if (childPaths(paths).length === 0) return prompt;
   return `${prompt}\n\nThe uncommitted changes are in these git repositories. Commit in each one:\n${paths.map((path) => `- ${path === HOME_REPO_PATH ? `${path} (the Home Repo)` : path}`).join('\n')}`;
+}
+
+async function repoRevisions(repos: readonly RecordedCheckout[]): Promise<RepoRevision[]> {
+  if (repos.length <= 1) return [];
+  const revisions: RepoRevision[] = [];
+  for (const { dir, ...repo } of repos) revisions.push({ ...repo, candidateOid: await Git.headOid(dir), dirty: await Git.isDirty(dir) });
+  return revisions;
 }
 
 function criticVerdict(rawOutput: string, output: string, mask: (text: string) => string): StepResult {
@@ -621,7 +630,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       const { route } = routed;
       const cwd = pod ? pod.repoDir : this.deps.cwdFor(task);
       const repos = this.checkouts(task, pod);
-      const prompt = buildWorkflowCriticPrompt(await this.renderPrompt(options.prompt, await this.promptFields(task, context, route, cwd), context), agent.prompts(), await this.changedRepos(task, repos));
+      const prompt = buildWorkflowCriticPrompt(await this.renderPrompt(options.prompt, await this.promptFields(task, context, route, cwd), context), agent.prompts(), await repoRevisions(this.recordedCheckouts(task, pod)));
       await this.recordStepPrompt(ctx, stepRunId, route, prompt);
       const before = await markRepos(repos, pod);
       const dirtyBefore = await dirtyRepos(repos, pod);
@@ -638,20 +647,13 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
   }
 
   private checkouts(task: S, pod?: PodSession): RepoCheckout[] {
-    const cwd = pod ? pod.repoDir : this.deps.cwdFor(task);
-    if (pod || !task.repos || cwd !== task.workingDir) return [{ path: HOME_REPO_PATH, dir: cwd }];
-    return task.repos.map(({ path }) => ({ path, dir: join(cwd, path) }));
+    const recorded = this.recordedCheckouts(task, pod);
+    return recorded.length > 0 ? recorded : [{ path: HOME_REPO_PATH, dir: pod ? pod.repoDir : this.deps.cwdFor(task) }];
   }
 
-  private async changedRepos(task: S, repos: readonly RepoCheckout[]): Promise<RepoRevision[] | undefined> {
-    if (repos.length === 1) return undefined;
-    const changed: RepoRevision[] = [];
-    for (const recorded of task.repos ?? []) {
-      const dir = join(task.workingDir, recorded.path);
-      const repo = { ...recorded, candidateOid: await Git.headOid(dir), dirty: await Git.isDirty(dir) };
-      if (repo.dirty || repo.candidateOid !== repo.baseOid) changed.push(repo);
-    }
-    return changed;
+  private recordedCheckouts(task: S, pod?: PodSession): RecordedCheckout[] {
+    if (pod || this.deps.cwdFor(task) !== task.workingDir) return [];
+    return (task.repos ?? []).map((repo) => ({ ...repo, dir: join(task.workingDir, repo.path) }));
   }
 
   private async stepRoute(ctx: RunContext<S>, step: WorkflowStepDefinition, option: string | undefined, pod: PodSession | undefined, otherwise: () => Promise<ResolvedRoute>): Promise<{ route: OkRoute } | { failure: StepResult }> {
@@ -814,7 +816,8 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       const { route } = routed;
       const cwd = pod ? pod.repoDir : this.deps.cwdFor(task);
       const fields = await this.promptFields(task, context, route, cwd);
-      const prompt = options.prompt === undefined ? await this.deps.agent.resolvePrompt(task.prompt) : await this.renderPrompt(options.prompt, fields, context);
+      const opening = options.prompt === undefined ? await this.deps.agent.resolvePrompt(task.prompt) : await this.renderPrompt(options.prompt, fields, context);
+      const prompt = withChildRepos(opening, this.deps.agent.prompts(), this.recordedCheckouts(task, pod));
       await this.recordStepPrompt(ctx, stepRunId, route, prompt);
       return await this.driveAgentTurns({ ctx, step, stepRunId, pass, pod, route, cwd }, options, fields, prompt);
     } catch (error) {

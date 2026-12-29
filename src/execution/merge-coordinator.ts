@@ -131,7 +131,7 @@ export class MergeCoordinator {
           const { harness: harnessId, model, config: harness } = route;
           const drive = this.deps.criticDrive;
           const merge = resolveMergePrompts(await this.deps.getWorkspace?.(input.workspaceId), config);
-          const prompt = renderConflictPrompt(merge.epicConflictPrompt, this.deps.prompts(), ctx);
+          const prompt = renderConflictPrompt(merge.epicConflictPrompt, this.deps.prompts(), { ...ctx, repoDir: input.repoDir });
           const archived = await this.deps.archive?.appendResolutionPrompt({ workspaceId: input.workspaceId, epicRef: input.epicRef }, epicAttempt?.number ?? 1, 'epic-conflict', ctx.turn, prompt);
           if (epicAttempt) await this.recordEpicEvent(epicAttempt.id, { event: 'merge-conflict-resolve', turn: ctx.turn, ...archived });
           else if (archived) persistStep({ step: 'resolver-prompt', kind: 'merge-conflict', turn: ctx.turn, attempt: 1, ...archived });
@@ -246,7 +246,7 @@ export class MergeCoordinator {
         turnsUsed = ctx.turn;
         ctx.unmergedPaths.forEach((path) => files.add(path));
         try {
-          const prompt = renderConflictPrompt(config.merge.conflictPrompt, this.deps.prompts(), ctx);
+          const prompt = renderConflictPrompt(config.merge.conflictPrompt, this.deps.prompts(), { ...ctx, repoDir: task.workingDir });
           const archived = await this.deps.archive?.appendResolutionPrompt(task, run.number, 'task-conflict', ctx.turn, prompt);
           this.deps.onAttemptEvent?.(await this.deps.attempts.appendEvent(run.id, { type: 'lifecycle', payload: { event: 'merge-conflict-resolve', turn: ctx.turn, ...archived } }));
           await runTimedCriticDrive(
