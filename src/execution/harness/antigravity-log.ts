@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { access, readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
+import { orFallback, reportFailure, type FailureReport } from '../../error-handling.js';
 import { forEachYielding } from '../../reliability/yield.js';
 import { dominantModel, foldModels, usageFromModels, type ParsedSession, type ProcessNode, type UsageTurn } from '../usage.js';
 import { serializedTailReader, type ModelUsage, type SessionTailReader, type TranscriptCollector, type UsageCollector } from './adapter.js';
@@ -32,8 +33,7 @@ interface AgentScan {
   turns: UsageTurn[];
   contextTokens: number | null;
   lastTool: string | null;
-  /** True once the last row is a response that called no tool: nothing is left to run until a message arrives. */
-  idle: boolean;
+  awaitingMessage: boolean;
   spawnCallByAgentId: Map<string, string>;
 }
 
@@ -63,8 +63,10 @@ function parseJson(value: string): unknown {
   }
 }
 
-/** Every logged argument is itself JSON-encoded; a truncated one no longer parses and stays raw. */
-const decodeArg = (value: unknown): unknown => (typeof value === 'string' ? (parseJson(value) ?? value.replace(/^"/, '')) : value);
+const stripOpeningQuote = (value: string): string => value.replace(/^"/, '');
+
+/** Every logged argument is itself JSON-encoded, and long ones are truncated. */
+const decodeArg = (value: unknown): unknown => (typeof value === 'string' ? (parseJson(value) ?? stripOpeningQuote(value)) : value);
 
 function toolCallsOf(row: Record<string, unknown>): ToolCall[] {
   if (!Array.isArray(row.tool_calls)) return [];
@@ -94,18 +96,17 @@ function responseOf(row: Record<string, unknown> | null): PlannerResponse | null
 }
 
 class AgentAcc implements LineAccumulator {
-  private lastLine: string | null = null;
-  readonly scan: AgentScan = { models: {}, turns: [], contextTokens: null, lastTool: null, idle: false, spawnCallByAgentId: new Map() };
+  private lastFoldedLine: string | null = null;
+  readonly scan: AgentScan = { models: {}, turns: [], contextTokens: null, lastTool: null, awaitingMessage: false, spawnCallByAgentId: new Map() };
   private readonly spawnCalls = new Map<number, string>();
 
   fold(line: string): void {
-    // LineCursor folds a complete last row again once its newline arrives.
-    if (!line.trim() || line === this.lastLine) return;
+    if (!line.trim() || line === this.lastFoldedLine) return;
     const row = asRecord(parseJson(line));
     if (!row) return;
-    this.lastLine = line;
+    this.lastFoldedLine = line;
     const response = responseOf(row);
-    this.scan.idle = response !== null && response.toolCalls.length === 0;
+    this.scan.awaitingMessage = response !== null && response.toolCalls.length === 0;
     if (response) this.record(response, num(row.step_index));
     else this.recordSpawn(row);
   }
@@ -152,32 +153,64 @@ function parseDescriptor(raw: string): Descriptor {
   };
 }
 
+const readFailure = (op: string, path: string): FailureReport => ({
+  op: `harness.antigravity.${op}`,
+  level: 'warn',
+  notFoundIf: (err) => (err as NodeJS.ErrnoException | null)?.code === 'ENOENT',
+  context: { path },
+});
+
+function readDescriptorSync(file: string): Descriptor {
+  try {
+    return parseDescriptor(readFileSync(file, 'utf8'));
+  } catch (err) {
+    reportFailure(err, readFailure('readDescriptor', file));
+    return parseDescriptor('');
+  }
+}
+
+const readDescriptor = async (file: string): Promise<Descriptor> =>
+  parseDescriptor(await orFallback(() => readFile(file, 'utf8'), readFailure('readDescriptor', file), ''));
+
 const rootAgent = (id: string): Agent => ({ id, parentId: null, descriptor: null });
 
-// Both walks visit agents added to the map mid-loop, so parents come first and a descriptor loop ends.
 function findAgentsSync(brain: string, rootId: string): Agent[] {
   const agents = new Map([[rootId, rootAgent(rootId)]]);
-  for (const { id: parentId } of agents.values()) {
-    const dir = descriptorDir(brain, parentId);
-    if (!existsSync(dir)) continue;
-    for (const id of descriptorIds(readdirSync(dir))) {
-      if (!agents.has(id)) agents.set(id, { id, parentId, descriptor: parseDescriptor(readFileSync(descriptorFile(brain, { id, parentId }), 'utf8')) });
+  let parents = [...agents.values()];
+  while (parents.length > 0) {
+    const children: Agent[] = [];
+    for (const { id: parentId } of parents) {
+      const dir = descriptorDir(brain, parentId);
+      if (!existsSync(dir)) continue;
+      for (const id of descriptorIds(readdirSync(dir))) {
+        if (agents.has(id)) continue;
+        const child = { id, parentId, descriptor: readDescriptorSync(descriptorFile(brain, { id, parentId })) };
+        agents.set(id, child);
+        children.push(child);
+      }
     }
+    parents = children;
   }
   return [...agents.values()];
 }
 
 async function findAgents(brain: string, rootId: string): Promise<Agent[]> {
   const agents = new Map([[rootId, rootAgent(rootId)]]);
-  await forEachYielding(agents.values(), async ({ id: parentId }) => {
-    // No directory until the agent spawns its first Subagent.
-    const names = await readdir(descriptorDir(brain, parentId)).catch(() => []);
-    for (const id of descriptorIds(names)) {
-      if (agents.has(id)) continue;
-      const raw = await readFile(descriptorFile(brain, { id, parentId }), 'utf8').catch(() => '');
-      agents.set(id, { id, parentId, descriptor: parseDescriptor(raw) });
-    }
-  });
+  let parents = [...agents.values()];
+  while (parents.length > 0) {
+    const children: Agent[] = [];
+    await forEachYielding(parents, async ({ id: parentId }) => {
+      const dir = descriptorDir(brain, parentId);
+      const names = await orFallback(() => readdir(dir), readFailure('listSubagents', dir), []);
+      for (const id of descriptorIds(names)) {
+        if (agents.has(id)) continue;
+        const child = { id, parentId, descriptor: await readDescriptor(descriptorFile(brain, { id, parentId })) };
+        agents.set(id, child);
+        children.push(child);
+      }
+    });
+    parents = children;
+  }
   return [...agents.values()];
 }
 
@@ -219,7 +252,7 @@ function buildSession(rootId: string, agents: ScannedAgent[]): ParsedSession {
   const lanes = laneByAgentId(agents);
   const node = ({ id, descriptor, scan }: ScannedAgent, depth: number): ProcessNode => {
     const children = agents.filter((agent) => agent.parentId === id).map((child) => node(child, depth + 1));
-    const working = descriptor === null || (descriptor.alive && !scan.idle) || children.some((child) => child.status === 'active');
+    const working = descriptor === null || (descriptor.alive && !scan.awaitingMessage) || children.some((child) => child.status === 'active');
     return {
       id,
       name: descriptor?.name ?? 'root',
@@ -285,9 +318,10 @@ function toolTitle({ name, args }: ToolCall): string {
   return target ? `${name} ${oneLine(target)}` : name;
 }
 
-const chunk = (sessionUpdate: string, value: string | null): Record<string, unknown>[] =>
-  // Replies in a row have no tool call between them; the blank line keeps them apart when chunks are joined.
-  value ? [{ sessionUpdate, content: { type: 'text', text: `${value.trimEnd()}\n\n` } }] : [];
+const MESSAGE_SEPARATOR = '\n\n';
+
+const completeMessageChunk = (sessionUpdate: string, message: string | null): Record<string, unknown>[] =>
+  message ? [{ sessionUpdate, content: { type: 'text', text: message.trimEnd() + MESSAGE_SEPARATOR } }] : [];
 
 function transcriptEvents(entry: unknown, firstId: number, parentToolUseId?: string): TranscriptLogEvent[] {
   const row = asRecord(entry);
@@ -296,7 +330,7 @@ function transcriptEvents(entry: unknown, firstId: number, parentToolUseId?: str
   const lane = parentToolUseId ? { parentToolUseId } : {};
   const laneMeta = parentToolUseId ? { _meta: { claudeCode: lane } } : {};
   const updates = [
-    ...[...chunk('agent_thought_chunk', response.thinking), ...chunk('agent_message_chunk', response.content)].map((update) => ({ ...update, ...laneMeta })),
+    ...[...completeMessageChunk('agent_thought_chunk', response.thinking), ...completeMessageChunk('agent_message_chunk', response.content)].map((update) => ({ ...update, ...laneMeta })),
     ...response.toolCalls.map((call) => ({
       sessionUpdate: 'tool_call',
       toolCallId: callId(parentToolUseId ?? ROOT_LANE, call.localId),

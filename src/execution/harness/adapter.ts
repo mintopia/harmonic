@@ -42,7 +42,8 @@ export interface SessionTailReader {
 /**
  * The per-Harness Usage source: how to read a per-model breakdown, either
  * straight off the ACP prompt result (codex) or out of the native session
- * log (claude). Aggregate totals come from the generic ACP `usage` path.
+ * log (claude). Aggregate totals come from the generic ACP
+ * `usage` path unless `acpTotalsArePerTurn` is set or the Session has Subagents.
  */
 export interface UsageCollector {
   /** Set when ACP totals cover one turn while the session log covers the whole Session, so totals must come from the log. */

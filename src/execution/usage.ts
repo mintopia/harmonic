@@ -426,10 +426,9 @@ export async function collectUsageWithRetry(
 ): Promise<AttemptUsage | null> {
   const deadline = Date.now() + retry.timeoutMs;
   const { sessionId, cwd } = input;
-  // A fresh tail reader reads the whole Session but yields between files, unlike `parse`.
-  const reader = sessionId ? adapterFor(input.harnessId).usage?.createTailReader?.({ sessionLogDir: input.harness.sessionLogDir, cwd, sessionId }) : undefined;
+  const yieldingReader = sessionId ? adapterFor(input.harnessId).usage?.createTailReader?.({ sessionLogDir: input.harness.sessionLogDir, cwd, sessionId }) : undefined;
   for (;;) {
-    const usage = reader ? usageFromSession(input, await reader.sample()) : collectUsage(input);
+    const usage = yieldingReader ? usageFromSession(input, await yieldingReader.sample()) : collectUsage(input);
     if (usage && Object.keys(usage.models).length > 0) return usage;
     const file = sessionLogFile(input);
     if (!file || !existsSync(file) || Date.now() >= deadline) return usage;

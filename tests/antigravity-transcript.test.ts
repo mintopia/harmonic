@@ -98,6 +98,15 @@ describe('Antigravity Usage', () => {
     expect(flatten(parse(brain, NESTED)!.tree).map((node) => node.id)).toEqual([NESTED, OUTER, INNER]);
   });
 
+  it('lists a Subagent whose descriptor cannot be read, from a full parse and live', async () => {
+    const brain = copyBrain();
+    rmSync(descriptorOf(brain, OUTER, INNER));
+    mkdirSync(descriptorOf(brain, OUTER, INNER));
+    const parsed = parse(brain, NESTED);
+    expect(flatten(parsed!.tree)[2]).toMatchObject({ id: INNER, name: 'subagent', usage: tokens(19_120, 14_911, 54) });
+    expect(await readerFor(brain, NESTED).sample()).toEqual(parsed);
+  });
+
   it('has nothing to report before a log exists, or for an unsafe session id', () => {
     expect(parse(emptyBrain(), NESTED)).toBeNull();
     expect(parse(BRAIN, `../antigravity-brain/${NESTED}`)).toBeNull();
