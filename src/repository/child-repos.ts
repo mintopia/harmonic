@@ -112,8 +112,7 @@ async function owningRepo(workingDir: string, path: string): Promise<string> {
 
 export interface OwnedPaths {
   repoDir: string;
-  /** Relative to `repoDir`. */
-  paths: [string, ...string[]];
+  repoRelativePaths: [string, ...string[]];
 }
 
 /** Groups Working Directory-relative `paths` by the repo that owns each file, usable or not. */
@@ -124,8 +123,8 @@ export async function groupPathsByRepo(workingDir: string, paths: readonly strin
     const repo = await owningRepo(workingDir, path);
     const relative = repo === WORKING_DIRECTORY ? path : path.slice(repo.length + 1);
     const group = groups.get(repo);
-    if (group) group.paths.push(relative);
-    else groups.set(repo, { repoDir: join(workingDir, repo), paths: [relative] });
+    if (group) group.repoRelativePaths.push(relative);
+    else groups.set(repo, { repoDir: join(workingDir, repo), repoRelativePaths: [relative] });
   });
   return [...groups.values()];
 }

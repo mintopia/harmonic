@@ -157,8 +157,8 @@ describe('Files page git in Child Repos (issue #1060)', () => {
       const watcher = server.app.ctx.workspaceWatcher;
       await waitFor(async () => watcher.watchCount(1) > 0);
       await watcher.settled();
-      // Working Directory, its .git, services, services/api and services/api/.git.
-      expect(watcher.watchCount(1)).toBe(5);
+      const watchedDirectories = ['.', '.git', 'services', 'services/api', 'services/api/.git'];
+      expect(watcher.watchCount(1)).toBe(watchedDirectories.length);
 
       const received = (type: string) => client.messages.filter((message) => message.type === type && message.workspaceId === 1);
       const latest = () => received('git_status').at(-1);
@@ -184,7 +184,7 @@ describe('Files page git in Child Repos (issue #1060)', () => {
 
       rmSync(web, { recursive: true });
       await waitFor(async () => !latest()?.repos.some((repo: Repo) => repo.path === 'services/web'));
-      expect(watcher.watchCount(1)).toBe(5);
+      expect(watcher.watchCount(1)).toBe(watchedDirectories.length);
     } finally {
       client.close();
     }

@@ -33,11 +33,11 @@ export async function readWorkspaceGitStatus(workingDir: string, childRepos?: re
 
 export async function workspaceFileDiff(workingDir: string, path: string): Promise<string> {
   const [owned] = await groupPathsByRepo(workingDir, [path]);
-  return owned ? Git.workspaceDiff(owned.repoDir, owned.paths[0]) : '';
+  return owned ? Git.workspaceDiff(owned.repoDir, owned.repoRelativePaths[0]) : '';
 }
 
 export async function applyToOwningRepos(workingDir: string, paths: readonly string[], action: (repoDir: string, paths: string[]) => Promise<void>): Promise<void> {
-  for (const owned of await groupPathsByRepo(workingDir, paths)) await action(owned.repoDir, owned.paths);
+  for (const owned of await groupPathsByRepo(workingDir, paths)) await action(owned.repoDir, owned.repoRelativePaths);
 }
 
 export async function commitInRepo(workingDir: string, repo: string, message: string): Promise<void> {

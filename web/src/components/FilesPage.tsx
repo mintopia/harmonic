@@ -43,6 +43,13 @@ const loadSidebarWidth = () => {
 
 const NO_GIT_STATUS: GitStatusSnapshot = { entries: [], repos: [] };
 
+const HOME_REPO = '';
+type ChosenRepo = { workspaceId: number; repo: string };
+const chosenRepoOrHome = (chosen: ChosenRepo, workspaceId: number, repos: GitStatusSnapshot['repos']): string => {
+  const stillPresent = chosen.workspaceId === workspaceId && repos.some((repo) => repo.path === chosen.repo);
+  return stillPresent ? chosen.repo : HOME_REPO;
+};
+
 type Draft = { saved: string; text: string };
 type Panel = 'explorer' | 'scm';
 type ContextTarget = { path: string; directory: boolean; excluded: boolean; x: number; y: number };
@@ -60,7 +67,7 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [gitState, setGitState] = useState(NO_GIT_STATUS);
-  const [chosenRepo, setChosenRepo] = useState<{ workspaceId: number; repo: string }>({ workspaceId, repo: '' });
+  const [chosenRepo, setChosenRepo] = useState<ChosenRepo>({ workspaceId, repo: HOME_REPO });
   const [file, setFile] = useState<WorkspaceFile | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [excludedDirectories, setExcludedDirectories] = useState(workspaceExcludedDirectories);
@@ -419,8 +426,7 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
 
   const { entries: statusEntries, repos } = gitState;
   const hasChildRepos = repos.length > 1;
-  // Derived, not synced: a stale choice (repo gone, or another Workspace) reads as the Home Repo.
-  const repoPath = chosenRepo.workspaceId === workspaceId && repos.some((repo) => repo.path === chosenRepo.repo) ? chosenRepo.repo : '';
+  const repoPath = chosenRepoOrHome(chosenRepo, workspaceId, repos);
   const repoEntries = statusEntries.filter((entry) => entry.repo === repoPath);
   const stagedEntries = repoEntries.filter((entry) => entry.indexStatus !== '.' && entry.indexStatus !== '?');
   const unstagedEntries = repoEntries.filter((entry) => entry.worktreeStatus !== '.' || entry.indexStatus === '?');
@@ -430,7 +436,7 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
   const actionPending = pendingGitAction !== null;
   const changeCount = statusEntries.length;
   const repoChangeCount = repoEntries.length;
-  const repoLabel = (path: string) => path === '' ? 'Home Repo' : path;
+  const repoLabel = (path: string) => path === HOME_REPO ? 'Home Repo' : path;
   const codeVisible = !diff && !fileError && !!file && selectedPath !== null && !!drafts[selectedPath]
     && !file.isTooLarge && !file.isBinary && !file.mime.startsWith('audio/')
     && !['image/gif', 'image/jpeg', 'image/png', 'image/webp'].includes(file.mime)
