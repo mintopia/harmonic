@@ -267,6 +267,34 @@ describe('mergeTicket across the repos a Task spans (#1053)', () => {
     expect(stepsOf('.')).toEqual(['checkout-synced']);
   });
 
+  it('leaves a merge the operator has staged a revert of alone on a rerun', async () => {
+    commitOnBranch(home, 'home.txt', 'home\n');
+    commitOnBranch(api, 'api.txt', 'api\n');
+    const lock = join(api, '.git/refs/heads/trunk.lock');
+    writeFileSync(lock, '');
+    await merge();
+    rmSync(lock);
+    git(home, 'revert', '-n', '-m', '1', 'HEAD');
+
+    expect(await merge()).toMatchObject({ ok: true });
+
+    expect(git(home, 'status', '--porcelain')).toBe('D  home.txt');
+  });
+
+  it('merges the other repos when a cut-off checkout sync cannot be finished, and reports it', async () => {
+    commitOnBranch(home, 'shared.txt', 'task\n');
+    commitOnBranch(api, 'api.txt', 'api\n');
+    git(home, 'update-ref', 'refs/heads/main', git(home, 'commit-tree', '-p', 'main', '-p', BRANCH, '-m', 'merge', `${BRANCH}^{tree}`));
+    writeFileSync(join(home, 'shared.txt'), 'operator\n');
+    writeFileSync(join(home, '.git/index.lock'), '');
+
+    expect(await merge()).toMatchObject({ ok: true });
+
+    expect(git(api, 'show', 'trunk:api.txt')).toBe('api');
+    expect(readFileSync(join(home, 'shared.txt'), 'utf8')).toBe('operator\n');
+    expect(stepsOf('.')).toEqual(['checkout-synced']);
+  });
+
   it('names a Child Repo that is missing at merge time, and publishes nothing', async () => {
     commitOnBranch(home, 'home.txt', 'home\n');
     const homeBase = git(home, 'rev-parse', 'main');

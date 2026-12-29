@@ -93,13 +93,15 @@ class SpannedMerge {
     const mergeOid = (await Git.taskMergeCommit(dir, target.baseBranch, branch)) ?? (recorded !== undefined && (await Git.isAncestor(dir, target.baseBranch, recorded)) ? recorded : null);
     if (mergeOid === null) return;
     this.mergedEarlier.push(target);
-    await this.finishSync(target, mergeOid);
+    const syncedBeforeRecording = recorded === mergeOid;
+    if (!syncedBeforeRecording) await this.finishSync(target, mergeOid);
   }
 
   private async finishSync({ path, dir, baseBranch }: RepoMergeTarget, mergeOid: string): Promise<void> {
     await withBaseCheckoutLock(dir, async () => {
       const checkoutDir = await Git.branchCheckedOutAt(dir, baseBranch);
-      const synced = checkoutDir === null ? null : await finishInterruptedSync(checkoutDir, mergeOid);
+      if (checkoutDir === null) return;
+      const synced = await finishInterruptedSync(checkoutDir, mergeOid).catch((error: unknown) => ({ mergedPaths: [], keptPaths: [], error: errorMessage(error) }));
       if (synced) this.input.onStep(path, { step: 'checkout-synced', mergeOid, ...synced });
     });
   }

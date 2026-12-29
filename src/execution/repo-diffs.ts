@@ -18,7 +18,6 @@ export function spannedRepos(task: Pick<TaskRow, 'repos'>): TaskRepo[] | null {
   return task.repos && task.repos.length > 1 ? task.repos : null;
 }
 
-/** The tip of the first repo whose branch has commits its base lacks. */
 export async function branchCandidate({ workingDir, repos }: Pick<TaskRow, 'workingDir' | 'repos'>, branch: string, homeBase: string): Promise<string | null> {
   for (const { path, baseBranch } of spannedRepos({ repos }) ?? [{ path: HOME_REPO_PATH, baseBranch: homeBase }]) {
     const dir = join(workingDir, path);
