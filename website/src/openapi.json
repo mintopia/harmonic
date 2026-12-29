@@ -7261,6 +7261,60 @@
             "properties": {
               "step": {
                 "type": "string",
+                "const": "branch-published"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "remote": {
+                "type": "string"
+              },
+              "oid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
+              }
+            },
+            "required": [
+              "step",
+              "branch",
+              "remote",
+              "oid"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "step": {
+                "type": "string",
+                "const": "branch-unpublished"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "remote": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
+              }
+            },
+            "required": [
+              "step",
+              "branch",
+              "remote"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "step": {
+                "type": "string",
                 "const": "export-built"
               },
               "disposition": {
@@ -19296,6 +19350,62 @@
               "branch",
               "fromBranch",
               "error"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "step": {
+                "type": "string",
+                "const": "branch-published"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "remote": {
+                "type": "string"
+              },
+              "oid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
+              }
+            },
+            "required": [
+              "step",
+              "branch",
+              "remote",
+              "oid"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "step": {
+                "type": "string",
+                "const": "branch-unpublished"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "remote": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
+              }
+            },
+            "required": [
+              "step",
+              "branch",
+              "remote"
             ],
             "additionalProperties": false
           },

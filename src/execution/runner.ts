@@ -41,6 +41,8 @@ import { EpicMergeEventStore } from '../domain/epic-merge-events.js';
 import { ChildRepoUnusable } from './task-worktree.js';
 import { baseRefs } from './changed-repos.js';
 import { childPodRepos } from './pod-repos.js';
+import { parseIntegrationBranch } from './epic-repos.js';
+import { EpicBranchDiverged, syncMemberEpicBranches } from './epic-publication.js';
 import { WorktreeKeptError } from './unsaved-clones.js';
 import { MergeCoordinator, BaseBranchUnresolved, EpicBaseNotReady, type EpicIntegrationMergeInput, type EpicIntegrationOutcome, type MergeCoordinatorDeps } from './merge-coordinator.js';
 export { BaseBranchUnresolved, EpicBaseNotReady };
@@ -226,8 +228,14 @@ export class Runner {
       baseBranchFor: (task) => this.mergeCoordinator.resolveBaseBranch(task),
       mergeBranch: async (task, run) => {
         await this.attempts.update(run.id, { ...(await this.diffSnapshotFor(task, run.id)), ...(await this.repoDiffSnapshotFor(task, run.id)) });
-        return this.mergeCoordinator.mergeTicket(task, run, (await this.runsOnKubernetes(task)) ? 'origin' : undefined);
+        const remote = (await this.runsOnKubernetes(task)) ? 'origin' : undefined;
+        await this.syncEpicBranches(task);
+        const outcome = await this.mergeCoordinator.mergeTicket(task, run, remote);
+        // Best effort, because the merge is already on the remote; every later reader of the Epic branch syncs it again.
+        if (remote !== undefined) await bestEffort(() => this.syncEpicBranches(task), { op: 'runner.mergeBranch.syncEpicBranches', level: 'warn', context: { taskId: task.id } });
+        return outcome;
       },
+      syncBases: (task) => this.syncEpicBranches(task),
       markTicketClosePending: async (task) => {
         await this.taskService.setTicketClosePending(task.id, true);
       },
@@ -752,13 +760,14 @@ export class Runner {
   private async prepareRunWorkspace(task: TaskRow, run: AttemptRow): Promise<boolean> {
     try {
       await this.assertPodCanReachChildRepos(task);
+      await this.syncEpicBranches(task);
       await this.workspaceProvisioner.prepareWorkspace(task, run);
       this.gitBreaker?.recordSuccess(repoKey(task.workingDir));
       return true;
     } catch (err) {
       if (err instanceof EpicBaseNotReady) {
         await this.coordinateSettle(task, run, 'failed', { runState: 'failed', taskAction: 'ready', reason: err.reason });
-      } else if (err instanceof BaseBranchUnresolved || err instanceof ChildRepoUnusable || err instanceof WorktreeKeptError) {
+      } else if (err instanceof BaseBranchUnresolved || err instanceof EpicBranchDiverged || err instanceof ChildRepoUnusable || err instanceof WorktreeKeptError) {
         await this.settleEscalated(task, run, err.message, {});
       } else if (err instanceof GitError) {
         const cls = classifyGitFailure([err.stderr, err.message].filter(Boolean).join('\n'));
@@ -770,6 +779,19 @@ export class Runner {
       }
       return false;
     }
+  }
+
+  private async syncEpicBranches(task: TaskRow): Promise<void> {
+    const { workspaceId } = task;
+    const epicRef = parseIntegrationBranch(task.baseBranch);
+    if (epicRef === null || workspaceId === null) return;
+    // A person may name their own branch `epic/<x>`, and that one is not Harmonic's to push.
+    if (task.origin !== 'mirrored' && (await this.taskService.epicState(workspaceId, epicRef)) === null) return;
+    const events = new EpicMergeEventStore(this.asyncDb);
+    await syncMemberEpicBranches(task, (await this.runsOnKubernetes(task)) ? 'publish' : 'published-only', async (step) => {
+      await events.append(workspaceId, epicRef, step);
+      this.events.onEpicMergeStep?.({ workspaceId, epicRef });
+    });
   }
 
   private async assertPodCanReachChildRepos(task: TaskRow): Promise<void> {

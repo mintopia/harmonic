@@ -489,6 +489,8 @@ it. Its mere existence is the Epic's only persisted execution state. It is cut
 when the first worktree-mode Member becomes ready, so an Epic whose Members are
 all direct-mode never has one; Harmonic never switches the base checkout's
 branch.
+When a Member runs in Kubernetes it is also published to `origin`, in every
+repo, and deleted there on retirement unless it holds unmerged commits.
 In a **Home Repo** it is cut in every switched-on **Child Repo** too, each off
 the branch checked out there.
 _Avoid_: feature branch, epic branch

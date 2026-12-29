@@ -103,6 +103,7 @@ export interface WorkflowEngineDeps<S extends EngineSubject = TaskRow> {
   workspaceName?: (task: S) => Promise<string>;
   cwdFor: (task: S) => string;
   baseBranchFor: (task: S) => Promise<string>;
+  syncBases?: (task: S) => Promise<void>;
   mergeBranch?: (task: S, run: AttemptRow) => Promise<MergeIntoBaseOutcome>;
   openPullRequests?: (task: S, run: AttemptRow, repos: readonly PullRequestRepo[]) => Promise<PullRequestsResult>;
   closeTicket?: (task: S, comment: string | undefined) => Promise<boolean>;
@@ -1203,7 +1204,10 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     const { task, run } = ctx;
     const mask = maskerFor(ctx.secrets);
     try {
-      if (step.uses === 'rebase') return (pod ? rebaseStep(await pod.rebase(), (task.repos ?? []).length > 1, mask) : await this.rebase(task, mask));
+      if (step.uses === 'rebase') {
+        await this.deps.syncBases?.(task);
+        return pod ? rebaseStep(await pod.rebase(), (task.repos ?? []).length > 1, mask) : await this.rebase(task, mask);
+      }
       if (step.uses === 'verify') return { outcome: 'pass', summary: 'no verification commands configured', stdout: '', exitCode: null, output: '' };
       if (step.uses === 'cleanup') return await this.cleanup(task, run);
       if (step.uses === 'comment' || step.uses === 'close-ticket') return await this.trackerAction(task, step);

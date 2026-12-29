@@ -80,6 +80,16 @@ nested variant fails in three ways:
 - **Child Repos must have a remote on the Home Repo's host**, because a
   Repository Proxy holds one upstream credential. Otherwise the Task refuses to
   start and names the Child Repo.
+- **An Epic's integration branch is published for Members that run in
+  Kubernetes** (#1072). A pod cannot reach the local `epic/<ref>`, so Harmonic
+  brings the local and `origin` copies to the same commit in every repo before
+  the pod starts, before a rebase step, before and after its merge, and before
+  the Epic is verified and integrated. Retiring the branch deletes the `origin`
+  copy too, unless it holds commits Harmonic never merged. If `origin` already
+  has the branch with commits Harmonic did not put there, the Member escalates
+  rather than adopting them. An Epic whose
+  Members never run in Kubernetes is never pushed and its `origin` is never
+  contacted. The timeline records `branch-published` and `branch-unpublished`.
 
 ## Considered options
 
@@ -95,6 +105,8 @@ nested variant fails in three ways:
   setup.
 - **A pass covering several repos**: every deployed proxy would need upgrading
   first.
+- **Refusing a Kubernetes workflow for Epic Members**: leaves Epics unable to use
+  Kubernetes at all, when publishing the branch is enough.
 
 ## Consequences
 
@@ -104,6 +116,8 @@ nested variant fails in three ways:
   the upgrade. Nothing merges there unless an agent commits.
 - Each Task checks out every switched-on Child Repo, which costs disk and time.
 - A Workspace with no switched-on Child Repos behaves as before.
+- The Epic branch starts from the local default branch, so commits there that
+  were never pushed are pushed to `origin` along with it.
 
 ## Supersedes
 

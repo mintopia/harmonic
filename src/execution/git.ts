@@ -363,6 +363,11 @@ export const Git = {
     return out.split(/\s/)[0] || null;
   },
 
+  async deleteRemoteBranch(dir: string, remote: string, branch: string, expectedTip: string): Promise<void> {
+    const ref = `refs/heads/${branch}`;
+    await git(dir, 'push', `--force-with-lease=${ref}:${expectedTip}`, remote, `:${ref}`);
+  },
+
   /** Forced: the Ticket branch is Harmonic's own and a checkpoint overwrites it. */
   async pushHeadToRemoteBranch(dir: string, remote: string, branch: string): Promise<string> {
     await git(dir, 'push', '--force', remote, `HEAD:refs/heads/${branch}`);
@@ -405,6 +410,10 @@ export const Git = {
       return false;
     }
   },
+
+  setRef: (dir: string, ref: string, oid: string) => withRepoLock(dir, () => gitRefWrite(dir, 'update-ref', ref, oid)),
+
+  deleteRef: (dir: string, ref: string) => withRepoLock(dir, () => gitRefWrite(dir, 'update-ref', '-d', ref)),
 
   /**
    * Create local branch `name` at `startPoint` WITHOUT checking it out. Fails

@@ -106,6 +106,21 @@ describe('EpicTimeline', () => {
     ]);
   });
 
+  it('renders integration-branch publish and unpublish rows, naming the Child Repo', () => {
+    const rows = epicTimelineRows({
+      ...epic(),
+      timelineEvents: [
+        { seq: 1, at: 1_500, step: { step: 'branch-published', branch: 'epic/701', remote: 'origin', oid: 'abcdef1234567' } },
+        { seq: 2, at: 1_800, step: { step: 'branch-unpublished', branch: 'epic/701', remote: 'origin', repo: 'services/api' } },
+      ],
+    });
+
+    expect(rows.slice(1).map((row) => [row.label, row.detail, row.tone, row.tag])).toEqual([
+      ['epic/701 published to origin', 'abcdef1', 'passed', 'INTEGRATION'],
+      ['epic/701 deleted from origin', 'services/api', 'passed', 'INTEGRATION'],
+    ]);
+  });
+
   it('renders Export built, delivered and failed rows tagged EXPORT', () => {
     const rows = epicTimelineRows({
       ...epic(),
