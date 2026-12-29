@@ -1,5 +1,5 @@
 // Replays turns recorded from `agy acp` 1.6.5: each message carries `step-N`, and only real replies reach the transcript as step N.
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -41,6 +41,11 @@ const turns = {
     reply([ERROR]);
     fail();
   },
+  'held-error': async () => {
+    appendFileSync(join(brain, 'holding'), '');
+    while (!existsSync(join(brain, 'release'))) await new Promise((done) => setTimeout(done, 20));
+    fail();
+  },
   'ends-like-key': () => {
     reply(['OPTION A']);
     fail();
@@ -54,7 +59,7 @@ const turns = {
   'mentions-error': () => reply([`The log says: ${ERROR}`]),
 };
 
-createInterface({ input: process.stdin }).on('line', (line) => {
+createInterface({ input: process.stdin }).on('line', async (line) => {
   const { id, method, params } = JSON.parse(line);
   if (method === 'initialize') send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
   else if (method === 'session/new' || method === 'session/load') {
@@ -62,7 +67,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     send({ id, result: { sessionId } });
   } else if (method === 'session/prompt') {
     if (turn !== 'unreadable-log') log({ step_index: step++, source: 'USER_EXPLICIT', type: 'USER_INPUT', content: 'prompt' });
-    turns[turn === 'unreadable-log' ? 'error' : turn]();
+    await turns[turn === 'unreadable-log' ? 'error' : turn]();
     send({ id, result: { stopReason: 'end_turn', ...(turn === 'work-then-error' ? { usage: USAGE } : {}) } });
   } else if (id !== undefined) send({ id, result: {} });
 });

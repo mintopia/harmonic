@@ -181,10 +181,7 @@ export class TurnDriver {
     } catch (err) {
       await finalize();
       if (active.externallySettled || this.deps.isShuttingDown()) return haltResult('settled');
-      if (err instanceof AcpTurnFailedError) {
-        await this.recordTurnUsage({ task, run, harness, workspace, result: err.result, record });
-        throw err;
-      }
+      if (err instanceof AcpTurnFailedError) throw err;
       throw await withStderrTail(err, stderr);
     } finally {
       guardrails.disarm();
@@ -255,7 +252,7 @@ export class TurnDriver {
   private async finishCompletedTurn(ctx: TurnContext, driven: DrivenTurn): Promise<AgentDriveResult> {
     const { task, run, harness, workspace, turn, driver, listeners, finalize, record } = ctx;
     record('lifecycle', { event: 'finished', stopReason: driven.result.stopReason ?? null });
-    if (!driven.escalating && !listeners.stoppedShort) {
+    if (!driven.escalating && !listeners.stoppedShort && !driven.failure) {
       await this.completion.stampVerifiedHead({ run, workspace });
     }
     await finalize();
@@ -268,6 +265,7 @@ export class TurnDriver {
       record('lifecycle', { event: 'stopped-short', reason: listeners.stoppedShort });
       throw new Error(listeners.stoppedShort);
     }
+    if (driven.failure) throw driven.failure;
     return emptyDrive(turn, driver.sessionId);
   }
 

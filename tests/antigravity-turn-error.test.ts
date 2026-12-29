@@ -1,10 +1,14 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { openAsyncDb } from '../src/db/async.js';
+import { AttemptStore } from '../src/domain/attempts.js';
+import { TaskService } from '../src/domain/tasks.js';
+import { VerificationCoordinator, type VerificationCoordinatorDeps } from '../src/execution/verification-coordinator.js';
 import { createAcpCriticDrive } from '../src/verification/critic.js';
-import type { AppConfig, DeepPartial, HarnessConfig } from '../src/config.js';
-import { startServer, testSpawnProcessGroup, waitFor, type TestServer } from './helpers.js';
+import { baselineConfig, type AppConfig, type DeepPartial, type HarnessConfig } from '../src/config.js';
+import { allWorkspaces, makeSettingsStore, seedWorkspace, startServer, testSpawnProcessGroup, waitFor, type TestServer } from './helpers.js';
 
 const AGENT = resolve(import.meta.dirname, 'fixtures/antigravity-turn-agent.mjs');
 const REASON = '⚠ agent executor error: generating and executing: Error 400, Message: API key not valid.';
@@ -84,6 +88,38 @@ describe('an Antigravity error sent as a reply', () => {
     expect((await settledTask('quote')).state).toBe('done');
   });
 
+  const heldTask = async () => {
+    const s = await start('held-error');
+    const { body: task } = await s.api('POST', '/api/tasks', { harness: 'antigravity', prompt: 'hi' });
+    await s.api('POST', `/api/tasks/${task.id}/run`);
+    await waitFor(async () => existsSync(join(brain, 'holding')));
+    const settle = async (state: string) => {
+      writeFileSync(join(brain, 'release'), '');
+      return waitFor(async () => {
+        const { body } = await s.api('GET', `/api/tasks/${task.id}`);
+        return body.state === state ? body : undefined;
+      });
+    };
+    return { s, id: task.id as number, settle };
+  };
+
+  it('still escalates at once when the agent asked for a human before the error', async () => {
+    const { s, id, settle } = await heldTask();
+    expect(s.app.ctx.runner.markEscalate(id, 'which API?')).toBe(true);
+    expect((await settle('escalated')).escalationReason).toContain('the agent asked for a human: which API?');
+    expect(readFileSync(join(brain, 'spawns'), 'utf8')).toHaveLength(1);
+  });
+
+  it('still pauses when the operator paused before the error', async () => {
+    const { s, id, settle } = await heldTask();
+    expect((await s.api('POST', `/api/tasks/${id}/pause`)).status).toBeLessThan(300);
+    await settle('paused');
+    const { body: attempt } = await s.api('GET', `/api/tasks/${id}/attempts/current`);
+    expect(attempt.state).not.toBe('failed');
+    await waitFor(async () => s.app.ctx.runner.activeCount === 0);
+    expect((await s.api('GET', `/api/tasks/${id}`)).body.state).toBe('paused');
+  });
+
   it('shows its message as the error of a Conversation turn and keeps the Usage', async () => {
     const s = await start('work-then-error');
     const { body: conversation } = await s.api('POST', '/api/conversations', {});
@@ -98,5 +134,26 @@ describe('an Antigravity error sent as a reply', () => {
       return body.state === 'ended' ? body : undefined;
     });
     expect(ended.usage.models['gemini-4-neon-high']).toMatchObject({ inputTokens: 100, outputTokens: 10 });
+  });
+
+  it('fails an Epic resolve turn and keeps its Usage', async () => {
+    const db = await openAsyncDb(brain);
+    try {
+      await seedWorkspace(db, brain);
+      const attempts = new AttemptStore(db);
+      const run = await attempts.create((await new TaskService(db, () => baselineConfig(), allWorkspaces(db, await makeSettingsStore(brain))).create({ prompt: 'p' })).id);
+      const coordinator = new VerificationCoordinator({
+        attempts, criticDrive: createAcpCriticDrive(testSpawnProcessGroup), events: {},
+        sessionStore: { recordDispatch: async () => ({ id: null }) },
+        activeRuns: { getToolCallTotals: () => new Map(), setToolCallTotals: () => {}, nextProgressSequence: () => 1, deleteToolCallTotals: () => {} },
+      } as unknown as VerificationCoordinatorDeps);
+      const turn = coordinator.runEpicAgentTurn({
+        task: { workspaceId: 1, epicRef: 7 }, run, harness: harness('work-then-error'), harnessId: 'antigravity', model: 'gemini-4-neon-high', cwd: process.cwd(), prompt: 'resolve', timeoutMs: 20_000,
+      } as unknown as Parameters<VerificationCoordinator['runEpicAgentTurn']>[0]);
+      await expect(turn).rejects.toMatchObject({ message: REASON });
+      expect(JSON.parse((await attempts.get(run.id)).usage!).models['gemini-4-neon-high']).toMatchObject({ inputTokens: 100, outputTokens: 10 });
+    } finally {
+      await db.close();
+    }
   });
 });
