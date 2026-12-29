@@ -1179,7 +1179,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
     }
     if (log.status !== 'available' && !adapter.exportTranscript) {
       const owner = await archiveOwner(run);
-      const archived = owner ? await ctx.archive.archivedTranscript(owner, run.number, 'implementation', nativePath) : null;
+      const archived = owner ? await ctx.archive.archivedTranscript(owner, run.number, 'implementation', nativePath, session.harness) : null;
       if (archived) {
         log = await readTranscriptLog({ harness: session.harness, path: archived, ...range });
         fromArchive = log.status === 'available';

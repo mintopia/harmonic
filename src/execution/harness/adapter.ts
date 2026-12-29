@@ -45,6 +45,8 @@ export interface SessionTailReader {
  * log (claude). Aggregate totals come from the generic ACP `usage` path.
  */
 export interface UsageCollector {
+  /** Set when ACP totals cover one turn while the session log covers the whole Session, so totals must come from the log. */
+  acpTotalsArePerTurn?: true;
   /** Discover the actual native transcript a Harness wrote for a Session.
    * Unlike {@link sessionLogFile}, this must not reconstruct a path from cwd. */
   resolveTranscriptPath?(input: { sessionLogDir?: string | undefined; sessionId: string }): Promise<string | null>;
@@ -90,6 +92,12 @@ export interface TranscriptCollector {
   events(entry: unknown, firstId: number, parentToolUseId?: string): TranscriptLogEvent[];
   isDuplicateMessage?(entry: unknown, previousEntry: unknown): boolean;
   subagents?(rootPath: string): Promise<Array<{ path: string; parentToolUseId: string }>>;
+  /**
+   * For a harness whose transcripts share a basename or link to files outside
+   * their own directory: `files` lists every file to archive, transcript
+   * included, and each keeps its path relative to `root`.
+   */
+  archive?: { root(transcriptPath: string): string; files(transcriptPath: string): Promise<string[]> };
 }
 
 /** A provider the harness discovered from its current local configuration. */

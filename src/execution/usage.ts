@@ -4,6 +4,7 @@ import type { PersistedAttemptEvent } from '../domain/attempts.js';
 import { isReplay } from '../domain/replay-quarantine.js';
 import type { ModelUsage, AttemptUsage, ToolTokenUsage } from '../domain/usage.js';
 import { turnCost, type PriceTable } from '../domain/pricing.js';
+import type { UsageCollector } from './harness/adapter.js';
 import { adapterFor } from './harness/registry.js';
 
 export type { ModelUsage, AttemptUsage, ToolTokenUsage };
@@ -160,7 +161,7 @@ export function collectUsage(input: CollectUsageInput): AttemptUsage | null {
     models,
     ...agents,
     ...(attribution ?? {}),
-    totals: hasSubagents ? sumModels(models) : acpTotals ?? sumModels(models),
+    totals: selectTotals(collector, acpTotals, models, hasSubagents),
     toolCalls,
     ...(contextTokens !== null ? { contextTokens } : {}),
     source: usageSource(acpTotals !== null, hasModels),
@@ -181,6 +182,16 @@ function selectModels(input: CollectUsageInput, parsed: ParsedSession | null | u
   if (parsed && hasEntries(parsed.usage.models)) return parsed.usage.models;
   const file = sessionLogFile(input);
   return collector && file ? collector.modelsFromSessionLog(file, input.sessionId) : {};
+}
+
+function selectTotals(
+  collector: UsageCollector | null,
+  acpTotals: AttemptUsage['totals'],
+  models: Record<string, ModelUsage>,
+  hasSubagents: boolean,
+): AttemptUsage['totals'] {
+  const logIsFuller = hasSubagents || (collector?.acpTotalsArePerTurn === true && hasEntries(models));
+  return logIsFuller || !acpTotals ? sumModels(models) : acpTotals;
 }
 
 function usageSource(hasAcpTotals: boolean, hasModels: boolean): AttemptUsage['source'] {

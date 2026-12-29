@@ -24,14 +24,14 @@ function spawnLabel(event: AttemptLogEvent): string | undefined {
 
   const metadata = record(record(payload._meta)?.claudeCode);
   const type = metadata?.toolName ?? payload.kind;
-  if (typeof type !== 'string' || (type !== 'Agent' && type !== 'Task')) return undefined;
+  if (type !== 'Agent' && type !== 'Task' && type !== 'invoke_subagent') return undefined;
   // The title is `<tool> <target>`; the target alone names the spawn.
-  const name = typeof payload.title === 'string' ? payload.title.replace(/^(Agent|Task)\b\s*/, '').trim() : '';
+  const name = typeof payload.title === 'string' ? payload.title.replace(/^(Agent|Task|invoke_subagent)\b\s*/, '').trim() : '';
   return name || type;
 }
 
 /**
- * Partitions a Claude Code transcript by the spawning Agent/Task call before
+ * Partitions a transcript by the tool call that spawned each Subagent before
  * it reaches the renderer. Keeping the split ahead of coalescing prevents
  * adjacent chunks from different agents becoming one utterance.
  */

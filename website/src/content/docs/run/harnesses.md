@@ -102,9 +102,10 @@ is `gemini-4-neon-high`.
 Append the effort to the model name to get the id, for example
 `claude-opus-5-5-high`.
 
-Antigravity also runs its own subagents on models you can't pick, such as
+Antigravity also runs its own Subagents on models you can't pick, such as
 `gemini-3.5-flash-lite`. They are listed in Settings as **Subagent only**, so
-their cost is still counted.
+their cost is still counted. If a Subagent runs on a model with no price, its
+tokens still count towards Usage and the Cost is shown with `≥`.
 
 Antigravity is not available on Kubernetes Execution Targets yet.
 

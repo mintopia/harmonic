@@ -1,4 +1,5 @@
 import type { HarnessAdapter } from './adapter.js';
+import { antigravityTranscript, antigravityUsage } from './antigravity-log.js';
 
 const LOGIN_HELP =
   'Antigravity is not logged in. Run `agy login` as the user Harmonic runs as, ' +
@@ -6,7 +7,7 @@ const LOGIN_HELP =
 
 export const antigravityAdapter: HarnessAdapter = {
   commandPrefix: '/',
-  transcript: null,
+  transcript: antigravityTranscript,
   // Undocumented; older versions honour only the exact value `true`.
   // `undefined` drops an inherited key, so only the operator's own setting moves a run to paid billing.
   spawnEnv: ({ harnessEnv }) => ({ AGY_CLI_DISABLE_AUTO_UPDATE: 'true', GEMINI_API_KEY: harnessEnv?.GEMINI_API_KEY || undefined }),
@@ -26,5 +27,5 @@ export const antigravityAdapter: HarnessAdapter = {
   ],
   unattendedPermissionMode: () => undefined,
   requiresUnattendedPermissionMode: false,
-  usage: null,
+  usage: antigravityUsage,
 };

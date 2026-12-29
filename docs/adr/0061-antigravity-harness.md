@@ -6,8 +6,8 @@ Date: 2026-12-29
 Current status (2026-12-29): Decisions 1 to 3 and 8 are implemented by #1065: the `antigravity`
 Harness, the per-spawn arguments hook that adds `--dangerously-skip-permissions` to
 unattended Attempts only, and the 21 priced Models. Decision 7 is implemented for
-local runs by #1069. Decision 4 is implemented by #1067. Decisions 5 and 6 remain, as does Kubernetes support, which
-includes the pod credential in decision 7.
+local runs by #1069, decision 4 by #1067, and decision 5 by #1066. Decision 6 remains, as does
+Kubernetes support, which includes the pod credential in decision 7.
 
 ## Context
 

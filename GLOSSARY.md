@@ -979,8 +979,8 @@ _Avoid_: plugin, driver
 **Usage Collector**:
 The per-Harness mechanism that parses the Harness's native session logs into
 Usage and the Process Tree — a per-model token breakdown across the parent and
-every Subagent session. Claude and Codex read jsonl transcripts; Copilot and
-OpenCode read their SQLite session stores. Each Harness has exactly one. ACP result metadata and OTel
+every Subagent session. Claude, Codex and Antigravity read jsonl transcripts;
+Copilot and OpenCode read their SQLite session stores. Each Harness has exactly one. ACP result metadata and OTel
 are no longer the source (see ADR 0009).
 _Avoid_: log parser (it is more than one log)
 
