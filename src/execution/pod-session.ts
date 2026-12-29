@@ -9,7 +9,7 @@ import type { RepositoryPassService } from '../repository-proxy/pass-service.js'
 import { repositoryPath } from '../repository-proxy/server.js';
 import type { PodCredential } from './execution-targets.js';
 import { POD_PASS_ENV, POD_PASS_KEY, POD_WORKSPACE, podLabels, type PodApi, type PodExecResult } from './kubernetes-pods.js';
-import type { PodRepo } from './pod-repos.js';
+import type { PodRepo, PodRepos } from './pod-repos.js';
 
 const START_TIMEOUT_MS = 180_000;
 const GIT_TIMEOUT_MS = 300_000;
@@ -22,13 +22,11 @@ export interface PodTarget {
   repositoryProxyUrl: string;
 }
 
-export interface PodSessionSpec {
+export interface PodSessionSpec extends PodRepos {
   taskId: number;
   target: PodTarget;
   image: string;
   source: TaskExecution['source'];
-  /** The Home Repo first, then its Child Repos. */
-  repos: readonly PodRepo[];
   branch: string;
   credentials?: PodCredential[];
 }
@@ -85,7 +83,9 @@ export class PodSession {
   private readonly workdir: string;
   private readonly name: string;
   private readonly secretName: string;
-  private readonly repos: RepoInPod[];
+  private readonly home: RepoInPod;
+  private readonly children: readonly RepoInPod[];
+  private readonly repos: readonly RepoInPod[];
   private disposed = false;
   private created = false;
   private secretCreated = false;
@@ -98,10 +98,12 @@ export class PodSession {
   ) {
     this.api = deps.api;
     this.workdir = deps.workdir ?? `${POD_WORKSPACE}/repo`;
-    this.repos = spec.repos.map((repo, index) => {
-      const childPass = `${POD_PASS_ENV}_${index}`;
-      return { ...repo, dir: join(this.workdir, repo.path), passEnv: isHome(repo) ? POD_PASS_ENV : childPass, secretKey: isHome(repo) ? POD_PASS_KEY : childPass, pass: null, remoteTip: null };
+    this.home = { ...spec.home, dir: this.workdir, passEnv: POD_PASS_ENV, secretKey: POD_PASS_KEY, pass: null, remoteTip: null };
+    this.children = spec.childRepos.map((repo, index) => {
+      const passName = `${POD_PASS_ENV}_${index + 1}`;
+      return { ...repo, dir: join(this.workdir, repo.path), passEnv: passName, secretKey: passName, pass: null, remoteTip: null };
     });
+    this.repos = [this.home, ...this.children];
     this.name = podName(spec.taskId, deps.suffix?.() ?? randomBytes(2).toString('hex'));
     this.secretName = this.name;
     this.execution = { target: spec.target.name, podName: null, podState: 'pending', namespace: spec.target.namespace, image: spec.image, source: spec.source };
@@ -153,7 +155,7 @@ export class PodSession {
       }
       await this.api.createSecret(target.namespace, this.secretName, data, podLabels(taskId));
       this.secretCreated = true;
-      await this.api.createPod({ name: this.name, namespace: target.namespace, secretName: this.secretName, credentialKeys: [...credentials.map((c) => c.envName), ...this.repos.filter((repo) => !isHome(repo)).map((repo) => repo.passEnv)], image, cpu: target.cpu, memory: target.memory, taskId });
+      await this.api.createPod({ name: this.name, namespace: target.namespace, secretName: this.secretName, credentialKeys: [...credentials.map((c) => c.envName), ...this.children.map((repo) => repo.passEnv)], image, cpu: target.cpu, memory: target.memory, taskId });
       this.created = true;
       await this.record({ podName: this.name, podState: 'pending' });
       await this.api.waitForRunning(target.namespace, this.name, this.deps.startTimeoutMs ?? START_TIMEOUT_MS);
@@ -191,10 +193,6 @@ echo "\${tip%%[[:space:]]*}"`,
     repo.remoteTip = lastLine(cloned.stdout) || null;
   }
 
-  private get home(): RepoInPod {
-    return this.repos[0]!;
-  }
-
   private scrub(text: string): string {
     return this.credentialValues.reduce((out, secret) => out.split(secret).join('***'), text);
   }
@@ -225,7 +223,6 @@ echo "\${tip%%[[:space:]]*}"`,
     return { ...result, stdout: this.scrub(result.stdout), stderr: this.scrub(result.stderr) };
   }
 
-  /** `baseOid` is where the Ticket branch left the remote base, so it moves with a rebase. */
   async repoStates(): Promise<PodRepoState[]> {
     const states: PodRepoState[] = [];
     for (const repo of this.repos) {
@@ -276,7 +273,8 @@ echo "$head $base \${dirty:+dirty}"`,
       for (const repo of this.repos) {
         const synced = await this.inRepo(
           repo,
-          `${isHome(repo) ? '' : 'if [ -z "$(gitWithPass ls-remote origin "refs/heads/$HARMONIC_BRANCH")" ]; then exit 0; fi\n'}gitWithPass fetch -q origin "+refs/heads/$HARMONIC_BRANCH:refs/remotes/origin/$HARMONIC_BRANCH"
+          `gitWithPass fetch -q origin "+refs/heads/$HARMONIC_BASE:refs/remotes/origin/$HARMONIC_BASE"
+${isHome(repo) ? '' : 'tip=$(gitWithPass ls-remote origin "refs/heads/$HARMONIC_BRANCH")\nif [ -z "$tip" ]; then exit 0; fi\n'}gitWithPass fetch -q origin "+refs/heads/$HARMONIC_BRANCH:refs/remotes/origin/$HARMONIC_BRANCH"
 git reset -q --hard "refs/remotes/origin/$HARMONIC_BRANCH"
 git rev-parse HEAD`,
         );
@@ -287,13 +285,11 @@ git rev-parse HEAD`,
     });
   }
 
-  /** One repo's failed push never stops the others, so as much work as possible is saved. */
   checkpoint(): Promise<Checkpoint> {
     return this.serialised(async () => {
-      const [home, ...children] = this.repos;
-      const homePush = await this.push(home!);
+      const homePush = await this.push(this.home);
       const childRepos: ChildRepoCheckpoint[] = [];
-      for (const child of children) {
+      for (const child of this.children) {
         const { unchanged, ...pushed } = await this.push(child);
         if (!unchanged) childRepos.push({ path: child.path, ...pushed });
       }

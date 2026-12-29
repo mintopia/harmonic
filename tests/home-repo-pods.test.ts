@@ -1,10 +1,12 @@
 import { execFileSync } from 'node:child_process';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { ne } from 'drizzle-orm';
+import { workflowStepRuns } from '../src/db/schema.js';
 import type { PodExecOptions, PodExecResult } from '../src/execution/kubernetes-pods.js';
 import { verifyPass } from '../src/repository-proxy/pass.js';
 import { createRepositoryProxy } from '../src/repository-proxy/server.js';
@@ -26,8 +28,8 @@ const POD_ROOT = '/workspace';
 /** Runs each pod's commands on the host, with the pod's own `/workspace` in a directory of its own. */
 class HostDirPodApi extends FakePodApi {
   readonly issuedSecrets: Record<string, string>[] = [];
-  /** Returns true to delete the pod while it runs `script`. */
-  losePod: (script: string) => boolean = () => false;
+  deletesPodDuring: (script: string) => boolean = () => false;
+  onHostBeforeCommand: (script: string) => void = () => undefined;
 
   constructor(private readonly root: string) {
     super();
@@ -47,10 +49,11 @@ class HostDirPodApi extends FakePodApi {
   }
 
   override async exec(namespace: string, pod: string, argv: string[], options: PodExecOptions): Promise<PodExecResult> {
-    if (this.losePod(argv.at(-1)!)) {
+    if (this.deletesPodDuring(argv.at(-1)!)) {
       this.pods.delete(pod);
       throw new Error('the pod is gone');
     }
+    this.onHostBeforeCommand(argv.at(-1)!);
     mkdirSync(join(this.root, pod), { recursive: true });
     const env = Object.fromEntries(Object.entries(options.env ?? {}).map(([name, value]) => [name, this.hostPath(pod, value)]));
     return super.exec(namespace, pod, argv, { ...options, env, ...(options.cwd === undefined ? {} : { cwd: this.hostPath(pod, options.cwd) }) });
@@ -175,7 +178,7 @@ describe('a Home Repo Task in Kubernetes pods (#1058)', () => {
 
   it('restores every repo from its last checkpoint when a pod is lost', async () => {
     let lost = 0;
-    pods.losePod = (script) => script.includes('LOSE') && lost++ === 0;
+    pods.deletesPodDuring = (script) => script.includes('LOSE') && lost++ === 0;
     const id = await run(step('work', `${commitIn('.', 'h.txt')} && ${commitIn('services/api', 'a.txt')}`) + step('again', `: LOSE; cat h.txt services/api/a.txt services/web/shared.txt && ${commitIn('services/web', 'w.txt')}`));
     await settled(id, 'done');
 
@@ -265,6 +268,43 @@ describe('a Home Repo Task in Kubernetes pods (#1058)', () => {
     await settled(id, 'done');
     expect((await stepRows(id))[3]!.outputs.stdout).toBe('m\n[services/api]');
     expect(await diffFiles(id)).toEqual(['services/api:a.txt']);
+  });
+
+  it('never overwrites a step pod\'s Child Repo commits when the workflow pod could not read the remote', async () => {
+    let syncs = 0;
+    pods.onHostBeforeCommand = (script) => {
+      const childSync = script.includes('reset -q --hard') && script.includes('ls-remote');
+      if (childSync && syncs++ === 0) renameSync(upstream('api'), `${upstream('api')}.away`);
+      else if (existsSync(`${upstream('api')}.away`)) renameSync(`${upstream('api')}.away`, upstream('api'));
+    };
+    const id = await run(step('one', commitIn('services/api', 'a.txt')) + step('two', commitIn('services/api', 'b.txt'), 'k8s') + step('three', 'true'));
+    const task = await settled(id, 'escalated');
+    if (existsSync(`${upstream('api')}.away`)) renameSync(`${upstream('api')}.away`, upstream('api'));
+    expect(syncs).toBeGreaterThan(0);
+    expect(task.escalationReason).toContain('Child Repo services/api');
+    expect(remoteLog('api', id)).toEqual(['b.txt', 'a.txt', 'shared.txt']);
+  });
+
+  it('measures the workflow pod\'s changes from the new base after a step pod rebased', async () => {
+    const move = `cd ${live('home')} && echo m > moved.txt && git add . && git commit -qm moved && git push -q origin main`;
+    const id = await run(step('work', commitIn('services/api', 'a.txt')) + step('move', move) + '  - id: rb\n    uses: rebase\n    runs_on: k8s\n' + step('look', 'printf "[%s]" "$HARMONIC_CHANGED_REPOS"'));
+    await settled(id, 'done');
+    expect((await stepRows(id))[3]!.outputs.stdout).toBe('[services/api]');
+  });
+
+  it('resumes a mixed workflow from the last checkpoint when the local worktree missed it', async () => {
+    const id = await run(step('pod-one', `${commitIn('.', 'h.txt')} && ${commitIn('services/api', 'a.txt')}`, 'k8s') + step('local-two', 'test -f services/api/a.txt', 'local') + '  - id: merge\n    uses: merge\n', '');
+    await settled(id, 'escalated');
+    const tree = join(root, 'data', 'worktrees', `task-${id}`);
+    git(join(tree, 'services/api'), 'reset', '-q', '--hard', 'trunk');
+    await server.app.ctx.asyncDb.write((db) => db.delete(workflowStepRuns).where(ne(workflowStepRuns.stepId, 'pod-one')).run());
+    expect((await server.api('POST', `/api/tasks/${id}/accept`)).status).toBeLessThan(300);
+    const task = await waitFor(async () => {
+      const { body } = await server.api('GET', `/api/tasks/${id}`);
+      return body.state === 'escalated' && (await stepRows(id)).some(({ stepId }) => stepId === 'merge') ? body : undefined;
+    }, { timeoutMs: 30_000 });
+    expect(task.escalationReason).toContain('services/api (1 commit)');
+    expect(remoteLog('api', id)).toEqual(['a.txt', 'shared.txt']);
   });
 
   it('gives an agent and a Critic in the pod every repo, and finds uncommitted work in a Child Repo', async () => {

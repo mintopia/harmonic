@@ -10,6 +10,11 @@ export interface PodRepo {
   baseBranch: string;
 }
 
+export interface PodRepos {
+  home: PodRepo;
+  childRepos: readonly PodRepo[];
+}
+
 const withoutCredentials = (url: string): string => {
   try {
     const parsed = new URL(url);
@@ -37,7 +42,7 @@ function onSameHost(a: GitRemote | null, b: GitRemote | null): boolean {
 
 const hostLabel = (remote: GitRemote | null): string => (remote === null ? 'a local path' : `${remote.host}${remote.port === null ? '' : `:${remote.port}`}`);
 
-/** Throws `ChildRepoUnusable` for a Child Repo a pod cannot reach: a Repository Proxy holds one upstream credential, so every repo has to share the Home Repo's host. */
+/** A Repository Proxy holds one upstream credential, so a Child Repo has to share the Home Repo's host. */
 export async function childPodRepos(task: { workingDir: string; repos?: readonly TaskRepo[] | null }, homeOrigin: string): Promise<PodRepo[]> {
   const home = remoteOf(homeOrigin);
   const children: PodRepo[] = [];
@@ -55,6 +60,6 @@ export async function childPodRepos(task: { workingDir: string; repos?: readonly
   return children;
 }
 
-export async function podRepos(task: { workingDir: string; repos?: readonly TaskRepo[] | null }, homeOrigin: string, homeBaseBranch: string): Promise<PodRepo[]> {
-  return [{ path: HOME_REPO_PATH, codeRepository: withoutCredentials(homeOrigin), baseBranch: homeBaseBranch }, ...(await childPodRepos(task, homeOrigin))];
+export async function podRepos(task: { workingDir: string; repos?: readonly TaskRepo[] | null }, homeOrigin: string, homeBaseBranch: string): Promise<PodRepos> {
+  return { home: { path: HOME_REPO_PATH, codeRepository: withoutCredentials(homeOrigin), baseBranch: homeBaseBranch }, childRepos: await childPodRepos(task, homeOrigin) };
 }

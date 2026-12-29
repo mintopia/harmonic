@@ -127,8 +127,8 @@ export interface WorkflowEngineDeps<S extends EngineSubject = TaskRow> {
   runTimeoutMs?: number;
   pods?: PodOpener<S>;
   stepOutputLog?: (task: S, run: AttemptRow, ref: StepRunArchiveRef) => Promise<{ path: string } | null>;
-  /** The Task's work is now at the last checkpoint (`pod`), or local steps have taken it over (`local`). */
-  onWorkMoved?: (task: S, run: AttemptRow, to: 'pod' | 'local') => Promise<void>;
+  /** Freezes the Attempt's diff at the local worktree's commits. */
+  recordDiff?: (task: S, run: AttemptRow) => Promise<void>;
   recordSession?: (task: S, input: { harness: HarnessConfig; harnessId: string; model: string; cwd: string; harnessSessionId: string; initialize: AcpInitializeResult }) => Promise<number | null>;
   podTranscripts?: PodTranscripts<S>;
 }
@@ -202,6 +202,8 @@ interface AttemptedStep {
 }
 
 const MAX_POD_LOSS_RETRIES = 1;
+
+const WORK_ACTIONS: ReadonlySet<string> = new Set(['run', 'command', 'rebase', 'agent', 'critic']);
 
 interface PlacedPod<S extends EngineSubject> {
   pod: PodSession | undefined;
@@ -345,14 +347,16 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     const { workflow, ctx } = await this.prepare(task, run, reuseSession);
     const runsOn = workflow.runsOn;
     ctx.mixed = definitionIsMixed(workflow);
-    if (!ctx.mixed && runsOn !== undefined && runsOn !== LOCAL_TARGET) {
-      try {
+    try {
+      if (ctx.mixed) {
+        await this.resumeFromCheckpoint(ctx);
+      } else if (runsOn !== undefined && runsOn !== LOCAL_TARGET) {
         await this.openPod(ctx, runsOn);
         ctx.location = runsOn;
-      } catch (error) {
-        await this.deps.escalate(task, run, maskSecrets(errorMessage(error), ctx.secrets));
-        return;
       }
+    } catch (error) {
+      await this.deps.escalate(task, run, maskSecrets(errorMessage(error), ctx.secrets));
+      return;
     }
     try {
       await this.runWorkflow(ctx, workflow, resumed);
@@ -405,7 +409,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
   }
 
   /** Moves the local checkouts to the last checkpoint. A repo without one never changed in a pod. */
-  private async pullRepos(task: S): Promise<void> {
+  private async pullRepos(task: S, { keepLocalCommits = false } = {}): Promise<void> {
     const branch = this.ticketBranchOf(task);
     for (const { path, dir, baseBranch } of await this.handoverRepos(task)) {
       await namingChildRepo(path, async () => {
@@ -413,6 +417,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
         if (tip === null) return;
         await Git.fetchRemoteBranch(dir, 'origin', baseBranch);
         await Git.fetchRemoteBranch(dir, 'origin', branch);
+        if (keepLocalCommits && (await Git.isAncestor(dir, 'HEAD', tip))) return;
         if ((await Git.headOid(dir)) !== tip || (await Git.isDirty(dir))) await Git.resetHardTo(dir, tip);
       });
     }
@@ -428,6 +433,19 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     return repos;
   }
 
+  /** A checkpoint the local worktree missed would otherwise be overwritten when a resumed local step hands over. */
+  private async resumeFromCheckpoint({ task }: RunContext<S>): Promise<void> {
+    if (this.deps.cwdFor(task) === task.workingDir) return;
+    const last = (await this.deps.stepRuns.listForOwner(stepRunOwner(task))).findLast(({ action, outcome }) => outcome !== null && outcome !== 'skipped' && WORK_ACTIONS.has(action));
+    const outputs = last?.outputs ? (JSON.parse(last.outputs) as WorkflowStepOutputs) : undefined;
+    if (outputs?.checkpoint) await this.pullRepos(task, { keepLocalCommits: true });
+  }
+
+  private async recordLocalDiff({ task, run }: RunContext<S>): Promise<void> {
+    if (this.deps.cwdFor(task) === task.workingDir) return;
+    await bestEffort(() => this.deps.recordDiff?.(task, run), { op: 'workflowEngine.recordLocalDiff', level: 'warn', context: { taskId: task.id } });
+  }
+
   private podsHoldWork(ctx: RunContext<S>): boolean {
     return ctx.usesPods && ctx.task.id !== undefined && this.deps.cwdFor(ctx.task) !== ctx.task.workingDir && (!ctx.mixed || ctx.location !== LOCAL_TARGET);
   }
@@ -438,7 +456,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     if (!this.podsHoldWork(ctx)) return;
     const next = ctx.mover.then(async () => {
       await this.pullRepos(task);
-      await this.deps.onWorkMoved?.(task, run, 'pod');
+      await this.deps.recordDiff?.(task, run);
     });
     ctx.mover = next.catch(() => undefined);
     await bestEffort(() => next, { op: 'workflowEngine.followCheckpoint', level: 'warn', context: { taskId: task.id } });
@@ -450,10 +468,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     if (ctx.location === LOCAL_TARGET) {
       await this.pushRepos(task);
     } else {
-      if (target === LOCAL_TARGET) {
-        await this.pullRepos(task);
-        await this.deps.onWorkMoved?.(task, ctx.run, 'local');
-      }
+      if (target === LOCAL_TARGET) await this.pullRepos(task);
       await ctx.pod?.dispose();
       delete ctx.pod;
       delete ctx.podTarget;
@@ -665,6 +680,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
         return null;
       }
       if (pod && result.outcome !== 'skipped') result = await this.checkpointed(ctx, pod, result, mask);
+      if (!pod && ctx.mixed && ctx.location === LOCAL_TARGET && result.outcome !== 'skipped') await this.recordLocalDiff(ctx);
       const lost = pod !== undefined && result.outcome !== 'pass' && result.outcome !== 'skipped' && (await pod.isLost());
       if (!lost && ownPod && ctx.pod && result.outcome !== 'skipped') result = await this.resyncWorkflowPod(ctx.pod, result, mask);
       return { result, lost };

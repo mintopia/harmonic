@@ -265,10 +265,9 @@ export class Runner {
           }
         : {}),
       ...(this.archive ? { stepOutputLog: (task, run, ref) => this.archive!.stepRunOutputLog(task, run.number, ref) } : {}),
-      onWorkMoved: async (task, run, to) => {
-        const live = { stat: null, diffBaseOid: null, diffHeadOid: null, repoDiffs: null };
+      recordDiff: async (task, run) => {
         const attempt = await this.attempts.get(run.id);
-        await this.attempts.update(run.id, to === 'local' ? live : { ...(await this.diffSnapshotFor(task, run.id)), repoDiffs: await snapshotRepoDiffs(task, attempt, true) });
+        await this.attempts.update(run.id, { ...(await this.diffSnapshotFor(task, run.id)), repoDiffs: await snapshotRepoDiffs(task, attempt, true) });
       },
       recordSession: async (task, input) => this.sessionContinuation.recordSession({ ...input, workspaceId: task.workspaceId }),
       escalate: async (task, run, reason) => this.settleEscalated(task, await this.attempts.get(run.id), reason, {}),
