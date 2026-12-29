@@ -1,11 +1,10 @@
-import { join } from 'node:path';
 import type { TrackerRef } from '../tracker/adapter.js';
 import type { RoutingService } from '../domain/routing.js';
 import type { ResolvedRoute } from '../domain/route.js';
 import { Git } from './git.js';
-import { bestEffort, errorMessage, reportFailure } from '../error-handling.js';
+import { bestEffort, reportFailure } from '../error-handling.js';
 import type { AppConfig } from '../config.js';
-import { HOME_REPO_PATH, type AttemptRow, type TaskRepo, type TaskRow } from '../db/schema.js';
+import type { AttemptRow, TaskRepo, TaskRow } from '../db/schema.js';
 import type { AttemptStore } from '../domain/attempts.js';
 import type { EpicMergeEventStore, EpicTimelineStep } from '../domain/epic-merge-events.js';
 import { runTimedCriticDrive } from '../verification/critic.js';
@@ -16,19 +15,16 @@ import {
   buildMerge,
   MergeRefused,
   publishMerge,
-  publishMerges,
   runMergePolicy,
   type ConflictResolveContext,
   type MergeBuildDeps,
   type MergePolicyDeps,
   type MergePolicyOutcome,
   type MergeStepEvent,
-  type PendingMerge,
   type PostMergeCheckResult,
 } from './merge-policy.js';
-import { spannedRepos } from './repo-diffs.js';
-import { assertOwnRepo, ChildRepoUnusable, namingChildRepo } from './task-worktree.js';
-import { forEachYielding } from '../reliability/yield.js';
+import { branchCandidate, spannedRepos } from './repo-diffs.js';
+import { mergeSpannedRepos } from './spanned-merge.js';
 import type { RunnerOptions } from './runner.js';
 import type { RunnerEvents } from './runner-options.js';
 import type { TaskArchive } from '../archive/task-archive.js';
@@ -74,18 +70,6 @@ export interface EpicIntegrationMergeInput {
   runPostMergeCheck: (mergeOid: string, baseDir: string) => Promise<PostMergeCheckResult>;
 }
 
-interface RepoMergeTarget {
-  path: string;
-  dir: string;
-  baseBranch: string;
-}
-
-type PublishFailureReason = Extract<MergePolicyOutcome, { kind: 'escalated' }>['reason'];
-
-const repoTitle = (path: string): string => (path === HOME_REPO_PATH ? 'Home Repo' : `Child Repo ${path}`);
-
-const listTargets = (targets: readonly RepoMergeTarget[]): string => targets.map(({ path, baseBranch }) => `${repoTitle(path)} (into ${baseBranch})`).join(', ');
-
 export interface MergeCoordinatorDeps {
   getConfig: () => AppConfig;
   prompts: () => EnginePrompts;
@@ -111,14 +95,7 @@ export class MergeCoordinator {
    */
   async candidateHead(task: TaskRow, run: AttemptRow): Promise<string | null> {
     if (task.isolationMode === 'worktree') {
-      if (!run.branch || !run.baseBranch) return null;
-      const repos = spannedRepos(task) ?? [{ path: HOME_REPO_PATH, baseBranch: run.baseBranch }];
-      for (const { path, baseBranch } of repos) {
-        const dir = join(task.workingDir, path);
-        const base = path === HOME_REPO_PATH ? run.baseBranch : baseBranch;
-        if (base !== null && (await Git.commitsAhead(dir, base, run.branch)) > 0) return await Git.revParse(dir, run.branch);
-      }
-      return null;
+      return run.branch && run.baseBranch ? branchCandidate(task, run.branch, run.baseBranch) : null;
     }
     return run.verifiedHeadOid ?? null;
   }
@@ -262,96 +239,29 @@ export class MergeCoordinator {
     return { ok: false, reason: 'target-advanced', detail: outcome.message };
   }
 
-  /**
-   * Publish nothing until every changed repo's merge is built (ADR-0060). A repo whose base already holds the
-   * branch is skipped, so a rerun after an interrupted publish does only the rest.
-   */
   private async mergeSpannedRepos(task: TaskRow, run: AttemptRow, repos: readonly TaskRepo[]): Promise<MergeIntoBaseOutcome> {
-    const branch = run.branch!;
-    const homeBase = run.baseBranch!;
-    const { merged, unmerged } = await this.repoMergeProgress(task, branch, homeBase, repos);
     const events = this.mergeStepRecorder(run);
-    const conflictedFiles = new Set<string>();
-    let turnsUsed = 0;
     const route = await this.deps.routing.ticketRoute(task);
-    const conflictResolveTurns = route.ok ? task.conflictResolveTurns : 0;
-
-    const fail = (target: RepoMergeTarget, reason: PublishFailureReason, message: string): MergeIntoBaseOutcome => {
-      events.record(target.path, { step: 'escalated', reason, message });
-      const unroutable = !route.ok && reason === 'conflict' && task.conflictResolveTurns > 0 ? `${route.reason} It cannot run the conflict resolution turn. ` : '';
-      const rest = unmerged.filter((other) => !merged.includes(other));
-      const progress = merged.length === 0 ? 'Nothing was published.' : `Merged: ${listTargets(merged)}. Not merged: ${listTargets(rest)}. Retry merges only the rest.`;
-      return { ok: false, reason: reason === 'conflict' ? 'conflict' : 'stale-base', detail: `${repoTitle(target.path)} stopped the merge. ${progress}\n${unroutable}${message}`, conflictedFiles: [...conflictedFiles] };
-    };
-
-    const publish = async (): Promise<MergeIntoBaseOutcome> => {
-      const pending: PendingMerge[] = [];
-      for (const target of unmerged) {
-        const { path, dir, baseBranch } = target;
-        const deps: MergeBuildDeps = {
-          resolveConflictTurn: async (ctx) => {
-            turnsUsed++;
-            if (route.ok) await this.runConflictTurn(task, run, route, { ...ctx, repoDir: dir }, path);
-          },
-          runPostMergeCheck: async () => ({ pass: true, output: '' }),
-          onStep: (step) => {
-            if (step.step === 'conflict') for (const file of step.paths) conflictedFiles.add(path === HOME_REPO_PATH ? file : `${path}/${file}`);
-            events.record(path, step);
-          },
-        };
-        events.record(path, { step: 'started', baseBranch, taskBranch: branch });
-        const built = await buildMerge({ baseDir: dir, baseBranch, taskBranch: branch, conflictResolveTurns, postMergeCheck: false }, deps).catch((error: unknown) => ({
-          kind: 'escalated' as const,
-          reason: error instanceof MergeRefused ? ('conflict' as const) : ('write-failed' as const),
-          message: errorMessage(error),
-        }));
-        if (built.kind === 'escalated') return fail(target, built.reason, built.message);
-        pending.push({
-          merge: built.merge,
-          deps,
-          onMerged: (mergeOid) => {
-            merged.push(target);
-            events.record(path, { step: 'merged', mergeOid });
-          },
-        });
-      }
-      const published = await publishMerges(pending);
-      if (published.kind === 'stopped') return fail(unmerged[published.index]!, published.reason, published.message);
-      return {
-        ok: true,
-        mode: 'cas',
-        oid: await Git.revParse(task.workingDir, homeBase),
-        baseBranch: homeBase,
-        branch,
-        repos: merged.map(({ path, baseBranch }) => ({ path, baseBranch })),
-        ...(turnsUsed > 0 ? { resolved: { turns: turnsUsed, files: [...conflictedFiles] } } : {}),
-      };
-    };
-
-    const outcome = await publish();
-    await events.settled();
-    for (const { dir, baseBranch } of unmerged.filter((target) => merged.includes(target))) {
-      await bestEffort(() => this.deps.postMerge?.({ repoDir: dir, baseBranch }), { op: 'runner.mergeSpannedRepos.postMerge', level: 'warn', context: { taskId: task.id, repoDir: dir } });
+    try {
+      return await mergeSpannedRepos({
+        homeDir: task.workingDir,
+        homeBase: run.baseBranch!,
+        branch: run.branch!,
+        repos,
+        conflictResolveTurns: route.ok ? task.conflictResolveTurns : 0,
+        turnsUnavailable: !route.ok && task.conflictResolveTurns > 0 ? route.reason : null,
+        recordedMerges: await this.deps.attempts.repoMergesForTask(task.id),
+        runConflictTurn: async ({ path, dir }, ctx) => {
+          if (route.ok) await this.runConflictTurn(task, run, route, { ...ctx, repoDir: dir }, path);
+        },
+        onStep: events.record,
+        onPublished: async ({ dir, baseBranch }) => {
+          await bestEffort(() => this.deps.postMerge?.({ repoDir: dir, baseBranch }), { op: 'runner.mergeSpannedRepos.postMerge', level: 'warn', context: { taskId: task.id, repoDir: dir } });
+        },
+      });
+    } finally {
+      await events.settled();
     }
-    return outcome;
-  }
-
-  private async repoMergeProgress(task: TaskRow, branch: string, homeBase: string, repos: readonly TaskRepo[]): Promise<{ merged: RepoMergeTarget[]; unmerged: RepoMergeTarget[] }> {
-    const merged: RepoMergeTarget[] = [];
-    const unmerged: RepoMergeTarget[] = [];
-    await forEachYielding(repos, async ({ path, baseBranch: recordedBase }) => {
-      const dir = join(task.workingDir, path);
-      const baseBranch = path === HOME_REPO_PATH ? homeBase : recordedBase;
-      assertOwnRepo(path, dir);
-      if (baseBranch === null) throw new ChildRepoUnusable(path, 'it had no branch checked out when the Task started');
-      const target = { path, dir, baseBranch };
-      const read = async (): Promise<void> => {
-        if ((await Git.commitCount(dir, branch, '--not', baseBranch)) > 0) unmerged.push(target);
-        else if ((await Git.taskMergeCommit(dir, baseBranch, branch)) !== null) merged.push(target);
-      };
-      await (path === HOME_REPO_PATH ? read() : namingChildRepo(path, read));
-    });
-    return { merged, unmerged };
   }
 
   private mergeStepRecorder(run: AttemptRow): { record: (repo: string, step: MergeStepEvent) => void; settled: () => Promise<void> } {

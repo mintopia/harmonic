@@ -485,6 +485,21 @@ export class AttemptStore {
     return rows.map((row) => deserializeAttemptEvent(row).payload);
   }
 
+  /** The last merge commit each repo recorded across the Task's Attempts, by repo path. */
+  async repoMergesForTask(taskId: number): Promise<Map<string, string>> {
+    const step = sql`json_extract(${attemptEvents.payload}, '$.step.step')`;
+    const rows = await this.db.read((db) =>
+      db
+        .select({ repo: sql<string | null>`json_extract(${attemptEvents.payload}, '$.repo')`, mergeOid: sql<string | null>`json_extract(${attemptEvents.payload}, '$.step.mergeOid')` })
+        .from(attemptEvents)
+        .innerJoin(attempts, eq(attempts.id, attemptEvents.attemptId))
+        .where(and(eq(attempts.taskId, taskId), eq(attemptEvents.type, 'lifecycle'), sql`json_extract(${attemptEvents.payload}, '$.event') = 'merge-step'`, sql`${step} = 'merged'`))
+        .orderBy(asc(attemptEvents.id))
+        .all(),
+    );
+    return new Map(rows.flatMap(({ repo, mergeOid }) => (repo !== null && mergeOid !== null ? [[repo, mergeOid] as const] : [])));
+  }
+
   /** Per-Attempt tool-call snapshot, overwritten by the Runner's in-memory rollup. */
   async replaceToolCalls(attemptId: number, totals: ReadonlyMap<string, number>): Promise<void> {
     await this.db.write(async (db) => {

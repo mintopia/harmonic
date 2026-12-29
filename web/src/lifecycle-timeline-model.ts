@@ -134,8 +134,8 @@ function lifecycleRow(payload: Record<string, unknown> | null): RowCore {
       const row = mergeStepRow(step, 0);
       const detail = row.detail ?? row.log;
       const repo = text(payload?.repo);
-      const named = repo === null ? detail : detail === null ? repoName(repo) : `${repoName(repo)} · ${detail}`;
-      return { label: row.label, detail: named, tone: row.tone, tag: 'MERGE' };
+      const named = [repo === null ? null : repoName(repo), detail].filter((part) => part !== null).join(' · ');
+      return { label: row.label, detail: named || null, tone: row.tone, tag: 'MERGE' };
     }
     case 'rebase-conflict':
       return { label: 'Rebase hit a conflict', detail: text(payload?.baseBranch), tone: 'failed', tag: null };
@@ -320,11 +320,7 @@ function agentMessageRow(data: Record<string, unknown> | null): Omit<LifecycleTi
   };
 }
 
-/** A merge sub-step whose terminal outcome the high-level `merged`/`escalated`
- * lifecycle event already renders (and which also fires from non-merge paths):
- * drop the granular twin so the timeline shows the outcome once. A multi-repo
- * step (it has a `repo`) is the only record of which repo merged, so it stays;
- * its `post-check-skipped` is noise next to the workflow's own check step. */
+/** The high-level `merged`/`escalated` event already shows a single-repo merge's outcome, but not which repo of several it was. */
 function isRedundantMergeStep(event: TicketTimelineEvent): boolean {
   if (event.kind !== 'lifecycle') return false;
   const payload = (event.data as { payload?: { event?: string; repo?: string; step?: { step?: string } } } | null)?.payload;

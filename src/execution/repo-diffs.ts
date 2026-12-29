@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AttemptRepoDiff, AttemptRow, TaskRepo, TaskRow } from '../db/schema.js';
+import { HOME_REPO_PATH, type AttemptRepoDiff, type AttemptRow, type TaskRepo, type TaskRow } from '../db/schema.js';
 import { parseUnifiedDiff, type DiffFile } from '../domain/unified-diff.js';
 import { orFallback } from '../error-handling.js';
 import { forEachYielding } from '../reliability/yield.js';
@@ -16,6 +16,16 @@ export interface RepoDiffFile extends DiffFile {
 
 export function spannedRepos(task: Pick<TaskRow, 'repos'>): TaskRepo[] | null {
   return task.repos && task.repos.length > 1 ? task.repos : null;
+}
+
+/** The tip of the first repo whose branch has commits its base lacks. */
+export async function branchCandidate({ workingDir, repos }: Pick<TaskRow, 'workingDir' | 'repos'>, branch: string, homeBase: string): Promise<string | null> {
+  for (const { path, baseBranch } of spannedRepos({ repos }) ?? [{ path: HOME_REPO_PATH, baseBranch: homeBase }]) {
+    const dir = join(workingDir, path);
+    const base = path === HOME_REPO_PATH ? homeBase : baseBranch;
+    if (base !== null && (await Git.commitsAhead(dir, base, branch)) > 0) return Git.revParse(dir, branch);
+  }
+  return null;
 }
 
 function repoDir(task: DiffTask, path: string): string {

@@ -358,46 +358,51 @@ export type PublishMergesOutcome =
   | ({ kind: 'stopped'; index: number; cause?: unknown } & PublishFailure);
 
 interface PublishSlot extends PendingMerge {
-  index: number;
   mergeOid: string | null;
   reconcileRebuilds: number;
   unsupportedRebuilds: number;
 }
 
-type SlotBlock = { slot: PublishSlot; conflict: ReconcileConflict } | { slot: PublishSlot; failure: PublishFailure; cause?: unknown };
+type PublishBlock =
+  | { kind: 'conflict'; slot: PublishSlot; conflict: ReconcileConflict }
+  | { kind: 'stopped'; slot: PublishSlot; failure: PublishFailure; cause?: unknown };
 
-const gitThrew = (slot: PublishSlot, cause: unknown): SlotBlock => ({ slot, failure: { reason: 'write-failed', message: errorMessage(cause) }, cause });
-
-/** Checks that every merge still fits its base before moving any of them. */
-async function publishAll(slots: readonly PublishSlot[]): Promise<SlotBlock | null> {
-  if (slots.length > 1) {
-    for (const slot of slots) {
-      try {
-        const fitted = await fitToBase(slot.merge);
-        if (fitted.kind === 'reconcile-conflict') return { slot, conflict: fitted };
-      } catch (error) {
-        return gitThrew(slot, error);
-      }
-    }
+async function guarded(slot: PublishSlot, step: () => Promise<PublishBlock | null>): Promise<PublishBlock | null> {
+  try {
+    return await step();
+  } catch (cause) {
+    return { kind: 'stopped', slot, failure: { reason: 'write-failed', message: errorMessage(cause) }, cause };
   }
+}
+
+async function firstBlock(slots: readonly PublishSlot[], step: (slot: PublishSlot) => Promise<PublishBlock | null>): Promise<PublishBlock | null> {
   for (const slot of slots) {
-    try {
-      const published = await publish(slot.merge, slot.deps);
-      if (published.kind === 'reconcile-conflict') return { slot, conflict: published };
-      if (published.kind === 'write-failed') return { slot, failure: { reason: 'write-failed', message: `Couldn't update ${slot.merge.input.baseBranch}: ${published.detail}` } };
-      slot.mergeOid = published.mergeOid;
-    } catch (error) {
-      return gitThrew(slot, error);
-    }
-    slot.onMerged?.(slot.mergeOid);
+    const block = await guarded(slot, () => step(slot));
+    if (block) return block;
   }
   return null;
 }
 
-/** Replaces the slot's merge with one built on the moved base, or says why it could not. */
-async function rebuildSlot(slot: PublishSlot, { currentTip, paths, unsupported }: ReconcileConflict): Promise<PublishFailure | null> {
+async function checkFit(slot: PublishSlot): Promise<PublishBlock | null> {
+  const fitted = await fitToBase(slot.merge);
+  return fitted.kind === 'fits' ? null : { kind: 'conflict', slot, conflict: fitted };
+}
+
+async function publishSlot(slot: PublishSlot): Promise<PublishBlock | null> {
+  const published = await publish(slot.merge, slot.deps);
+  if (published.kind === 'reconcile-conflict') return { kind: 'conflict', slot, conflict: published };
+  if (published.kind === 'write-failed') {
+    return { kind: 'stopped', slot, failure: { reason: 'write-failed', message: `Couldn't update ${slot.merge.input.baseBranch}: ${published.detail}` } };
+  }
+  slot.mergeOid = published.mergeOid;
+  slot.onMerged?.(published.mergeOid);
+  return null;
+}
+
+async function rebuildSlot(slot: PublishSlot, { currentTip, paths, unsupported }: ReconcileConflict): Promise<PublishBlock | null> {
   const { merge, deps } = slot;
   const { input } = merge;
+  const stopped = (failure: PublishFailure): PublishBlock => ({ kind: 'stopped', slot, failure });
   emitStep(deps, { step: 'rebuilding', fromBase: merge.baseTipOid, toBase: currentTip, paths });
   logger.warn('merge: reconcile conflict; rebuilding onto the new base tip', {
     'merge.repo': input.baseDir,
@@ -406,37 +411,41 @@ async function rebuildSlot(slot: PublishSlot, { currentTip, paths, unsupported }
   });
   if (unsupported) {
     slot.unsupportedRebuilds++;
-    if (slot.unsupportedRebuilds > UNSUPPORTED_GIT_MAX_REBUILDS) return { reason: 'conflict', message: unsupportedGitMessage(input.taskBranch, input.baseBranch, UNSUPPORTED_GIT_MAX_REBUILDS) };
+    if (slot.unsupportedRebuilds > UNSUPPORTED_GIT_MAX_REBUILDS) return stopped({ reason: 'conflict', message: unsupportedGitMessage(input.taskBranch, input.baseBranch, UNSUPPORTED_GIT_MAX_REBUILDS) });
   } else {
     slot.reconcileRebuilds++;
-    if (slot.reconcileRebuilds > MAX_RECONCILE_REBUILDS) return { reason: 'conflict', message: reconcileConflictMessage(input.taskBranch, input.baseBranch, MAX_RECONCILE_REBUILDS) };
+    if (slot.reconcileRebuilds > MAX_RECONCILE_REBUILDS) return stopped({ reason: 'conflict', message: reconcileConflictMessage(input.taskBranch, input.baseBranch, MAX_RECONCILE_REBUILDS) });
   }
   const rebuilt = await buildOnto(input, deps, currentTip);
-  if (rebuilt.kind === 'escalated') return { reason: rebuilt.reason, message: rebuilt.message };
+  if (rebuilt.kind === 'escalated') return stopped({ reason: rebuilt.reason, message: rebuilt.message });
   slot.merge = rebuilt.merge;
   return null;
 }
 
 /**
- * Publish merges built in different repos, holding every repo's lock (ADR-0060). A conflict with a moved base
- * releases the locks and rebuilds. Git cannot write several repos atomically, so a stop can leave earlier ones published.
+ * Holds every repo's lock and moves no base until every merge fits its own (ADR-0060). Git cannot write several repos
+ * atomically, so a stop can still leave earlier ones published. Call without the locks if a rebuild can run resolve turns.
  */
 export async function publishMerges(pending: readonly PendingMerge[]): Promise<PublishMergesOutcome> {
-  const slots = pending.map((entry, index): PublishSlot => ({ ...entry, index, mergeOid: null, reconcileRebuilds: 0, unsupportedRebuilds: 0 }));
+  const slots = pending.map((entry): PublishSlot => ({ ...entry, mergeOid: null, reconcileRebuilds: 0, unsupportedRebuilds: 0 }));
   for (;;) {
     const waiting = slots.filter(({ mergeOid }) => mergeOid === null);
-    let block = await withPublishLocks(waiting.map(({ merge }) => merge.input.baseDir), () => publishAll(waiting));
+    let block = await withPublishLocks(
+      waiting.map(({ merge }) => merge.input.baseDir),
+      async () => (waiting.length > 1 ? await firstBlock(waiting, checkFit) : null) ?? firstBlock(waiting, publishSlot),
+    );
     if (block === null) return { kind: 'merged', mergeOids: slots.flatMap(({ mergeOid }) => mergeOid ?? []) };
-    const { slot } = block;
-    if ('conflict' in block) {
-      const { conflict } = block;
-      block = await rebuildSlot(slot, conflict).then((failure) => (failure ? { slot, failure } : null), (error: unknown) => gitThrew(slot, error));
+    if (block.kind === 'conflict') {
+      const { slot, conflict } = block;
+      block = await guarded(slot, () => rebuildSlot(slot, conflict));
     }
-    if (block && 'failure' in block) return { kind: 'stopped', index: slot.index, ...block.failure, ...('cause' in block ? { cause: block.cause } : {}) };
+    if (block?.kind === 'stopped') {
+      const { slot, failure } = block;
+      return { kind: 'stopped', index: slots.indexOf(slot), ...failure, ...('cause' in block ? { cause: block.cause } : {}) };
+    }
   }
 }
 
-/** Hold the base-checkout lock only when conflict turns are 0: a conflict with a moved base rebuilds the merge, resolve turns included (ADR-0040). */
 export async function publishMerge(merge: BuiltMerge, deps: MergeBuildDeps): Promise<MergePolicyOutcome> {
   const outcome = await publishMerges([{ merge, deps }]);
   if (outcome.kind === 'merged') return { kind: 'merged', mergeOid: outcome.mergeOids[0]! };

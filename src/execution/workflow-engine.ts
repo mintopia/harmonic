@@ -1,4 +1,5 @@
 import { usageFromAcp } from './usage.js';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AcpInitializeResult } from '../acp/driver.js';
 import type { AppConfig, HarnessConfig, HarnessId, VerificationCommand } from '../config.js';
@@ -722,7 +723,8 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       const { path } = repo;
       if (path === HOME_REPO_PATH) return;
       const dir = join(cwd, path);
-      assertOwnRepo(path, join(task.workingDir, path));
+      const cloneIsGone = !existsSync(join(task.workingDir, path, '.git'));
+      if (cloneIsGone) return;
       assertOwnRepo(path, dir);
       const baseBranch = await this.worktreeBaseBranch(task, repo);
       if ((await namingChildRepo(path, () => Git.commitCount(dir, 'HEAD', '--not', branch, baseBranch))) > 0) stray.push(path);

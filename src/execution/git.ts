@@ -1103,6 +1103,17 @@ export const Git = {
     return paths;
   },
 
+  unstagedPaths: async (dir: string): Promise<Set<string>> => new Set((await gitUntrimmed(dir, ['diff', '--name-only', '--no-renames', '-z'])).split('\0').filter(Boolean)),
+
+  async indexMatches(dir: string, rev: string): Promise<boolean> {
+    try {
+      await git(dir, 'diff', '--cached', '--quiet', rev);
+      return true;
+    } catch {
+      return false;
+    }
+  },
+
   /** Per-path `A`/`M`/`D` status between two commit-ish revisions, straight
    * from the object store (`--no-renames`, so a rename never hides as one
    * combined record). Works without a checkout of either revision. */

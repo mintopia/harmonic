@@ -7,7 +7,9 @@ import { baselineConfig } from '../src/config.js';
 import type { AttemptRow, TaskRepo, TaskRow } from '../src/db/schema.js';
 import { bundledEnginePrompts } from '../src/domain/bundled-prompts.js';
 import { resolveRoute } from '../src/domain/route.js';
+import type { TaskWithDeps } from '../src/domain/tasks.js';
 import { MergeCoordinator, type MergeCoordinatorDeps } from '../src/execution/merge-coordinator.js';
+import { hasCandidateFor } from '../src/server/serialize.js';
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync('git', ['-C', dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -35,6 +37,7 @@ describe('mergeTicket across the repos a Task spans (#1053)', () => {
   let steps: RecordedStep[];
   let turns: string[];
   let resolveTurn: (cwd: string) => void;
+  let recordedMerges: Map<string, string>;
 
   const initRepo = (dir: string, base: string): void => {
     mkdirSync(dir, { recursive: true });
@@ -59,8 +62,10 @@ describe('mergeTicket across the repos a Task spans (#1053)', () => {
       getConfig: baselineConfig,
       prompts: bundledEnginePrompts,
       attempts: {
-        appendEvent: async (_id: number, { payload }: { payload: { event: string; repo: string; step: { step: string } } }) => {
+        repoMergesForTask: async () => recordedMerges,
+        appendEvent: async (_id: number, { payload }: { payload: { event: string; repo: string; step: { step: string; mergeOid: string } } }) => {
           if (payload.event === 'merge-step') steps.push({ repo: payload.repo, step: payload.step.step });
+          if (payload.event === 'merge-step' && payload.step.step === 'merged') recordedMerges.set(payload.repo, payload.step.mergeOid);
           return {};
         },
         addAgentDuration: async () => undefined,
@@ -94,6 +99,7 @@ describe('mergeTicket across the repos a Task spans (#1053)', () => {
     initRepo(web, 'stable');
     for (const dir of [home, api, web]) git(dir, 'branch', BRANCH);
     steps = [];
+    recordedMerges = new Map();
     turns = [];
     resolveTurn = () => undefined;
   });
@@ -229,14 +235,56 @@ describe('mergeTicket across the repos a Task spans (#1053)', () => {
     for (const [index, dir] of [home, api, web].entries()) expect(git(dir, 'ls-tree', '--name-only', 'HEAD').split('\n')).toEqual(expect.arrayContaining([`one-${index}.txt`, `two-${index}.txt`]));
   });
 
+  it('still lists a merged repo after a rebase moved its branch onto the merge', async () => {
+    commitOnBranch(home, 'home.txt', 'home\n');
+    commitOnBranch(api, 'api.txt', 'api\n');
+    const lock = join(api, '.git/refs/heads/trunk.lock');
+    writeFileSync(lock, '');
+    await merge();
+    git(home, 'branch', '-f', BRANCH, 'main');
+
+    expect(await detailOf(merge())).toContain('Merged: Home Repo (into main). Not merged: Child Repo services/api (into trunk).');
+
+    rmSync(lock);
+    expect(await merge()).toMatchObject({ ok: true, repos: [{ path: '.' }, { path: API }] });
+  });
+
+  it('finishes the checkout sync of a repo whose publish was cut off after its ref moved', async () => {
+    commitOnBranch(home, 'home.txt', 'home\n');
+    commitOnBranch(home, 'shared.txt', 'task\n');
+    commitOnBranch(api, 'api.txt', 'api\n');
+    const oldTip = git(home, 'rev-parse', 'main');
+    const mergeOid = git(home, 'commit-tree', '-p', oldTip, '-p', BRANCH, '-m', 'merge', `${BRANCH}^{tree}`);
+    writeFileSync(join(home, '.gitignore'), '/services/api/\n/services/web/\n/mine/\n');
+    git(home, 'update-ref', 'refs/heads/main', mergeOid);
+
+    expect(await merge()).toMatchObject({ ok: true });
+
+    expect(git(home, 'rev-parse', 'main')).toBe(mergeOid);
+    expect(git(home, 'status', '--porcelain')).toBe('M .gitignore');
+    expect(readFileSync(join(home, 'home.txt'), 'utf8')).toBe('home\n');
+    expect(readFileSync(join(home, 'shared.txt'), 'utf8')).toBe('task\n');
+    expect(stepsOf('.')).toEqual(['checkout-synced']);
+  });
+
   it('names a Child Repo that is missing at merge time, and publishes nothing', async () => {
     commitOnBranch(home, 'home.txt', 'home\n');
     const homeBase = git(home, 'rev-parse', 'main');
     rmSync(web, { recursive: true });
 
-    await expect(merge()).rejects.toThrow(/Child Repo services\/web: .*no longer a git repository/);
+    expect(await detailOf(merge())).toMatch(/^Child Repo services\/web stopped the merge\. Nothing was published\.\n.*no longer a git repository/);
 
     expect(git(home, 'rev-parse', 'main')).toBe(homeBase);
+  });
+
+  it('lists what already merged when a Child Repo goes missing before the rerun', async () => {
+    commitOnBranch(home, 'home.txt', 'home\n');
+    commitOnBranch(api, 'api.txt', 'api\n');
+    writeFileSync(join(api, '.git/refs/heads/trunk.lock'), '');
+    await merge();
+    rmSync(web, { recursive: true });
+
+    expect(await detailOf(merge())).toContain('Child Repo services/web stopped the merge. Merged: Home Repo (into main). Not merged: Child Repo services/api (into trunk).');
   });
 
   it('passes without moving anything when no repo has changes', async () => {
@@ -246,8 +294,8 @@ describe('mergeTicket across the repos a Task spans (#1053)', () => {
   });
 });
 
-describe('candidateHead across the repos a Task spans (#1053)', () => {
-  it('counts commits that exist only in a Child Repo', async () => {
+describe('Accept across the repos a Task spans (#1053)', () => {
+  it('has a candidate when only a Child Repo has commits, in the API and in the action', async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'harmonic-multi-candidate-')));
     try {
       const api = join(home, API);
@@ -261,9 +309,12 @@ describe('candidateHead across the repos a Task spans (#1053)', () => {
       const tip = commitFile(api, 'api.txt', 'api\n');
       const repos: TaskRepo[] = [{ path: '.', baseBranch: 'main', baseOid: null }, { path: API, baseBranch: 'trunk', baseOid: null }];
 
-      const head = await new MergeCoordinator({} as MergeCoordinatorDeps).candidateHead({ workingDir: home, isolationMode: 'worktree', repos } as TaskRow, { branch: BRANCH, baseBranch: 'main' } as AttemptRow);
+      const attempt = { branch: BRANCH, baseBranch: 'main' } as AttemptRow;
+
+      const head = await new MergeCoordinator({} as MergeCoordinatorDeps).candidateHead({ workingDir: home, isolationMode: 'worktree', repos } as TaskRow, attempt);
 
       expect(head).toBe(tip);
+      expect(await hasCandidateFor({ workingDir: home, isolationMode: 'worktree', state: 'escalated', repos } as TaskWithDeps, attempt)).toBe(true);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
