@@ -254,6 +254,10 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
 
   const openDiff = (path: string) => {
     setDiff({ path, file: null, loading: true, error: null });
+    loadDiff(path);
+  };
+
+  const loadDiff = (path: string) => {
     const generation = workspaceGeneration.current;
     api.gitFileDiff(workspaceId, path).then(({ file }) => {
       if (workspaceGeneration.current === generation) setDiff((current) => current?.path === path ? { path, file, loading: false, error: null } : current);
@@ -354,6 +358,7 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
     setOpError(null);
     work().then(() => {
       status.reload();
+      if (diff) loadDiff(diff.path);
       if (action === 'commit') {
         setCommitDone(true);
         setTimeout(() => setCommitDone(false), 2500);

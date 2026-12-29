@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FilesPage } from '../web/src/components/FilesPage.js';
 import { makeWorkspace } from './component-smoke-harness.js';
 
-const { workspaceFile, workspaceFiles, gitStatus, stageGitPaths, unstageGitPaths, discardGitPaths, commitGitChanges, wsListeners } = vi.hoisted(() => ({
+const { workspaceFile, workspaceFiles, gitStatus, stageGitPaths, unstageGitPaths, discardGitPaths, commitGitChanges, gitFileDiff, wsListeners } = vi.hoisted(() => ({
+  gitFileDiff: vi.fn().mockResolvedValue({ file: null }),
   stageGitPaths: vi.fn().mockResolvedValue({ ok: true }),
   unstageGitPaths: vi.fn().mockResolvedValue({ ok: true }),
   discardGitPaths: vi.fn().mockResolvedValue({ ok: true }),
@@ -25,6 +26,7 @@ vi.mock('../web/src/api.js', () => ({
     unstageGitPaths,
     discardGitPaths,
     commitGitChanges,
+    gitFileDiff,
     workspaceFile,
     workspaceRawUrl: (workspaceId: number, path: string) => `/api/fs/raw?workspaceId=${workspaceId}&path=${encodeURIComponent(path)}`,
   },
@@ -243,6 +245,20 @@ describe('FilesPage Source Control in Child Repos (issue #1060)', () => {
     expect(message().value).toBe('api fix');
     await act(async () => { host!.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
     expect(commitGitChanges).toHaveBeenCalledWith(workspace.id, 'api fix', 'services/api');
+  });
+
+  it('refreshes an open diff after a git action changes the file', async () => {
+    gitFileDiff.mockResolvedValueOnce({ file: { path: 'services/api/b.ts', status: 'M', additions: 1, deletions: 0, lines: [{ kind: 'add', oldLn: null, newLn: 2, text: 'committed line' }] } });
+    await openSourceControl(homeAndChild);
+    await choose('services/api');
+    const row = Array.from(host!.querySelectorAll('button')).find((candidate) => candidate.textContent?.includes('b.ts'))!;
+    await act(async () => row.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(host?.textContent).toContain('committed line');
+
+    await act(async () => button('Stage all')!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+
+    expect(host?.textContent).not.toContain('committed line');
+    expect(host?.textContent).toContain('No textual changes to show for this file.');
   });
 
   it('stages all only in the chosen repo', async () => {
