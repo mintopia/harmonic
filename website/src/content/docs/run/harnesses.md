@@ -19,8 +19,9 @@ Workspace or Task default and Harmonic uses it for that work.
 
 Harmonic doesn't manage agent accounts. Each harness uses its own CLI
 login, so you sign in once on the machine Harmonic runs on with your own
-subscription, and Harmonic reuses that session. An API key set in the
-harness's `env` works instead of a login where you'd rather use one.
+subscription or account, and Harmonic reuses that session. An API key set in
+the harness's Environment setting works instead of a login where you'd rather
+use one. Antigravity's two logins bill differently; see [Antigravity](#antigravity).
 
 | Harness | Sign in with | Or set |
 | --- | --- | --- |
@@ -28,7 +29,7 @@ harness's `env` works instead of a login where you'd rather use one.
 | Codex | `codex` CLI login | `OPENAI_API_KEY` |
 | Copilot | `copilot login` (your Copilot subscription) | a PAT with the **Copilot Requests** permission (`COPILOT_GITHUB_TOKEN`) |
 | OpenCode | `opencode auth login` | the provider key that login stores |
-| Antigravity | `agy login` | none |
+| Antigravity | `agy login` (Google account, uses your Google plan quota) | `GEMINI_API_KEY` (billed per token to the Gemini API) |
 
 For Copilot on a shared or headless box the login may live in the system
 keychain, so run `copilot login` once as the user Harmonic runs as, or set
@@ -36,6 +37,72 @@ a token. If a harness isn't signed in, its work stops with an
 authentication error rather than running. If a harness starts but never
 finishes its handshake, the attempt fails with a handshake timeout after
 2 minutes. Harmonic has no setting for this limit.
+
+## Antigravity
+
+Antigravity runs through Google's `agy` CLI.
+
+### Install
+
+On Linux or macOS, install `agy` as the user Harmonic runs as:
+
+```sh
+curl -fsSL https://antigravity.google/cli/install.sh | bash
+```
+
+This installs `agy` to `~/.local/bin/agy`. Check it with `agy --version`. It
+must be on the PATH of the user Harmonic runs as, on the machine Harmonic runs
+on.
+
+### Log in
+
+Choose one. They bill differently.
+
+- **Google account.** Run `agy login` as the user Harmonic runs as. On a
+  headless or SSH machine, run `agy login --no-browser`: it prints a URL and
+  asks for the code. Check the login with `agy login --status`. Usage counts
+  against your Google plan's quota. `agy usage` shows what remains. See the
+  [Antigravity plans](https://antigravity.google/docs/plans).
+- **API key.** Create one at [Google AI Studio](https://aistudio.google.com/apikey),
+  then set `GEMINI_API_KEY` in the Environment setting of the Antigravity
+  Harness in Harmonic. Usage is billed per token to your Gemini API account,
+  not your Google plan.
+
+While `GEMINI_API_KEY` is set in the Harness, Harmonic uses it even if there is
+a Google login. Remove it to go back to the Google login. A `GEMINI_API_KEY`
+found only in Harmonic's own environment is ignored and not passed to `agy`, so
+runs never move to paid billing unnoticed. With neither a login nor a key, the
+Attempt fails with a message saying how to log in.
+
+Harmonic masks the key in events, transcripts and error messages. The dollar
+costs Harmonic shows for Antigravity are API rates, including with a Google
+login.
+
+### Unattended access
+
+Unattended Attempts run `agy` with `--dangerously-skip-permissions`, so they
+don't stop for prompts. Conversations still ask. There is no setting for this.
+
+### Models
+
+Antigravity offers 21 models: 15 Gemini and 6 Claude. Each reasoning effort is
+its own model, so you pick the effort by picking the model. For example,
+`gemini-4-neon-low` and `gemini-4-neon-high` are separate entries. The default
+is `gemini-4-neon-high`.
+
+| Model | Efforts |
+| --- | --- |
+| `gemini-4-neon` | low, medium, high, xhigh |
+| `gemini-4-carbon` | low, medium, high |
+| `gemini-4-hydrogen` | low, medium, high, xhigh |
+| `gemini-helium` | low, medium, high, xhigh |
+| `claude-opus-5-5` | low, medium, high |
+| `claude-sonnet-5-5` | low, medium, high |
+
+Append the effort to the model name to get the id, for example
+`claude-opus-5-5-high`.
+
+Antigravity is not available on Kubernetes Execution Targets yet.
 
 ## Configuring a harness in Harmonic
 
@@ -62,13 +129,6 @@ The app shortens Claude model ids to a readable name. For example,
 the Board, the ticket page and the Retry dialog. The id itself is unchanged,
 and it is the id Harmonic sends. Other models appear by their id. Harnesses
 appear as Claude, Codex, Copilot, OpenCode and Antigravity.
-
-### Antigravity models
-
-Each reasoning effort is its own model in Antigravity. For example,
-`gemini-4-neon-low` and `gemini-4-neon-high` are separate entries, and you
-pick the effort by picking the model. The default is `gemini-4-neon-high`.
-Antigravity is not available on Kubernetes Execution Targets yet.
 
 ### Model choice and cost
 
