@@ -11,9 +11,10 @@ const q = new URLSearchParams(window.location.search);
 export const stepVariant: f.StepVariant = runningStory ? 'running' : q.get('interrupted') === '1' ? 'interrupted' : q.get('passes') === '1' ? 'passes' : q.get('state') === 'escalated' ? 'failed' : 'single';
 export const noAttemptStory = q.get('noattempt') === '1';
 export const withWorkflowStory = workflowStory || stepVariant !== 'single' || noAttemptStory;
-const lastRun = { running: { state: 'running' as const, finishedAt: null, pullRequestUrl: null, reason: null }, interrupted: { state: 'failed' as const, reason: 'interrupted by process death', pullRequestUrl: null }, failed: { state: 'failed' as const, reason: 'pnpm test failed — 2 assertions in guardrail-defaults.test.ts.', pullRequestUrl: null } } as const;
+const lastRun = { running: { state: 'running' as const, finishedAt: null, pullRequestUrl: null, pullRequests: [], reason: null }, interrupted: { state: 'failed' as const, reason: 'interrupted by process death', pullRequestUrl: null, pullRequests: [] }, failed: { state: 'failed' as const, reason: 'pnpm test failed — 2 assertions in guardrail-defaults.test.ts.', pullRequestUrl: null, pullRequests: [] } };
 const lastAttempt = { running: { state: 'running' as const, endedAt: null }, interrupted: { state: 'failed' as const }, failed: { state: 'escalated' as const, escalationReason: 'escalated to human: verify failed' } } as const;
-const storyRuns = noAttemptStory ? [] : f.runs.map((r, i, all) => (i === all.length - 1 && stepVariant in lastRun ? { ...r, ...lastRun[stepVariant as keyof typeof lastRun] } : r));
+const twoPullRequests = [{ repo: '.', url: 'https://github.com/acme/harmonic-core/pull/214' }, { repo: 'services/payments-gateway', url: 'https://github.com/acme/payments-gateway/pull/58' }];
+const storyRuns = noAttemptStory ? [] : f.runs.map((r, i, all) => (i === all.length - 1 ? { ...r, ...(q.get('prs') === '2' ? { pullRequests: twoPullRequests } : {}), ...(stepVariant in lastRun ? lastRun[stepVariant as keyof typeof lastRun] : {}) } : r));
 const storyAttempts = noAttemptStory ? [] : f.attempts.map((a, i, all) => (i === all.length - 1 ? { ...a, ...(stepVariant in lastAttempt ? lastAttempt[stepVariant as keyof typeof lastAttempt] : {}), harness: 'claude', model: 'claude-opus-4-8', stepRuns: f.stepRunsFor(stepVariant) } : a));
 export const storyExecution: Task['execution'] = podParam === null ? null : { target: 'k8s-prod', podName: 'harmonic-task-482-7f9c', podState: podParam as 'pending' | 'running' | 'deleted' | 'lost', namespace: 'harmonic-agents', image: 'harmonic-harnesses:2.19.0', source: 'workflow' };
 export const workflowTaskFields = { workflowRef: 'Security review on label@4', workflowChosen: 'label' as const, workflowLabel: 'security', execution: storyExecution };
@@ -103,10 +104,10 @@ const fileText = (path: string): string | null => {
 };
 
 const gitStatusEntries: GitStatusEntry[] = [
-  { path: 'src/config.ts', indexStatus: 'M', worktreeStatus: '.' },
-  { path: 'src/db/schema.ts', indexStatus: '.', worktreeStatus: 'M' },
-  { path: 'README.md', indexStatus: 'A', worktreeStatus: '.' },
-  { path: 'web/new-panel.tsx', indexStatus: '?', worktreeStatus: '?' },
+  { repo: '', path: 'src/config.ts', indexStatus: 'M', worktreeStatus: '.' },
+  { repo: '', path: 'src/db/schema.ts', indexStatus: '.', worktreeStatus: 'M' },
+  { repo: '', path: 'README.md', indexStatus: 'A', worktreeStatus: '.' },
+  { repo: '', path: 'web/new-panel.tsx', indexStatus: '?', worktreeStatus: '?' },
 ];
 
 const dashboardWorkspaces = [
@@ -233,8 +234,9 @@ const fsListing = (path?: string): FsListing => ({
 });
 
 const worktreeFixtures: WorktreeInventoryEntry[] = [
-  { id: 'wt-1', workspaceId: 1, path: '/home/workspace/.harmonic-worktrees/task-172', branch: 'harmonic/task-172', subject: { kind: 'task', taskId: 172, title: f.task.summary }, sizeBytes: 84_000_000, dirty: false, changeCount: 0, state: 'Active' },
-  { id: 'wt-2', workspaceId: 1, path: '/home/workspace/.harmonic-worktrees/epic-166', branch: 'epic/166', subject: { kind: 'epic', epicRef: '166', title: f.epic.title }, sizeBytes: 92_000_000, dirty: true, changeCount: 4, state: 'Dirty' },
+  { id: 'wt-1', workspaceId: 1, path: '/home/workspace/.harmonic-worktrees/task-172', branch: 'harmonic/task-172', subject: { kind: 'task', taskId: 172, title: f.task.summary }, sizeBytes: 84_000_000, dirty: false, changeCount: 0, unsavedClones: [], state: 'Active' },
+  { id: 'wt-2', workspaceId: 1, path: '/home/workspace/.harmonic-worktrees/epic-166', branch: 'epic/166', subject: { kind: 'epic', epicRef: '166', title: f.epic.title }, sizeBytes: 92_000_000, dirty: true, changeCount: 4, unsavedClones: [], state: 'Dirty' },
+  { id: 'wt-3', workspaceId: 1, path: '/home/workspace/.harmonic-worktrees/task-168', branch: 'harmonic/task-168', subject: { kind: 'task', taskId: 168, title: f.task.summary }, sizeBytes: 71_000_000, dirty: false, changeCount: 0, unsavedClones: [{ path: 'vendor/lib', reason: '1 unpushed commit' }], state: 'Stale' },
 ];
 
 const channelFixtures: Channel[] = [
@@ -385,6 +387,16 @@ export const api: typeof RealApi = {
   scheduledJobs: () => ok({ jobs: [] }),
   operations: () => ok({ operations: [], recent: [] }),
   trackerKinds: () => ok({ kinds: trackerKindFixtures }),
+  childRepos: (_id: number) =>
+    ok({
+      childRepos: [
+        { path: 'packages/api', branch: 'main', problems: [], detectedCodeRepository: 'github' as const },
+        { path: 'packages/web', branch: 'develop', problems: [], detectedCodeRepository: 'gitlab' as const },
+        { path: 'vendor/scratch', branch: 'main', problems: [{ kind: 'not-ignored' as const, ignoreLine: '/vendor/scratch/' }], detectedCodeRepository: null },
+        { path: 'tools/old', branch: null, problems: [{ kind: 'detached-head' as const }], detectedCodeRepository: null },
+        { path: 'client work/site', branch: 'main', problems: [{ kind: 'whitespace-in-path' as const }], detectedCodeRepository: null },
+      ],
+    }),
   trackerDetection: (_id: number) => ok({ detectedTracker: { name: 'GitHub', kind: 'github' }, detectedCodeRepository: 'github' as const, repoDocTriageLabels: {} }),
   verifyTracker: (_id: number) => ok({ ok: true as const, identity: 'octocat' }),
   verifyRepository: (_id: number) => ok({ ok: true as const, identity: 'octocat' }),
@@ -515,7 +527,7 @@ export const api: typeof RealApi = {
   moveWorkspaceEntry: (_workspaceId: number, _from: string, to: string) =>
     ok({ name: to.split('/').pop() ?? to, path: to, type: 'file' as const, size: 0, excluded: false }),
   deleteWorkspaceEntry: (_workspaceId: number, _path: string) => ok({ ok: true as const }),
-  gitStatus: (_workspaceId: number) => ok({ entries: gitStatusEntries }),
+  gitStatus: (_workspaceId: number) => ok({ entries: gitStatusEntries, repos: [{ state: 'read' as const, path: '', branch: 'main' }] }),
   stageGitPaths: (_workspaceId: number, _paths: string[]) => ok({ ok: true as const }),
   unstageGitPaths: (_workspaceId: number, _paths: string[]) => ok({ ok: true as const }),
   discardGitPaths: (_workspaceId: number, _paths: string[]) => ok({ ok: true as const }),
@@ -523,8 +535,8 @@ export const api: typeof RealApi = {
   gitFileDiff: (_workspaceId: number, _path: string) => ok({ file: (f.diffFiles[0] as DiffFile | undefined) ?? null }),
   worktrees: (_opts?: { workspaceId?: number; limit?: number; offset?: number }) =>
     ok({ worktrees: worktreeFixtures, total: worktreeFixtures.length, reconciledAt: Date.now() }),
-  dirtyWorktreeFiles: (_id: string, _workspaceId?: number) => ok({ files: ['src/config.ts'] }),
-  cleanupWorktree: (_id: string, _workspaceId?: number) => ok({ removed: true }),
+  dirtyWorktreeFiles: (_id: string, _workspaceId?: number) => ok({ files: ['src/config.ts'], clones: [] }),
+  cleanupWorktree: (_id: string, _options?: { workspaceId?: number; discardClones?: boolean }) => ok({ removed: true }),
   reconcileWorktrees: (_workspaceId?: number) => ok({ removed: 0, recreated: 0, flagged: 0 }),
   workspaces: () => ok({ workspaces: f.workspaces, total: f.workspaces.length }),
   createWorkspace: (_input: { name: string; workingDir: string }) => ok(workspaceFixture),
@@ -587,8 +599,8 @@ export const api: typeof RealApi = {
   stepRunLog: (id: number) => ok({ status: 'available' as const, events: f.stepRunsFor(stepVariant).find((r) => r.id === id)?.kind === 'critic' ? f.criticLog : f.attemptLog, liveCursor: 999 }),
   stepRunPrompt: (_id: number) => Promise.resolve('/implement\n\nTicket #172: Guardrail defaults must not leak into per-task overrides.\n\nKeep the override null when the operator did not set one; resolve against the live default at read time.'),
   stepRunOutputUrl: (id: number) => `/api/step-runs/${id}/output`,
-  attemptDiff: (_id: number) => ok({ branch: f.task.branch ?? null, baseBranch: f.task.baseBranch ?? null, stat: f.task.stat }),
-  attemptDiffFiles: (_id: number) => ok({ files: f.diffFiles, total: f.diffFiles.length }),
+  attemptDiff: (_id: number) => ok({ branch: f.task.branch ?? null, baseBranch: f.task.baseBranch ?? null, stat: f.task.stat, repos: f.task.repoDiffs }),
+  attemptDiffFiles: (_id: number) => ok({ files: f.diffFiles.map((file) => ({ ...file, repo: '.' })), total: f.diffFiles.length }),
   changePassword: (_currentPassword: string, _newPassword: string) => ok({ ok: true as const }),
   removePassword: (_currentPassword: string) => ok({ ok: true as const }),
   conversations: (_workspaceId?: number) => ok({ conversations: conversationList, total: conversationList.length }),

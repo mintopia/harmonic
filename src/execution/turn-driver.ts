@@ -21,6 +21,8 @@ import type { EnginePrompts } from '../domain/bundled-prompts.js';
 import { messageText, resolveAgentMessages } from '../domain/agent-messages.js';
 import { SessionContinuation, type PersistSessionContext } from './session-continuation.js';
 import { BaseBranchUnresolved, EpicBaseNotReady } from './merge-coordinator.js';
+import { ChildRepoUnusable } from './task-worktree.js';
+import { WorktreeKeptError } from './unsaved-clones.js';
 import type { RunBoundaryResult } from './run-control.js';
 import type { GuardrailEventStore } from '../domain/guardrail-events.js';
 import { logger } from '../logger.js';
@@ -327,8 +329,8 @@ export class TurnDriver {
           taskAction: 'ready',
           reason: err.reason,
         });
-      } else if (err instanceof BaseBranchUnresolved) {
-        await this.deps.settleEscalated(task, run, err.reason, {});
+      } else if (err instanceof BaseBranchUnresolved || err instanceof ChildRepoUnusable || err instanceof WorktreeKeptError) {
+        await this.deps.settleEscalated(task, run, err.message, {});
       } else if (err instanceof GitError) {
         const cls = classifyGitFailure([err.stderr, err.message].filter(Boolean).join('\n'));
         const failure = this.deps.gitBreaker?.recordFailure(repoKey(task.workingDir));

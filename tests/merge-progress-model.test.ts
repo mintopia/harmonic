@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mergeStepRows } from '../web/src/merge-progress-model.js';
+import { mergeStepRows, repoDetail } from '../web/src/merge-progress-model.js';
 
 describe('mergeStepRows', () => {
   it('labels a skipped post-merge check honestly rather than as a pass', () => {
@@ -46,5 +46,21 @@ describe('mergeStepRows', () => {
   it('shows a reconcile conflict as a running rebuild with the conflicting paths as the log', () => {
     const rows = mergeStepRows([{ step: 'rebuilding', fromBase: 'a1b2c3d4e5f6', toBase: 'c3d4e5f6a1b2', paths: ['src/a.ts', 'src/b.ts'] }]);
     expect(rows[0]).toMatchObject({ label: 'Rebuilding on moved base', detail: '2 conflicting files', log: 'src/a.ts\nsrc/b.ts', tone: 'running' });
+  });
+
+  it('names the repo on a multi-repo row and drops post-check-skipped noise', () => {
+    const rows = mergeStepRows([
+      { step: 'started', baseBranch: 'develop', taskBranch: 'epic/42', repo: '.' },
+      { step: 'post-check-skipped', mergeOid: 'abc1234def', repo: 'services/api' },
+      { step: 'merged', mergeOid: 'abc1234def', repo: 'services/api' },
+    ]);
+    expect(rows.map((r) => [r.label, r.repo])).toEqual([['Merge started', 'Home Repo'], ['Merged', 'services/api']]);
+    expect(repoDetail(rows[1]!.repo, rows[1]!.detail)).toBe('services/api · abc1234');
+  });
+
+  it('leaves a row without a repo unchanged', () => {
+    const [row] = mergeStepRows([{ step: 'post-check-skipped', mergeOid: 'abc1234def' }]);
+    expect(row).not.toHaveProperty('repo');
+    expect(repoDetail(undefined, 'x')).toBe('x');
   });
 });

@@ -9,7 +9,10 @@ import type {
   TaskRow,
   NotificationRow,
   MergeStatus,
+  AttemptRepoDiff,
+  RepoPullRequest,
 } from '../db/schema.js';
+import { HOME_REPO_PATH } from '../db/schema.js';
 import type { TaskWithDeps } from '../domain/tasks.js';
 import { classifierRouteOf, type AttemptClassifier, type TaskClassifier, type TaskRouting } from '../domain/task-routing.js';
 import type { PersistedAttemptEvent } from '../domain/attempts.js';
@@ -290,6 +293,7 @@ export type ApiAttemptSummary = {
   verifiedHeadOid: string | null;
   /** The PR/MR the open-PR Merge Fate opened for this Attempt; null when none. */
   pullRequestUrl: string | null;
+  pullRequests: RepoPullRequest[];
   usage: AttemptUsage | null;
   cost: Cost | null;
   /** Total tool calls this Attempt's session made. */
@@ -364,6 +368,7 @@ export function attemptToApiSummary(run: TaskAttemptRow, toolCalls: number, cont
     stat: run.stat,
     verifiedHeadOid: run.verifiedHeadOid,
     pullRequestUrl: run.pullRequestUrl,
+    pullRequests: run.pullRequests ?? (run.pullRequestUrl ? [{ repo: HOME_REPO_PATH, url: run.pullRequestUrl }] : []),
     usage: parseUsage(run.usage),
     cost: parseCost(run.cost),
     toolCalls,
@@ -429,7 +434,13 @@ export interface ApiCurrentStep {
   kind: StepRunKind;
 }
 
-export type ApiTask = Omit<TaskWithDeps, 'workspaceId' | 'modelOptionOverrides' | 'isolationMode' | 'priority' | 'overrides' | 'archiveId' | 'workflowRequested' | 'classifierEnabled' | 'workflowRoutingUsage' | 'workflowRoutingCost' | TrackerFactColumns> & {
+export type ApiRepoDiff = Pick<AttemptRepoDiff, 'path' | 'baseBranch' | 'stat'>;
+
+export function repoDiffsToApi(repoDiffs: readonly AttemptRepoDiff[] | null | undefined): ApiRepoDiff[] | null {
+  return repoDiffs?.map(({ path, baseBranch, stat }) => ({ path, baseBranch, stat })) ?? null;
+}
+
+export type ApiTask = Omit<TaskWithDeps, 'workspaceId' | 'modelOptionOverrides' | 'isolationMode' | 'priority' | 'overrides' | 'archiveId' | 'repos' | 'workflowRequested' | 'classifierEnabled' | 'workflowRoutingUsage' | 'workflowRoutingCost' | TrackerFactColumns> & {
   workspaceId: number;
   /** Ticket-scoped Model Option overrides; empty when none. */
   modelOptionOverrides: Array<{ id: string; harness: string; model: string }>;
@@ -462,6 +473,7 @@ export type ApiTask = Omit<TaskWithDeps, 'workspaceId' | 'modelOptionOverrides' 
   branch: string | null;
   /** The latest attempt's `git diff --stat`, snapshotted at settle; null until then or in direct mode. */
   stat: string | null;
+  repoDiffs: ApiRepoDiff[] | null;
   /** The running attempt's `startedAt`; null unless the Task is running. */
   runStartedAt: number | null;
   /** Total tool-call count of the running attempt; null unless the Task is running. */
@@ -563,6 +575,7 @@ export function epicToListRow(ticket: Ticket, workspaceId: number): ApiEpicListR
     trackerLabel: null,
     branch: null,
     stat: null,
+    repoDiffs: null,
     runStartedAt: null,
     toolCount: null,
     attemptId: null,
@@ -577,9 +590,10 @@ export function epicToListRow(ticket: Ticket, workspaceId: number): ApiEpicListR
   };
 }
 
-function stripTrackerFactCols(task: Omit<TaskWithDeps, 'classifierEnabled'>): Omit<TaskWithDeps, TrackerFactColumns | 'archiveId' | 'workflowRequested' | 'classifierEnabled' | 'workflowRoutingUsage' | 'workflowRoutingCost'> {
+function stripTrackerFactCols(task: Omit<TaskWithDeps, 'classifierEnabled'>): Omit<TaskWithDeps, TrackerFactColumns | 'archiveId' | 'repos' | 'workflowRequested' | 'classifierEnabled' | 'workflowRoutingUsage' | 'workflowRoutingCost'> {
   const {
     archiveId,
+    repos,
     workflowRequested,
     workflowRoutingUsage,
     workflowRoutingCost,
@@ -654,6 +668,7 @@ export function taskToApiDto(
     trackerLabel: resolved.trackerLabel,
     branch: runs.at(-1)?.branch ?? null,
     stat: runs.at(-1)?.stat ?? null,
+    repoDiffs: repoDiffsToApi(runs.at(-1)?.repoDiffs),
     runStartedAt: running?.startedAt ?? null,
     toolCount: resolved.toolCount,
     attemptId: running?.id ?? null,

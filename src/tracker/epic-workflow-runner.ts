@@ -71,9 +71,10 @@ export class EpicWorkflowRunner {
       ...(input.guidance !== undefined ? { feedback: input.guidance } : {}),
     })) as EpicAttemptRow;
     this.publish(attempt);
-    const state: RunState = { input, cwd: await worktrees.acquire(input.repoDir, epicRef), mergeOid: null };
+    const state: RunState = { input, cwd: input.repoDir, mergeOid: null };
     this.runs.set(epicRef, state);
     try {
+      state.cwd = await worktrees.acquire(input.repoDir, epicRef);
       await this.engine.run(this.subject(input, workflowRef), attempt, resumed, input.continuation !== 'fresh');
       if (state.outcome === undefined) await this.settle(attempt, input, 'escalated', 'the workflow ended without completing', state);
       return state.outcome!;
@@ -112,6 +113,7 @@ export class EpicWorkflowRunner {
       trackerRef: input.epicRef,
       origin: 'mirrored',
       workingDir: this.deps.workspace.workingDir,
+      repos: input.spannedRepos,
     };
   }
 
@@ -155,8 +157,13 @@ export class EpicWorkflowRunner {
           epicRef: task.epicRef,
           defaultBranch: run.baseBranch!,
           integrationBranch: run.branch!,
+          spannedRepos: state.input.spannedRepos,
           runPostMergeCheck: async () => ({ pass: true, output: '' }),
         });
+        if (merged.kind === 'spanned') {
+          state.mergeOid = merged.homeMergeOid;
+          return merged.outcome;
+        }
         if (merged.kind === 'merged') {
           state.mergeOid = merged.mergeOid;
           return { ok: true, mode: 'cas', oid: merged.mergeOid, baseBranch: run.baseBranch!, branch: run.branch! };

@@ -79,6 +79,7 @@ CREATE TABLE `attempts` (
 	`diff_base_oid` text,
 	`diff_head_oid` text,
 	`stat` text,
+	`repo_diffs` text,
 	`verified_head_oid` text,
 	`usage` text,
 	`cost` text,
@@ -96,6 +97,7 @@ CREATE TABLE `attempts` (
 	`model` text,
 	`detail` text,
 	`pull_request_url` text,
+	`pull_requests` text,
 	FOREIGN KEY (`task_id`) REFERENCES `tasks`(`id`) ON UPDATE no action ON DELETE no action,
 	FOREIGN KEY (`workspace_id`, `epic_ref`) REFERENCES `epics`(`workspace_id`, `tracker_ref`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`session_row_id`) REFERENCES `sessions`(`id`) ON UPDATE no action ON DELETE no action,
@@ -357,6 +359,7 @@ CREATE TABLE `tasks` (
 	`tracker_url` text,
 	`tracker_created_at` text,
 	`archive_id` text,
+	`repos` text,
 	`created_at` integer NOT NULL,
 	`updated_at` integer NOT NULL,
 	FOREIGN KEY (`workspace_id`) REFERENCES `workspaces`(`id`) ON UPDATE no action ON DELETE no action

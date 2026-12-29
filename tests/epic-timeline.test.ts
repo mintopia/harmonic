@@ -45,6 +45,19 @@ function epic(): Epic {
 }
 
 describe('EpicTimeline', () => {
+  it('names the repo on multi-repo rows and branch steps, dropping post-check-skipped', () => {
+    const e = epic();
+    e.timelineEvents = [
+      { seq: 1, at: 1_500, step: { step: 'branch-created', branch: 'epic/701', fromBranch: 'develop', oid: 'abcdef123', repo: 'services/api' } },
+      { seq: 2, at: 2_000, step: { step: 'post-check-skipped', mergeOid: 'abcdef123', repo: '.' } },
+      { seq: 3, at: 3_000, step: { step: 'merged', mergeOid: 'abcdef123', repo: '.' } },
+      { seq: 4, at: 4_000, step: { step: 'retired', branch: 'epic/701', baseBranch: 'develop', repo: 'services/api' } },
+    ];
+    const rows = epicTimelineRows(e);
+    expect(rows.map((r) => r.label)).toEqual(['Epic created', 'Created integration branch epic/701 from develop', 'Merged', 'Integration branch retired']);
+    expect(rows.slice(1).map((r) => r.detail)).toEqual(['services/api · abcdef1', 'Home Repo · abcdef1', 'services/api · epic/701']);
+  });
+
   it('orders lifecycle, integration, and retirement events chronologically', () => {
     expect(epicTimelineRows(epic()).map((row) => row.label)).toEqual([
       'Epic created',
@@ -90,6 +103,21 @@ describe('EpicTimeline', () => {
     expect(rows.slice(1).map((row) => [row.label, row.detail, row.tone, row.tag])).toEqual([
       ['Created integration branch epic/701 from develop', 'abcdef1', 'passed', 'INTEGRATION'],
       ['Integration branch epic/701 could not be created', 'ref exists', 'failed', 'INTEGRATION'],
+    ]);
+  });
+
+  it('renders integration-branch publish and unpublish rows, naming the Child Repo', () => {
+    const rows = epicTimelineRows({
+      ...epic(),
+      timelineEvents: [
+        { seq: 1, at: 1_500, step: { step: 'branch-published', branch: 'epic/701', remote: 'origin', oid: 'abcdef1234567' } },
+        { seq: 2, at: 1_800, step: { step: 'branch-unpublished', branch: 'epic/701', remote: 'origin', repo: 'services/api' } },
+      ],
+    });
+
+    expect(rows.slice(1).map((row) => [row.label, row.detail, row.tone, row.tag])).toEqual([
+      ['epic/701 published to origin', 'abcdef1', 'passed', 'INTEGRATION'],
+      ['epic/701 deleted from origin', 'services/api', 'passed', 'INTEGRATION'],
     ]);
   });
 

@@ -1,10 +1,10 @@
 import type { TrackerRef } from '../tracker/adapter.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { frozenRepoDiff, snapshotRepoDiffs, spannedRepos } from './repo-diffs.js';
 import { Git } from './git.js';
-import { mergeIntoBase } from './branch-merge.js';
-import { repoKey, withBaseCheckoutLock, withRepoLock } from './repo-lock.js';
-import { bestEffort, errorMessage, type FailureReport, type FireAndForget } from '../error-handling.js';
+import { repoKey } from './repo-lock.js';
+import { bestEffort, errorMessage, orFallback, type FailureReport, type FireAndForget } from '../error-handling.js';
 import { classifyGitFailure, type GitCircuitBreaker } from './git-failure.js';
 import type { AttemptUsageSnapshot } from './usage.js';
 import { LiveUsageTailer } from './live-usage-tailer.js';
@@ -29,7 +29,7 @@ import type { ClassifierOutcome, WorkflowClassifierOutcome } from '../domain/rou
 import { NO_CLASSIFIER, type WorkflowClassifierRecord } from '../domain/tasks.js';
 import { DomainError, GitError } from '../domain/errors.js';
 import { kubernetesTargetOf, kubernetesWorkflowRefusal, mixedWorkflowRefusal } from './workspace-execution-targets.js';
-import { mergeRemoteTicketBranch } from './remote-merge.js';
+import { NO_FORGE } from './pull-requests.js';
 import { AttemptStore, type AttemptGuardrailSnapshot } from '../domain/attempts.js';
 import type { EscalationCause } from '../domain/task-routing.js';
 import { AttemptSettleCoordinator, type SettleProjection, type DispositionKind } from '../domain/attempt-settle.js';
@@ -38,13 +38,18 @@ import type { TaskService } from '../domain/tasks.js';
 import { resolveGuardrails } from '../domain/setting-override.js';
 import { SessionContinuation } from './session-continuation.js';
 import { EpicMergeEventStore } from '../domain/epic-merge-events.js';
-import { MergeCoordinator, BaseBranchUnresolved, EpicBaseNotReady, type EpicIntegrationMergeInput, type MergeCoordinatorDeps } from './merge-coordinator.js';
+import { ChildRepoUnusable } from './task-worktree.js';
+import { baseRefs } from './changed-repos.js';
+import { childPodRepos } from './pod-repos.js';
+import { parseIntegrationBranch } from './epic-repos.js';
+import { EpicBranchDiverged, syncMemberEpicBranches } from './epic-publication.js';
+import { WorktreeKeptError } from './unsaved-clones.js';
+import { MergeCoordinator, BaseBranchUnresolved, EpicBaseNotReady, type EpicIntegrationMergeInput, type EpicIntegrationOutcome, type MergeCoordinatorDeps } from './merge-coordinator.js';
 export { BaseBranchUnresolved, EpicBaseNotReady };
 import { GuardrailEventStore } from '../domain/guardrail-events.js';
 import { parseCost, pricesForHarness, sumCosts } from '../domain/pricing.js';
 import { isForeignKeyViolation } from '../db/errors.js';
 import { logger } from '../logger.js';
-import type { MergePolicyOutcome } from './merge-policy.js';
 import type { EpicRefreshResolveDispatchOutcome, EpicRefreshResolveTarget } from './epic-coordinator.js';
 import type { AsyncDbHandle } from '../db/async.js';
 import type { SpanContext } from '@opentelemetry/api';
@@ -222,34 +227,21 @@ export class Runner {
       cwdFor: (task) => this.workspaceProvisioner.dispatchCwd(task),
       baseBranchFor: (task) => this.mergeCoordinator.resolveBaseBranch(task),
       mergeBranch: async (task, run) => {
-        await this.attempts.update(run.id, await this.diffSnapshotFor(task, run.id));
-        if (await this.runsOnKubernetes(task)) {
-          const outcome = await mergeRemoteTicketBranch({ repoDir: task.workingDir, remote: 'origin', baseBranch: run.baseBranch!, taskBranch: run.branch! });
-          return outcome.kind === 'merged'
-            ? { ok: true, mode: 'cas', oid: outcome.mergeOid, baseBranch: run.baseBranch!, branch: run.branch! }
-            : { ok: false, reason: outcome.reason === 'conflict' ? 'conflict' : 'stale-base', detail: outcome.message };
-        }
-        const merged = await withBaseCheckoutLock(task.workingDir, () =>
-          withRepoLock(task.workingDir, async () =>
-            mergeIntoBase({
-              repoDir: task.workingDir,
-              baseBranch: run.baseBranch!,
-              branch: run.branch!,
-              expectedOid: await Git.revParse(task.workingDir, run.branch!),
-              mode: 'merge',
-              noFastForward: true,
-              mutexHeld: true,
-            }),
-          ),
-        );
-        return !merged.ok && merged.reason === 'conflict' ? this.mergeCoordinator.resolveTicketConflict(task, run, merged.detail) : merged;
+        await this.attempts.update(run.id, { ...(await this.diffSnapshotFor(task, run.id)), ...(await this.repoDiffSnapshotFor(task, run.id)) });
+        const remote = (await this.runsOnKubernetes(task)) ? 'origin' : undefined;
+        await this.syncEpicBranches(task);
+        const outcome = await this.mergeCoordinator.mergeTicket(task, run, remote);
+        // Best effort, because the merge is already on the remote; every later reader of the Epic branch syncs it again.
+        if (remote !== undefined) await bestEffort(() => this.syncEpicBranches(task), { op: 'runner.mergeBranch.syncEpicBranches', level: 'warn', context: { taskId: task.id } });
+        return outcome;
       },
+      syncBases: (task) => this.syncEpicBranches(task),
       markTicketClosePending: async (task) => {
         await this.taskService.setTicketClosePending(task.id, true);
       },
       closeTicket: (task, comment) => this.autoDrive?.closeTicket(task, comment) ?? Promise.resolve(false),
       commentOnTicket: (task, body) => this.autoDrive?.commentOnTicket(task, body) ?? Promise.resolve(false),
-      openPullRequest: (task, run) => this.autoDrive?.openPullRequest(task, run) ?? Promise.resolve(null),
+      openPullRequests: async (task, run, repos) => (await this.autoDrive?.openPullRequests(task, run, repos)) ?? { opened: [], failures: repos.map(({ path }) => ({ repo: path, detail: NO_FORGE })) },
       ...(workflows?.pods
         ? {
             pods: createPodOpener<TaskRow>({
@@ -273,6 +265,10 @@ export class Runner {
           }
         : {}),
       ...(this.archive ? { stepOutputLog: (task, run, ref) => this.archive!.stepRunOutputLog(task, run.number, ref) } : {}),
+      recordDiff: async (task, run) => {
+        const attempt = await this.attempts.get(run.id);
+        await this.attempts.update(run.id, { ...(await this.diffSnapshotFor(task, run.id)), repoDiffs: await snapshotRepoDiffs(task, attempt, true) });
+      },
       recordSession: async (task, input) => this.sessionContinuation.recordSession({ ...input, workspaceId: task.workspaceId }),
       escalate: async (task, run, reason) => this.settleEscalated(task, await this.attempts.get(run.id), reason, {}),
       complete: async (task, run) => this.settleAutoCompleted(task, await this.attempts.get(run.id), {}),
@@ -487,6 +483,7 @@ export class Runner {
   /** Resume an escalated ticket, optionally recording guidance for its next Attempt. */
   async resumeWithGuidance(task: TaskRow, guidance: string, options: { startNow: boolean; reuseSession: boolean }): Promise<void> {
     const { startNow, reuseSession } = options;
+    if (startNow) await this.taskService.workContexts.assertFree(task);
     await this.repinWorkflow(task);
     const trimmed = guidance.trim();
     if (!trimmed && !startNow) {
@@ -513,8 +510,11 @@ export class Runner {
   /** Operator Accept (ADR-0038): overrides the failed workflow step and resumes the workflow after it on the same Attempt. */
   async acceptWorkflowStep(task: TaskRow, run: AttemptRow): Promise<void> {
     const pinned = await this.workflowTaskFor(task);
-    await this.workflowEngine.acceptFailed(pinned);
-    const working = await this.taskService.setState(task.id, 'working');
+    const working = await this.taskService.workContexts.admit(task, async () => {
+      await this.workflowEngine.acceptFailed(pinned);
+      return this.taskService.setState(task.id, 'working');
+    });
+    if (!working) return;
     await this.beginRun(working, undefined, await this.attempts.get(run.id));
   }
 
@@ -524,7 +524,7 @@ export class Runner {
    * ticket that left `ready` meanwhile is left alone.
    */
   async escalateUnspawned(taskId: number, reason: string): Promise<void> {
-    const task = await this.taskService.claimReady(taskId);
+    const task = await this.taskService.claimForEscalation(taskId);
     if (!task) return;
     const run = await this.attempts.create(task.id);
     await this.settleEscalated(task, run, reason, {});
@@ -759,14 +759,16 @@ export class Runner {
   /** Prepares the Attempt's workspace; a refusal settles the Attempt (back to `ready` when transient, escalated when not) and returns false. */
   private async prepareRunWorkspace(task: TaskRow, run: AttemptRow): Promise<boolean> {
     try {
+      await this.assertPodCanReachChildRepos(task);
+      await this.syncEpicBranches(task);
       await this.workspaceProvisioner.prepareWorkspace(task, run);
       this.gitBreaker?.recordSuccess(repoKey(task.workingDir));
       return true;
     } catch (err) {
       if (err instanceof EpicBaseNotReady) {
         await this.coordinateSettle(task, run, 'failed', { runState: 'failed', taskAction: 'ready', reason: err.reason });
-      } else if (err instanceof BaseBranchUnresolved) {
-        await this.settleEscalated(task, run, err.reason, {});
+      } else if (err instanceof BaseBranchUnresolved || err instanceof EpicBranchDiverged || err instanceof ChildRepoUnusable || err instanceof WorktreeKeptError) {
+        await this.settleEscalated(task, run, err.message, {});
       } else if (err instanceof GitError) {
         const cls = classifyGitFailure([err.stderr, err.message].filter(Boolean).join('\n'));
         const failure = this.gitBreaker?.recordFailure(repoKey(task.workingDir));
@@ -777,6 +779,25 @@ export class Runner {
       }
       return false;
     }
+  }
+
+  private async syncEpicBranches(task: TaskRow): Promise<void> {
+    const { workspaceId } = task;
+    const epicRef = parseIntegrationBranch(task.baseBranch);
+    if (epicRef === null || workspaceId === null) return;
+    // A person may name their own branch `epic/<x>`, and that one is not Harmonic's to push.
+    if (task.origin !== 'mirrored' && (await this.taskService.epicState(workspaceId, epicRef)) === null) return;
+    const events = new EpicMergeEventStore(this.asyncDb);
+    await syncMemberEpicBranches(task, (await this.runsOnKubernetes(task)) ? 'publish' : 'published-only', async (step) => {
+      await events.append(workspaceId, epicRef, step);
+      this.events.onEpicMergeStep?.({ workspaceId, epicRef });
+    });
+  }
+
+  private async assertPodCanReachChildRepos(task: TaskRow): Promise<void> {
+    if (!spannedRepos(task) || !(await this.runsOnKubernetes(task))) return;
+    const homeOrigin = await Git.originUrl(task.workingDir);
+    if (homeOrigin !== null) await childPodRepos(task, homeOrigin);
   }
 
   private startRunOperation(task: TaskRow, run: AttemptRow, parent: SpanContext | undefined): ReturnType<typeof startOperation> {
@@ -1074,7 +1095,7 @@ export class Runner {
   }
 
   /** @see {@link MergeCoordinator.mergeEpicIntegration} */
-  async mergeEpicIntegration(input: EpicIntegrationMergeInput): Promise<MergePolicyOutcome> {
+  async mergeEpicIntegration(input: EpicIntegrationMergeInput): Promise<EpicIntegrationOutcome> {
     return this.mergeCoordinator.mergeEpicIntegration(input);
   }
 
@@ -1128,13 +1149,14 @@ export class Runner {
     if (!run.branch || !run.baseBranch) {
       return { stat: null, diffBaseOid: null, diffHeadOid: null };
     }
+    const { stat: earlierStat, diffBaseOid: earlierBase, diffHeadOid: earlierHead } = run;
     try {
-      const [diffBaseOid, diffHeadOid, stat] = await Promise.all([
-        Git.mergeBase(task.workingDir, run.baseBranch, run.branch),
-        Git.revParse(task.workingDir, run.branch),
-        Git.diffStat(task.workingDir, run.baseBranch, run.branch),
-      ]);
-      return { stat, diffBaseOid, diffHeadOid };
+      const dir = task.workingDir;
+      const diffHeadOid = await Git.revParse(dir, run.branch);
+      // Once merged, the branch no longer shows what it added, so recomputing would lose the diff.
+      if (earlierStat !== null && earlierHead === diffHeadOid) return { stat: earlierStat, diffBaseOid: earlierBase, diffHeadOid };
+      const diffBaseOid = await Git.forkPoint(dir, diffHeadOid, await baseRefs(dir, run.baseBranch, await this.ranInPod(task)));
+      return { stat: await Git.numstatRange(dir, diffBaseOid, diffHeadOid), diffBaseOid, diffHeadOid };
     } catch (err) {
       logger.warn('diff snapshot failed; review diff will be blank for this attempt', {
         attemptId,
@@ -1142,8 +1164,20 @@ export class Runner {
         baseBranch: run.baseBranch,
         err: err instanceof Error ? err.message : String(err),
       });
-      return { stat: null, diffBaseOid: null, diffHeadOid: null };
+      return { stat: earlierStat, diffBaseOid: earlierBase, diffHeadOid: earlierHead };
     }
+  }
+
+  private ranInPod(task: TaskRow): Promise<boolean> {
+    return orFallback(() => this.runsOnKubernetes(task), { op: 'runner.ranInPod', level: 'warn', context: { taskId: task.id } }, false);
+  }
+
+  private async repoDiffSnapshotFor(task: TaskRow, attemptId: number): Promise<Pick<AttemptRow, 'repoDiffs'>> {
+    if (!spannedRepos(task)) return { repoDiffs: null };
+    const run = await this.attempts.get(attemptId);
+    const repoDiffs = await snapshotRepoDiffs(task, run, await this.ranInPod(task));
+    if (repoDiffs) await this.archive?.recordRepoDiffs(task, run.number, repoDiffs, (repo) => frozenRepoDiff(task, repo));
+    return { repoDiffs };
   }
 
   private async coordinateSettle(
@@ -1153,9 +1187,10 @@ export class Runner {
     projection: SettleProjection,
     patch: Partial<AttemptRow> = {},
   ): Promise<void> {
-    if (patch.stat === undefined && run.diffHeadOid == null && run.branch && run.baseBranch) {
+    if (patch.stat === undefined && run.branch && run.baseBranch && (run.diffHeadOid == null || (await this.ranInPod(task)))) {
       patch = { ...patch, ...(await this.diffSnapshotFor(task, run.id)) };
     }
+    patch = { ...patch, ...(await this.repoDiffSnapshotFor(task, run.id)) };
     await this.settleCoordinator.settle(task, run, type, projection, patch);
     await this.finishRunOperation(run.id);
   }

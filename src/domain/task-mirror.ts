@@ -100,11 +100,6 @@ export class TaskMirror {
     return dirty ? this.options.changed(row) : this.options.get(row.id);
   }
 
-  async claimMirroredAutoRun(id: number): Promise<TaskRow | undefined> {
-    const row = await this.db.write((db) => db.update(tasks).set({ state: 'working', updatedAt: Date.now() }).where(and(eq(tasks.id, id), eq(tasks.state, 'ready'), eq(tasks.origin, 'mirrored'))).returning().get());
-    return row ? this.options.changed(row) : undefined;
-  }
-
   /** Ids of this Workspace's done mirrored Tasks for `refs`, so a blocker absent from the open scan keeps its Dependency edge for display; a done blocker never blocks scheduling. */
   async doneMirroredIdsByRef(workspaceId: number, refs: TrackerRef[]): Promise<Map<TrackerRef, number>> {
     if (refs.length === 0) return new Map();

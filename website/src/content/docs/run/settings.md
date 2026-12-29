@@ -76,6 +76,18 @@ library covers:
 - Shared pieces such as **Conflict resolution**, **Self-heal**, **Operator
   message**, **Prior session**, the peer message prompts that shape how Attempts
   see each other's messages, and the Critic prompts such as **Critic role**.
+  Tick **Include engine fragments** to list these. In your own version of
+  **Conflict resolution**, keep `{repoDir}`: it names the repo being merged.
+- **Child Repos** (`childRepos`) and its Critic version (`criticChildRepos`):
+  added to every agent and Critic step of a ticket with
+  [Child Repos](#child-repos), and to no other. They list each repo's path and
+  base branch and tell the agent to commit in every repo it changes. The Critic
+  also gets the base and candidate revisions of each changed repo. Keep
+  `{repos}` in your version: it is where the list goes.
+
+When you save an edited engine fragment, keep the code the dialog suggests, such
+as `childRepos-edited`. Harmonic sends your version while it has that code;
+under any other code it is only a prompt you can include elsewhere.
 
 A Critic's own prompt is set on its `critic` step in
 [Workflows](/work/workflows/#configure-the-critic).
@@ -186,6 +198,34 @@ have unsaved edits.
 
 The Code Repository can differ from the tracker, for example Jira issues with
 code on GitHub.
+
+#### Child Repos
+
+When the Workspace's Working Directory holds other git repositories in
+folders below it, the section ends with a **Child Repos** list. Each row has
+a switch, the folder path and the branch checked out there. Every Child Repo
+is on by default; switch one off and save to leave it out. Submodules, linked
+worktrees and `node_modules` are not listed. The list is hidden when there are
+none.
+
+For setup, and for what a ticket does across several repos, see
+[Home Repos](/work/home-repos/).
+
+Each usable row also shows the forge detected from that repo's `origin`, or
+"None detected from the origin remote". Use the select below it to pick a
+different forge for that repo, or **Detected from origin** to go back. A
+Forgejo Child Repo adds the `FORGEJO_TOKEN` field above.
+
+A Child Repo that can't be used shows an **Unusable** chip, a switch that is
+off and can't be changed, and the reason:
+
+- **Not gitignored**: the Home Repo doesn't ignore the folder. Add the line
+  shown (copy it with the button) to the Working Directory's `.gitignore`;
+  Harmonic doesn't edit it for you.
+- **Detached HEAD**: the repository has no branch checked out. Check out a
+  branch in that folder.
+- **Whitespace in the path**: the path contains a space, tab or newline, so
+  workflow commands can't list it safely. Rename the folder to use it.
 
 ### Triage Labels
 

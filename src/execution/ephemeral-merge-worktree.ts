@@ -32,7 +32,7 @@ export async function withEphemeralMergeWorktree<T>(
     return await run(worktreeDir);
   } finally {
     try {
-      await Git.removeWorktree(repoDir, worktreeDir);
+      await Git.removeWorktree(repoDir, worktreeDir, { discardClones: true });
     } catch (error) {
       try {
         onRemoveError?.({ error, worktreeDir });
@@ -75,7 +75,7 @@ export async function sweepStaleMergeWorktrees(
     // tempDir's mtime, not admin's, is stable (set once at mkdtempSync; admin's own mtime moves on some writes).
     const stat = statSync(tempDir, { throwIfNoEntry: false });
     if (stat !== undefined && now() - stat.mtimeMs < olderThanMs) return;
-    await deps.removeWorktree(repoDir, path).catch((error) => {
+    await deps.removeWorktree(repoDir, path, { discardClones: true }).catch((error) => {
       logger.warn('merge-worktree sweep: git worktree remove failed, deleting the directory and pruning instead', {
         path,
         error: errorMessage(error),

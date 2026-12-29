@@ -42,6 +42,7 @@ it('rejects attempt-scoped and read keys on the secrets, tracker, repository, de
       { method: 'POST', url: '/api/workspaces/1/tracker/verify' },
       { method: 'POST', url: '/api/workspaces/1/repository/verify' },
       { method: 'GET', url: '/api/workspaces/1/tracker-detection' },
+      { method: 'GET', url: '/api/workspaces/1/child-repos' },
     ];
     for (const scope of ['attempt', 'read'] as const) {
       const { token } = await server.app.ctx.auth.createKey('scope secrets', { scope });

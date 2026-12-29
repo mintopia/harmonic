@@ -268,8 +268,8 @@ describe('WorkflowEngine', () => {
     it('opens a pull request and exposes its url and number', async () => {
       const requests: string[] = [];
       const { task, run } = await startTask(flow('  - id: pr\n    uses: open-pr\n'));
-      await engine({ openPullRequest: async (_t, r) => { requests.push(`${r.branch}->${r.baseBranch}`); return 'https://github.com/o/r/pull/42'; } }).run(task, onBranch(run));
-      expect(requests).toEqual(['feat->main']);
+      await engine({ openPullRequests: async (_t, r, repos) => { requests.push(`${r.branch}->${repos.map((repo) => `${repo.path} ${repo.baseBranch}`).join()}`); return { opened: [{ repo: '.', url: 'https://github.com/o/r/pull/42' }], failures: [] }; } }).run(task, onBranch(run));
+      expect(requests).toEqual(['feat->. main']);
       const row = (await stepRows(task.id))[0]!;
       expect(row.outcome).toBe('pass');
       expect(JSON.parse(row.outputs!)).toMatchObject({ url: 'https://github.com/o/r/pull/42', number: 42 });
@@ -790,6 +790,7 @@ describe('WorkflowEngine', () => {
     });
 
     it('post-merge-check fails when the command fails on the merged base', async () => {
+      git(repo, 'branch', 'feat');
       const { task, run } = await startTask(workflow());
       await engine().run(task, { ...run, branch: 'feat', baseBranch: 'main' });
       expect((await stepRows(task.id))[0]).toMatchObject({ outcome: 'fail' });
@@ -812,6 +813,22 @@ describe('WorkflowEngine', () => {
       await withTree.run(task, { ...run, branch: 'harmonic/task-9', baseBranch: 'main' });
       expect(existsSync(wt)).toBe(false);
       expect(git(repo, 'branch', '--list', 'harmonic/task-9')).toBe('');
+      expect(completions).toBe(1);
+    });
+
+    it('cleanup keeps a worktree holding a clone with an unpushed commit, and the Ticket still finishes', async () => {
+      const wt = join(dir, 'kept-wt');
+      git(repo, 'worktree', 'add', '-q', '-b', 'harmonic/task-9', wt);
+      const clone = join(wt, 'lib');
+      git(wt, 'clone', '-q', repo, clone);
+      writeFileSync(join(clone, 'work.txt'), 'work');
+      git(clone, 'add', 'work.txt');
+      git(clone, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '-m', 'work');
+      const oid = git(clone, 'rev-parse', 'HEAD');
+      const { task, run } = await startTask(`name: flow\ndescription: test\nsteps:\n${inBlock('  - id: ok\n    run: "true"\n')}cleanup:\n  - id: tidy\n    uses: cleanup\n`);
+      await engine({ cwdFor: () => wt }).run(task, { ...run, branch: 'harmonic/task-9', baseBranch: 'main' });
+      expect(git(clone, 'cat-file', '-t', oid)).toBe('commit');
+      expect((await stepRows(task.id)).at(-1)).toMatchObject({ outcome: 'pass', summary: expect.stringContaining('lib (1 unpushed commit)') });
       expect(completions).toBe(1);
     });
 

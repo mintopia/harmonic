@@ -8,6 +8,7 @@ import { idParamsSchema, errorResponse } from '../schemas.js';
 import { declaredTrackerName } from '../../tracker/adapter.js';
 import { normaliseKindId, trackerKindFor, TRACKER_KINDS } from '../../tracker/kinds.js';
 import { resolveCodeRepository } from '../../repository/resolve.js';
+import { childRepoProblemSchema, detectChildRepos } from '../../repository/child-repos.js';
 import { safeErrorReason } from '../../tracker/rest-client.js';
 import { parseTriageLabelsDoc, triageLabelsOverrideSchema } from '../../tracker/triage-labels.js';
 
@@ -38,6 +39,15 @@ const detectionSchema = z
     repoDocTriageLabels: triageLabelsOverrideSchema.describe("The roles the repo's docs/agents/triage-labels.md names; empty when absent."),
   })
   .meta({ id: 'TrackerDetection' });
+
+const childRepoSchema = z
+  .object({
+    path: z.string().meta({ example: 'services/api' }).describe('Relative to the Working Directory, `/`-separated.'),
+    branch: z.string().nullable().meta({ example: 'main' }).describe('The checked-out branch; null when HEAD is detached.'),
+    problems: z.array(childRepoProblemSchema).describe('Why the Child Repo is unusable; empty when usable.'),
+    detectedCodeRepository: z.enum(['github', 'gitlab', 'forgejo', 'git']).nullable().describe('The Code Repository kind detected from the Child Repo\'s origin remote; null when it has no recognisable origin.'),
+  })
+  .meta({ id: 'ChildRepo' });
 
 const failure = (err: unknown) => ({ ok: false as const, reason: safeErrorReason(err) });
 
@@ -88,6 +98,25 @@ export async function trackerSettingsRoutes(fastify: FastifyInstance, ctx: Pick<
         detectedCodeRepository: await resolveCodeRepository(ws.workingDir),
         repoDocTriageLabels: triageDoc ? parseTriageLabelsDoc(triageDoc) : {},
       };
+    },
+  );
+
+  app.get(
+    '/workspaces/:id/child-repos',
+    {
+      schema: {
+        tags: ['Workspaces'],
+        description: "The Child Repos found on disk below the Workspace's Working Directory, with any problem that makes each one unusable. A Child Repo is on unless the Workspace's disabledChildRepos lists it.",
+        security,
+        params: idParamsSchema,
+        response: { 200: z.object({ childRepos: z.array(childRepoSchema) }).describe('Sorted by path; empty when the Working Directory is not itself a git repo.'), 404: errorResponse('No Workspace has that id.') },
+      },
+    },
+    async (req) => {
+      const ws = await ctx.workspaces.get(req.params.id);
+      const found = await detectChildRepos(ws.workingDir);
+      const childRepos = await Promise.all(found.map(async (repo) => ({ ...repo, detectedCodeRepository: await resolveCodeRepository(join(ws.workingDir, repo.path)) })));
+      return { childRepos };
     },
   );
 

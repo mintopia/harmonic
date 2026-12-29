@@ -117,6 +117,8 @@ const workspaceSchema = z
     exportIncludeStates: z.array(z.enum(EXPORT_STATES)).nullable().meta({ example: null }),
     configuredTracker: configuredTrackerSchema.nullable().meta({ example: null }),
     codeRepository: codeRepositorySchema.nullable().meta({ example: null }),
+    disabledChildRepos: z.array(z.string()).nullable().meta({ example: null }),
+    childCodeRepositories: z.record(z.string(), codeRepositorySchema).nullable().meta({ example: null }),
     triageLabels: triageLabelsOverrideSchema.nullable().meta({ example: null }),
     archiveRetentionDays: z.number().nullable().meta({ example: null }),
     archiveRetentionMaxTotalMB: z.number().nullable().meta({ example: null }),

@@ -160,3 +160,10 @@ export async function syncBaseCheckout(
 
   return errors.length > 0 ? { mergedPaths, keptPaths, error: errors.join('; ') } : { mergedPaths, keptPaths };
 }
+
+/** A crash between the ref write and the sync leaves the index at the old tip, which git shows as the merge reversed. */
+export async function finishInterruptedSync(checkoutDir: string, mergeOid: string): Promise<BaseCheckoutSyncResult | null> {
+  const oldTip = `${mergeOid}^1`;
+  if ((await Git.headOid(checkoutDir)) !== mergeOid || !(await Git.indexMatches(checkoutDir, oldTip))) return null;
+  return syncBaseCheckout(checkoutDir, await Git.unstagedPaths(checkoutDir), oldTip, mergeOid);
+}

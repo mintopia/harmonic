@@ -337,7 +337,7 @@ describe('direct Work Context occupancy (ADR-0001)', () => {
     await server.close();
   });
 
-  it('attaches a second Run to an already-working direct context (201), not blocked — the operator\'s accepted risk (#369)', async () => {
+  it('refuses a manual start into a busy direct context and leaves the Task ready (#1061)', async () => {
     const createdA = await server.api('POST', '/api/tasks', {
       prompt: scenario({ exit: 'hang' }),
       workingDir: workingDirA,
@@ -355,10 +355,12 @@ describe('direct Work Context occupancy (ADR-0001)', () => {
     expect(createdB.status).toBe(201);
     const taskBId = createdB.body.id;
     const startedB = await server.api('POST', `/api/tasks/${taskBId}/run`);
-    expect(startedB.status).toBe(201);
+    expect(startedB.status).toBe(409);
+    expect(startedB.body.error.message).toContain(`Work Context held by task ${taskAId} (working)`);
+    expect((await server.api('GET', `/api/tasks/${taskBId}`)).body.state).toBe('ready');
 
     const runsB = await server.api('GET', `/api/tasks/${taskBId}/attempts`);
-    expect(runsB.body.attempts).toHaveLength(1);
+    expect(runsB.body.attempts).toHaveLength(0);
   });
 
   it('does not block a different Work Context while A is still working (control)', async () => {

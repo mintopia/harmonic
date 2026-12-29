@@ -13,6 +13,8 @@ Amended 2026-11-18 (#983): an operator entry can be renamed. A prompt's identity
 
 Amended 2026-11-18 (#985): the editor shows a composed prompt's direct includes as editable regions, each with its own Save, and collapses the raw source. Saving an operator include updates it in place. Saving a bundled include creates an operator copy (named as for any bundled save) and repoints the composing prompt's `${{ prompts.<code> }}` at the copy: stored at once for an operator parent, or as an unsaved edit of a bundled parent, which then forks on its own Save. The bundled include is never changed.
 
+Amended 2026-12-29 (#1055): saving an edited engine fragment defaults to the code the engine reads in its place (`<code>-edited`, or `<code>-migrated` for the older Critic and conflict fragments) instead of `<code>-copy`, and the dialog says so. Under `<code>-copy` the edit was never sent. If that code is taken, the default is still `<code>-copy`. Includes edited inside another prompt keep `<code>-copy`, because saving repoints the parent. Two fragments, `childRepos` and `criticChildRepos`, are appended by the engine to agent and critic steps of a Task with Child Repos (ADR-0060).
+
 Prompts become entries in a **Prompt Library**: named prompts, each with a
 code and a description. A Task Execution Workflow step (ADR-0053) uses a prompt
 by its code or as literal text, and a prompt can include another by code. The

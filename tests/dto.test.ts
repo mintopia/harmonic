@@ -45,8 +45,10 @@ const attemptRow = (over: Partial<TaskAttemptRow> = {}): TaskAttemptRow => ({
   diffBaseOid: null,
   diffHeadOid: null,
   stat: null,
+  repoDiffs: null,
   verifiedHeadOid: null,
   pullRequestUrl: null,
+  pullRequests: null,
   startOid: null,
   usage: null,
   cost: null,
@@ -99,6 +101,7 @@ const taskRow = (over: Partial<TaskRow> = {}): TaskRow => ({
   modelOptionOverrides: null,
   trackerTitle: null,
   archiveId: null,
+  repos: null,
   trackerBody: null,
   trackerUrl: null,
   trackerCreatedAt: null,
@@ -317,6 +320,13 @@ describe('attemptToApiSummary', () => {
   it('exposes the PR/MR URL the Attempt opened, null when none', () => {
     expect(attemptToApiSummary(attemptRow({ pullRequestUrl: 'https://github.com/o/r/pull/9' }), 0).pullRequestUrl).toBe('https://github.com/o/r/pull/9');
     expect(attemptToApiSummary(attemptRow(), 0).pullRequestUrl).toBeNull();
+  });
+
+  it('exposes pullRequests: the column, else the older single URL as the Home Repo, else none', () => {
+    const many = [{ repo: '.', url: 'https://github.com/o/r/pull/9' }, { repo: 'services/api', url: 'https://github.com/o/api/pull/3' }];
+    expect(attemptToApiSummary(attemptRow({ pullRequests: many, pullRequestUrl: many[0]!.url }), 0).pullRequests).toEqual(many);
+    expect(attemptToApiSummary(attemptRow({ pullRequestUrl: 'https://github.com/o/r/pull/9' }), 0).pullRequests).toEqual([{ repo: '.', url: 'https://github.com/o/r/pull/9' }]);
+    expect(attemptToApiSummary(attemptRow(), 0).pullRequests).toEqual([]);
   });
 
   it.each<{ name: string; state: TaskAttemptRow['state']; expected: string }>([

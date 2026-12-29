@@ -128,4 +128,11 @@ export interface Workspace {
   worktree?: { repoDir: string; path: string };
   baseRev?: string;
   startDirty?: boolean;
+  childRepoStarts?: ChildRepoStart[];
+}
+
+export interface ChildRepoStart {
+  dir: string;
+  baseOid: string | null;
+  dirty: boolean;
 }

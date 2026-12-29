@@ -293,6 +293,8 @@ describe('WorkspaceService override persistence (issue #64)', () => {
       exportIncludeStates: null,
       configuredTracker: null,
       codeRepository: null,
+      disabledChildRepos: null,
+      childCodeRepositories: null,
       triageLabels: null,
       archiveRetentionDays: null,
       archiveRetentionMaxTotalMB: null,

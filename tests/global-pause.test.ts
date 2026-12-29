@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { GlobalPause } from '../src/execution/global-pause.js';
-import { cancelRunningTasks, startServer, stubHarness, waitFor, type TestServer } from './helpers.js';
+import { cancelRunningTasks, ownWorkingDir, startServer, stubHarness, waitFor, type TestServer } from './helpers.js';
 
 describe('Global Pause (issue #505)', () => {
   let server: TestServer;
@@ -45,7 +45,7 @@ describe('Global Pause (issue #505)', () => {
     await waitFor(async () => ((await server.app.ctx.tasks.get(running.body.id)).state === 'paused' ? true : undefined));
     expect((await server.api('GET', '/api/config')).body.autoRunner.enabled).toBe(false);
 
-    const queued = await server.api('POST', '/api/tasks', { prompt: JSON.stringify({ exit: 'hang' }) });
+    const queued = await server.api('POST', '/api/tasks', { prompt: JSON.stringify({ exit: 'hang' }), workingDir: ownWorkingDir() });
     const started = await server.api('POST', `/api/tasks/${queued.body.id}/run`);
     expect(started.status).toBe(201);
     expect((await server.app.ctx.tasks.get(queued.body.id)).state).toBe('paused');

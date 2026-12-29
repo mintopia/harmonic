@@ -1,8 +1,9 @@
 import { trackerRef, type TrackerRef } from '../tracker/adapter.js';
 import { TaskExporter } from '../archive/task-export.js';
-import { computeGitProvenance } from '../archive/git-provenance.js';
+import { computeGitProvenance, repoGitProvenance, type RepoGitProvenance } from '../archive/git-provenance.js';
 import { Git } from '../execution/git.js';
 import { pruneArchives, type ArchiveRetention } from '../archive/archive-retention.js';
+import { join } from 'node:path';
 import { workspaceSlug } from '../archive/task-archive.js';
 import { resolveExportSettings } from '../archive/export-settings.js';
 import type { TaskRow } from '../db/schema.js';
@@ -74,8 +75,12 @@ export function registerAppExports({
         orFallback(() => Git.symbolicBranch(task.workingDir), { op: 'export.snapshot.currentBranch', level: 'warn', context: { taskId: task.id } }, null),
         orFallback(() => ctx.attempts.listMergedFacts(attemptIds), { op: 'export.snapshot.mergedFacts', level: 'warn', context: { taskId: task.id } }, []),
       ]);
+      const repos: RepoGitProvenance[] = [];
+      for (const repo of taskAttempts.findLast((attempt) => attempt.repoDiffs)?.repoDiffs ?? []) {
+        repos.push(repoGitProvenance(repo, await orFallback(() => Git.originUrl(join(task.workingDir, repo.path)), { op: 'export.snapshot.originUrl', level: 'warn', context: { taskId: task.id, repo: repo.path } }, null)));
+      }
       const agentMessages = task.workspaceId === null ? [] : await ctx.agentMessages.presentedForTask(task.workspaceId, task.id);
-      return { ticket, timeline, agentMessages, attemptCount: taskAttempts.length, git: computeGitProvenance({ attempts: taskAttempts, facts, remoteUrl, taskBaseBranch: task.baseBranch, currentBranch }) };
+      return { ticket, timeline, agentMessages, attemptCount: taskAttempts.length, git: computeGitProvenance({ attempts: taskAttempts, facts, remoteUrl, taskBaseBranch: task.baseBranch, currentBranch, repos }) };
     },
     recordEpicStep: async (workspaceId, epicRef, step) => {
       await epicMergeEvents.append(workspaceId, epicRef, step);

@@ -1,13 +1,13 @@
 import { useState, type ReactNode } from 'react';
 import { formatCost } from '../../cost';
 import type { Attempt, AttemptSummary, AttemptUsageEvent, Task, WorkflowChosen } from '../../types';
-import { changedFilesFromNumstat } from '../../attempt-rail-model';
+import { changeSetOf, changeTotals } from '../../attempt-rail-model';
 import { sumCosts } from '../../activity-model';
 import { codeChip } from '../../ui';
 import { Icon } from '../Icon';
 import { Fact } from '../Fact';
 import { formatModelLabel } from '../TaskIdentity';
-import { harnessLabel, pullRequestLink } from '../../task-detail-model';
+import { harnessLabel, pullRequestLabel, pullRequestsOf } from '../../task-detail-model';
 import { wallClockRemaining } from '../../wall-clock-model';
 import { parseWorkflowRef, snapshotNote } from '../../workflow-ref-model';
 
@@ -45,9 +45,7 @@ export function Metrics({
           : 0),
     0,
   );
-  const files = changedFilesFromNumstat(task.stat);
-  const add = files.reduce((s, f) => s + f.additions, 0);
-  const del = files.reduce((s, f) => s + f.deletions, 0);
+  const { additions: add, deletions: del } = changeTotals(changeSetOf(task.repoDiffs, task.stat));
   const diff =
     add === 0 && del === 0 ? (
       <span className="text-faint">—</span>
@@ -65,13 +63,31 @@ export function Metrics({
   ];
   const remaining = task.wallClockDeadline != null ? wallClockRemaining(task.wallClockDeadline, now) : null;
   if (remaining) items.push(['Time left', remaining.label, remaining.overdue]);
-  const pullRequest = pullRequestLink(runs);
-  if (pullRequest !== null) {
+  const pullRequests = pullRequestsOf(runs);
+  const linkClass = 'text-[13px] font-semibold text-accent underline-offset-2 hover:underline';
+  if (pullRequests.length === 1) {
     items.push([
       'PR / MR',
-      <a key="pull-request" href={pullRequest} target="_blank" rel="noreferrer" aria-label="Open the PR / MR (opens in a new tab)" className="text-[13px] font-semibold text-accent underline-offset-2 hover:underline">
+      <a key="pull-request" href={pullRequests[0]!.url} target="_blank" rel="noreferrer" aria-label="Open the PR / MR (opens in a new tab)" className={linkClass}>
         Open
       </a>,
+    ]);
+  } else if (pullRequests.length > 1) {
+    items.push([
+      'PRs / MRs',
+      <ul key="pull-requests" className="flex flex-col gap-1 leading-snug">
+        {pullRequests.map((pr) => {
+          const { repo, number } = pullRequestLabel(pr);
+          const name = number === null ? repo : `${repo} #${number}`;
+          return (
+            <li key={pr.url} className="min-w-0 break-words">
+              <a href={pr.url} target="_blank" rel="noreferrer" aria-label={`Open the PR / MR for ${name} (opens in a new tab)`} className={linkClass}>
+                {name}
+              </a>
+            </li>
+          );
+        })}
+      </ul>,
     ]);
   }
   return (

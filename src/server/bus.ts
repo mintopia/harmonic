@@ -10,7 +10,7 @@ import type { ScheduledJobSnapshot } from '../scheduler/scheduler.js';
 import type { OperationEvent } from '../telemetry/operations.js';
 import type { WorktreeInventoryEntry } from '../domain/worktree-inventory.js';
 import type { HostLoad } from '../host-load.js';
-import type { GitStatusEntry } from '../domain/git-status.js';
+import type { WorkspaceGitStatus } from '../repository/workspace-git.js';
 import type { NotificationRow } from '../db/schema.js';
 
 export interface BusEvents {
@@ -60,7 +60,7 @@ export interface BusEvents {
   fs_changed: (payload: { workspaceId: number }) => void;
   notification_created: (notification: NotificationRow) => void;
   notifications_read: (payload: { ids: number[] }) => void;
-  git_status: (payload: { workspaceId: number; entries: GitStatusEntry[] }) => void;
+  git_status: (payload: { workspaceId: number } & WorkspaceGitStatus) => void;
 }
 
 /** In-process pub/sub feeding the WebSocket stream. */

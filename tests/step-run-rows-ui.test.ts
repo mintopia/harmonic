@@ -27,7 +27,7 @@ const step = (over: Partial<StepRun>): StepRun => ({
   id: ++seq, attemptId: 1, stepId: 's', action: 'run', kind: 'check', pass: 1, position: 0, state: 'pass', outcome: 'pass', summary: null, detail: null, condition: null,
   outputs: { stdout: '', exitCode: 0 }, hasPrompt: false, sessionRowId: null, harness: null, model: null, cost: null, startedAt: 100, endedAt: 200, ...over,
 });
-const run: AttemptSummary = { pullRequestUrl: null, id: 1, taskId: 1, number: 1, state: 'running', reason: null, stopReason: null, sessionId: null, prompt: null, branch: null, baseBranch: null, usage: null, cost: null, startedAt: 0, finishedAt: null };
+const run: AttemptSummary = { pullRequestUrl: null, pullRequests: [], id: 1, taskId: 1, number: 1, state: 'running', reason: null, stopReason: null, sessionId: null, prompt: null, branch: null, baseBranch: null, usage: null, cost: null, startedAt: 0, finishedAt: null };
 const workflow: WorkflowStepsResponse = {
   workflowRef: 'implement@1', workflowChosen: 'explicit', cleanupCount: 0, latestVersion: 1, steps: [], maxAttempts: 3, cleanupIds: [],
   outline: ['implement', 'verify', 'merge'].map((id) => ({ id, children: [] })),
@@ -95,5 +95,17 @@ describe('Attempt step list', () => {
       expect.stringContaining('implement'), expect.stringContaining('verify'), expect.stringContaining('merge'),
     ]);
     expect(host.querySelectorAll('[aria-label="not started"]')).toHaveLength(3);
+  });
+
+  it('lists every PR of an open-pr step with its repo and number, else the single link', async () => {
+    const outputs = { stdout: '', exitCode: 0, url: 'https://github.com/o/r/pull/9', number: 9, pullRequests: [{ repo: '.', url: 'https://github.com/o/r/pull/9', number: 9 }, { repo: 'services/api', url: 'https://github.com/o/api/pull/3' }] };
+    const many = await mount([step({ stepId: 'merge', kind: 'publish', action: 'open-pr', state: 'running', outcome: null, endedAt: null, outputs })]);
+    const links = [...many.querySelectorAll<HTMLAnchorElement>('a[target="_blank"]')];
+    expect(links.map((a) => a.getAttribute('href'))).toEqual(['https://github.com/o/r/pull/9', 'https://github.com/o/api/pull/3']);
+    expect(many.textContent).toContain('Home Repo #9');
+    expect(many.textContent).toContain('services/api #3');
+    await cleanup();
+    const one = await mount([step({ stepId: 'merge', kind: 'publish', action: 'open-pr', state: 'running', outcome: null, endedAt: null, outputs: { stdout: '', exitCode: 0, url: 'https://github.com/o/r/pull/9', number: 9 } })]);
+    expect(one.textContent).toContain('PR #9');
   });
 });

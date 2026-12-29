@@ -82,6 +82,14 @@ export interface TaskWorkflowVars {
   snapshot: Record<string, string | number | boolean> | null;
 }
 
+export interface ChildRepoCheckpoint {
+  path: string;
+  sha: string | null;
+  forced: boolean;
+  files?: number;
+  error?: string;
+}
+
 export interface StepCheckpoint {
   branch: string;
   sha: string | null;
@@ -89,6 +97,7 @@ export interface StepCheckpoint {
   unchanged?: boolean;
   files?: number;
   error?: string;
+  childRepos?: ChildRepoCheckpoint[];
 }
 
 export type StepRunKind = 'rebase' | 'agent' | 'check' | 'critic' | 'publish' | 'tracker' | 'cleanup' | 'marker';
@@ -102,6 +111,7 @@ export interface StepRunOutputs {
   conflictedFiles?: string[];
   url?: string;
   number?: number;
+  pullRequests?: Array<{ repo: string; url: string; number?: number }>;
   branch?: string;
   verdict?: 'pass' | 'fail' | 'inconclusive';
   reason?: string;
@@ -445,9 +455,21 @@ export interface Notification {
 export type GitStatusCode = '.' | 'M' | 'T' | 'A' | 'D' | 'R' | 'C' | 'U' | '?';
 
 export interface GitStatusEntry {
+  repo: string;
   path: string;
   indexStatus: GitStatusCode;
   worktreeStatus: GitStatusCode;
+}
+
+export type DetachedHead = null;
+
+export type GitRepoState =
+  | { state: 'read'; path: string; branch: string | DetachedHead }
+  | { state: 'failed'; path: string; error: string };
+
+export interface GitStatusSnapshot {
+  entries: GitStatusEntry[];
+  repos: GitRepoState[];
 }
 
 /**
@@ -490,6 +512,15 @@ export interface TrackerDetection {
   detectedTracker: { name: string; kind: string | null } | null;
   detectedCodeRepository: CodeRepositoryKind | null;
   repoDocTriageLabels: NonNullable<Workspace['triageLabels']>;
+}
+
+export type ChildRepoProblem = { kind: 'not-ignored'; ignoreLine: string } | { kind: 'detached-head' } | { kind: 'whitespace-in-path' };
+
+export interface ChildRepo {
+  path: string;
+  branch: string | null;
+  problems: ChildRepoProblem[];
+  detectedCodeRepository: CodeRepositoryKind | null;
 }
 
 export type VerifyResult = { ok: true; identity: string } | { ok: false; reason: string };
@@ -566,6 +597,10 @@ export interface Workspace {
   exportIncludeStates: ExportState[] | null;
   configuredTracker: { kind: string; settings?: Record<string, unknown> } | null;
   codeRepository: 'github' | 'gitlab' | 'forgejo' | 'git' | null;
+  /** Relative `/`-separated Child Repo paths switched off; `null` leaves every Child Repo on. */
+  disabledChildRepos: string[] | null;
+  /** Code Repository override per Child Repo path; `null` detects every Child Repo's from its origin. */
+  childCodeRepositories: Record<string, CodeRepositoryKind> | null;
   triageLabels: Partial<Record<'readyForAgent' | 'readyForHuman' | 'epic' | 'wayfinderMap', string>> | null;
   archiveRetentionDays: number | null;
   archiveRetentionMaxTotalMB: number | null;
@@ -743,6 +778,7 @@ export interface Task {
   branch: string | null;
   /** The latest run's `git diff --stat`, snapshotted at merging; null until then or in direct mode. */
   stat: string | null;
+  repoDiffs: RepoDiff[] | null;
   /** The running run's `startedAt`; null unless the Task is working. */
   runStartedAt: number | null;
   /** Total tool-call count of the running run; null unless the Task is working. */
@@ -798,6 +834,7 @@ export interface AttemptSummary {
   baseBranch: string | null;
   /** The PR/MR the open-PR Merge Fate opened for this Attempt; null when none was opened. */
   pullRequestUrl: string | null;
+  pullRequests: Array<{ repo: string; url: string }>;
   usage: {
     totals: AttemptUsageTotals | null;
     models: Record<string, ModelUsage>;
@@ -910,12 +947,22 @@ export interface DiffLine {
   text: string;
 }
 
+export interface RepoDiff {
+  path: string;
+  baseBranch: string | null;
+  stat: string | null;
+}
+
 export interface DiffFile {
   path: string;
   status: 'M' | 'A' | 'D';
   additions: number;
   deletions: number;
   lines: DiffLine[];
+}
+
+export interface RepoDiffFile extends DiffFile {
+  repo: string;
 }
 
 export interface AttemptEvent {

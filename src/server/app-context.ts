@@ -1,3 +1,4 @@
+import type { WorktreeServices } from './app-worktrees.js';
 import type { FireAndForget } from '../error-handling.js';
 import type { FastifyInstance } from 'fastify';
 import type { AppConfig, DeepPartial } from '../config.js';
@@ -125,8 +126,8 @@ export interface AppContext {
   hostLoad: HostLoadSampler;
   workspaceWatcher: WorkspaceWatcher;
   worktreeInventory: WorktreeInventory;
-  forceCleanupWorktree: (id: string, workspaceId?: number) => Promise<boolean | null>;
-  dirtyWorktreeFiles: (id: string, workspaceId?: number) => Promise<string[] | null>;
+  forceCleanupWorktree: WorktreeServices['forceCleanupWorktree'];
+  dirtyWorktreeFiles: WorktreeServices['dirtyWorktreeFiles'];
   reconcileWorktrees: (workspaceId?: number) => ReturnType<WorktreeReconciler['reconcile']>;
   worktreesReconciledAt: () => number | null;
 }

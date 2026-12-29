@@ -1,5 +1,6 @@
 import { findInterpolations, interpolate, type ExpressionContext } from '../domain/workflow-expression.js';
 import { CRITIC_VERDICT_CONTRACT, READ_ONLY_RESTRAINT, type EnginePrompts } from '../domain/bundled-prompts.js';
+import { HOME_REPO_PATH, type TaskRepo } from '../db/schema.js';
 import type { ClassifierInput } from '../domain/route-classifier.js';
 import { codeIndexRepoGuidance, expandIncludes, fillTemplate, renderPrompt } from './prompt-template.js';
 
@@ -76,6 +77,7 @@ export interface ConflictPromptContext {
   taskBranch: string;
   unmergedPaths: string[];
   baseDir: string;
+  repoDir: string;
 }
 
 const expandAndFill = (template: string, prompts: EnginePrompts, fields: Record<string, string | number>): string =>
@@ -88,6 +90,7 @@ export function renderConflictPrompt(template: string, prompts: EnginePrompts, c
     taskBranch: ctx.taskBranch,
     baseBranch: ctx.baseBranch,
     baseDir: ctx.baseDir,
+    repoDir: ctx.repoDir,
     paths: ctx.unmergedPaths.map((path) => `- ${path}`).join('\n'),
   });
 }
@@ -95,13 +98,14 @@ export function renderConflictPrompt(template: string, prompts: EnginePrompts, c
 export function renderEpicRefreshPrompt(
   template: string,
   prompts: EnginePrompts,
-  ctx: { defaultBranch: string; branch: string; detail: string; worktreePath: string },
+  ctx: { defaultBranch: string; branch: string; detail: string; worktreePath: string; repoDir: string },
 ): string {
   return expandAndFill(template, prompts, {
     defaultBranch: ctx.defaultBranch,
     branch: ctx.branch,
     detail: ctx.detail,
     baseDir: ctx.worktreePath,
+    repoDir: ctx.repoDir,
     // The Conflict resolution prompt merges baseBranch into taskBranch; a refresh merges the default branch into the Epic branch.
     baseBranch: ctx.branch,
     taskBranch: ctx.defaultBranch,
@@ -131,10 +135,32 @@ export function assembleStepPrompt(kind: PromptStepKind, prompt: string, prompts
   ];
 }
 
-export function buildWorkflowCriticPrompt(prompt: string, prompts: EnginePrompts): string {
-  return assembleStepPrompt('critic', prompt, prompts)
-    .map((segment) => segment.text)
-    .join('\n\n');
+export interface RepoRevision extends TaskRepo {
+  candidateOid: string | null;
+  dirty: boolean;
+}
+
+const isChanged = (repo: RepoRevision): boolean => repo.dirty || repo.candidateOid !== repo.baseOid;
+
+function repoLine({ path, baseBranch }: TaskRepo): string {
+  const label = path === HOME_REPO_PATH ? `\`${path}\` (the Home Repo)` : `\`${path}\``;
+  return `- ${label}: base branch ${baseBranch === null ? 'none (detached HEAD)' : `\`${baseBranch}\``}`;
+}
+
+function revisionLine(repo: RepoRevision): string {
+  if (!isChanged(repo)) return `${repoLine(repo)}, unchanged`;
+  const base = repo.baseOid ?? 'none (it had no commits when the Task started)';
+  return `${repoLine(repo)}, base revision ${base}, candidate revision ${repo.candidateOid ?? 'none (no commits yet)'}${repo.dirty ? ', plus uncommitted changes' : ''}`;
+}
+
+export function withChildRepos(prompt: string, prompts: EnginePrompts, repos: readonly TaskRepo[]): string {
+  return repos.length > 1 ? `${prompt}\n\n${renderPrompt('childRepos', prompts, { repos: repos.map(repoLine).join('\n') })}` : prompt;
+}
+
+export function buildWorkflowCriticPrompt(prompt: string, prompts: EnginePrompts, repos: readonly RepoRevision[] = []): string {
+  const [operator, ...engine] = assembleStepPrompt('critic', prompt, prompts).map((segment) => segment.text);
+  const childRepos = repos.length > 1 ? [renderPrompt('criticChildRepos', prompts, { repos: repos.map(revisionLine).join('\n') })] : [];
+  return [operator, ...childRepos, ...engine].join('\n\n');
 }
 
 export function buildClassifierPrompt(input: ClassifierInput, prompts: EnginePrompts): string {

@@ -126,6 +126,18 @@ describe('a workflow whose runs_on names a Kubernetes Execution Target', () => {
     expect(JSON.stringify(api.execs)).not.toContain('pass-token');
   });
 
+  it('tells open-pr the remote already holds the Ticket branch, so a stale local one is never pushed over it', async () => {
+    const requests: unknown[] = [];
+    const { task, run } = await start(`${flow('  - id: one\n    run: echo one\n')}  - id: pr\n    uses: open-pr\n`);
+    await engine(new FakePodApi(scripted()), {
+      openPullRequests: async (_task, _run, repos) => {
+        requests.push(repos);
+        return { opened: [{ repo: '.', url: 'https://github.com/o/r/pull/4' }], failures: [] };
+      },
+    }).run(task, { ...run, branch: `harmonic/task-${task.id}`, baseBranch: 'main' });
+    expect(requests).toEqual([[{ path: '.', baseBranch: 'main', pushed: true }]]);
+  });
+
   it('uses the workflow image over the target default', async () => {
     const api = new FakePodApi(scripted());
     const { task, run } = await start(flow('  - id: one\n    run: echo one\n', 'runs_on: k8s-prod\nimage: custom:2\n'));
