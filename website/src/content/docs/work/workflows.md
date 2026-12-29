@@ -60,7 +60,8 @@ The script runs once, so loop over the list to run something in each repo:
 ```
 
 Without Child Repos, the variable is `.` when the ticket changed something and
-empty when it didn't.
+empty when it didn't. For how Child Repos are set up, see
+[Home Repos](/work/home-repos/).
 
 A `post-merge-check` script runs in a temporary checkout with every repo at its
 base branch, which Harmonic removes afterwards.

@@ -68,6 +68,7 @@ If multiple Attempts open requests, it shows each repo's newest one.
 When a Task changes several repos, one request is opened for each. The Task
 page lists them all by repo, and each request links to the others and to the
 ticket. A retry reuses requests that are still open instead of opening new ones.
+See [Home Repos](/work/home-repos/) for the setup.
 
 A merge across several repos works differently. Harmonic builds the merge in
 every changed repo before it moves any base branch. If one repo's merge can't
