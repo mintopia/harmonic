@@ -98,7 +98,7 @@ function criticSpawnEnv(
     ...process.env,
     ...harness.env,
     HARMONIC_MODEL: model,
-    ...adapterFor(harnessId).spawnEnv({ model, cwd, sessionLogDir: harness.sessionLogDir }),
+    ...adapterFor(harnessId).spawnEnv({ model, cwd, sessionLogDir: harness.sessionLogDir, harnessEnv: harness.env }),
   };
   delete env.HARMONIC_API_KEY;
   delete env.HARMONIC_MCP_URL;
@@ -163,7 +163,7 @@ export function createAcpCriticDrive(spawnProcessGroup: SpawnProcessGroup): Crit
           }
           return null;
         },
-      });
+      }, undefined, undefined, adapterFor(req.harnessId).login?.(req.harness.env));
 
       const kill = (): void => killProcessGroup(child);
 

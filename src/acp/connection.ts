@@ -1,6 +1,7 @@
 import { createInterface, type Interface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { reportFailure } from '../error-handling.js';
+import { SecretMask } from './secret-mask.js';
 
 export interface AcpHandlers {
   /** ACP session/update notifications. */
@@ -32,6 +33,14 @@ export class AcpConnectionClosedError extends Error {
   }
 }
 
+/** The harness answered a request with a JSON-RPC error. */
+export class AcpRequestError extends Error {
+  constructor(public readonly code: number, public readonly detail: string) {
+    super(`ACP error ${code}: ${detail}`);
+    this.name = 'AcpRequestError';
+  }
+}
+
 /**
  * A JSON-RPC 2.0 connection over newline-delimited JSON, as ACP speaks it
  * on a harness's stdio. Non-JSON lines are tolerated (some adapters leak
@@ -47,11 +56,13 @@ export class AcpConnection {
     private readonly stdin: Writable,
     stdout: Readable,
     private readonly handlers: AcpHandlers,
+    private readonly mask: SecretMask = new SecretMask([]),
   ) {
     this.rl = createInterface({ input: stdout });
     this.rl.on('line', (line) => this.onLine(line));
     this.rl.on('close', () => {
       if (this.closed) return;
+      this.deliverHeldText();
       this.fail(new AcpConnectionClosedError());
     });
     // A stdin write can race the harness's death and emit EPIPE asynchronously;
@@ -97,6 +108,10 @@ export class AcpConnection {
     }
   }
 
+  private deliverHeldText(): void {
+    for (const params of this.mask.flush()) this.handlers.onSessionUpdate(params);
+  }
+
   private onLine(line: string): void {
     if (!line.trim()) return;
     let msg: any;
@@ -106,20 +121,22 @@ export class AcpConnection {
       return;
     }
 
-    if (msg.id !== undefined && msg.method === undefined) {
-      const pending = this.pending.get(msg.id);
-      if (!pending) return;
-      this.pending.delete(msg.id);
-      if (msg.error) pending.reject(new Error(`ACP error ${msg.error.code}: ${msg.error.message}`));
-      else pending.resolve(msg.result);
-      return;
-    }
-
     if (msg.id === undefined && msg.method === 'session/update') {
-      this.handlers.onSessionUpdate(msg.params as SessionUpdateParams);
+      for (const params of this.mask.update(msg.params as SessionUpdateParams)) this.handlers.onSessionUpdate(params);
       return;
     }
     if (msg.id === undefined) return;
+
+    this.deliverHeldText();
+    msg = this.mask.message(msg);
+    if (msg.method === undefined) {
+      const pending = this.pending.get(msg.id);
+      if (!pending) return;
+      this.pending.delete(msg.id);
+      if (msg.error) pending.reject(new AcpRequestError(msg.error.code, msg.error.message));
+      else pending.resolve(msg.result);
+      return;
+    }
 
     this.handlers
       .onRequest(msg.method, msg.params)

@@ -1,3 +1,4 @@
+import type { AcpLogin } from '../../acp/driver.js';
 import type { ModelPrice } from '../../domain/pricing.js';
 import type { ModelUsage } from '../../domain/usage.js';
 import type { ParsedSession } from '../usage.js';
@@ -12,6 +13,8 @@ export interface SpawnInput {
   cwd: string;
   /** Operator override for the harness's session-log root (config). */
   sessionLogDir?: string | undefined;
+  /** The `env` from the harness's own settings, without anything inherited from Harmonic's environment. */
+  harnessEnv?: Readonly<Record<string, string>> | undefined;
   /**
    * True when no human is on the turn (autonomous task run), so a harness with
    * no ACP permission mode must be pushed into auto-approve some other way
@@ -145,6 +148,8 @@ export interface HarnessAdapter {
    * from Harmonic's own environment.
    */
   spawnEnv(input: SpawnInput): Record<string, string | undefined>;
+  /** The ACP login for one spawn, from the harness's own settings `env`; absent when the harness logs in by itself. */
+  login?(harnessEnv: Readonly<Record<string, string>>): AcpLogin;
   /** Extra command-line arguments for one spawn, appended after the configured harness args. */
   spawnArgs?(input: SpawnInput): string[];
   /**

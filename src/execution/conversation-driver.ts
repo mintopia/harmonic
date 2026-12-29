@@ -2,7 +2,7 @@ import type { ChildProcess } from 'node:child_process';
 import { killProcessGroup, type SpawnProcessGroup } from './process-groups.js';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { AcpDriver } from '../acp/driver.js';
+import { AcpDriver, AcpLoginRequiredError } from '../acp/driver.js';
 import { parsePermissionRequest, type PermissionRequest } from '../acp/permission-request.js';
 import {
   parseFormElicitation,
@@ -474,6 +474,7 @@ export class ConversationDriver {
         model: convo.model,
         cwd: convo.workingDir,
         sessionLogDir: harness.sessionLogDir,
+        harnessEnv: harness.env,
       }),
     };
     let mcpServers: unknown[] = [];
@@ -495,7 +496,7 @@ export class ConversationDriver {
     });
   }
 
-  private createSessionDriver(convo: ConversationRow, child: ChildProcess): AcpDriver {
+  private createSessionDriver(convo: ConversationRow, harness: HarnessConfig, child: ChildProcess): AcpDriver {
     return new AcpDriver(child, {
       onSessionUpdate: (update, replay) => {
         const commands = availableCommands(update);
@@ -530,7 +531,7 @@ export class ConversationDriver {
         }
         return null;
       },
-    });
+    }, undefined, undefined, adapterFor(convo.harness).login?.(harness.env));
   }
 
   private async establishSession(entry: ActiveConversation, convo: ConversationRow, mcpServers: unknown[]): Promise<void> {
@@ -570,13 +571,14 @@ export class ConversationDriver {
     const harness = await this.resolveHarnessConfig(convo);
     const { env, mcpServers } = await this.buildSpawnContext(convo, harness);
     const child = this.spawnHarnessChild(convo, harness, env);
-    const driver = this.createSessionDriver(convo, child);
+    const driver = this.createSessionDriver(convo, harness, child);
     const entry: ActiveConversation = { conversationId: convo.id, child, driver, turning: false, queue: [], initialMode: null, commands: [] };
     this.active.set(convo.id, entry);
     try {
       await this.establishSession(entry, convo, mcpServers);
     } catch (err) {
       this.abandonSpawn(entry, err);
+      if (err instanceof AcpLoginRequiredError) throw new DomainError('invalid_state', err.message);
       throw err;
     }
     return entry;

@@ -12,6 +12,7 @@ import type { AutoDrive } from './auto-drive.js';
 import type { AppConfig, HarnessConfig } from '../config.js';
 import type { TaskRow, AttemptRow } from '../db/schema.js';
 import { AcpDriver } from '../acp/driver.js';
+import { maskValues } from '../secrets/mask.js';
 import type { SessionStore } from '../domain/sessions.js';
 import { repoKey } from './repo-lock.js';
 import type { AttemptStore } from '../domain/attempts.js';
@@ -293,6 +294,7 @@ export class TurnDriver {
   }): Promise<SpawnTurnResult> {
     const { task, run, harness, resume, turn, autoDriven, stepRun } = input;
     const stderr: StderrTail = { tail: '', flushed: Promise.resolve() };
+    const apiKey = adapterFor(task.harness).login?.(harness.env).apiKey?.value;
     try {
       const workspace = await this.deps.prepareWorkspace(task, run, resume);
       turn.archive = stepRun ? this.deps.archive?.stepRun(task, run.number, stepRun) : undefined;
@@ -311,7 +313,7 @@ export class TurnDriver {
       if (childStderr) {
         childStderr.setEncoding('utf8');
         childStderr.on('data', (chunk: string) => {
-          stderr.tail = (stderr.tail + chunk).slice(-STDERR_TAIL_CAP);
+          stderr.tail = maskValues(stderr.tail + chunk, apiKey ? [apiKey] : []).slice(-STDERR_TAIL_CAP);
         });
         stderr.flushed = new Promise<void>((resolve) => {
           childStderr.on('end', resolve);
@@ -391,6 +393,8 @@ export class TurnDriver {
       child,
       listeners,
       this.deps.getConfig().guardrails.promptInactivityTimeoutMinutes * 60_000,
+      undefined,
+      adapterFor(task.harness).login?.(harness.env),
     );
     const active: ActiveRun = {
       attemptId: run.id,

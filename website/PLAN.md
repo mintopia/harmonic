@@ -37,7 +37,7 @@ Decision recorded in [ADR 0013](../docs/adr/0013-astro-starlight-for-the-docs-si
    Dependencies · Priority.
 4. **Your first task** — create → run → review → Accept/Reject walkthrough.
 5. **Conversations** — interactive steered sessions.
-6. **Harnesses** — Claude / Codex / Copilot setup (folds in `docs/copilot.md`).
+6. **Harnesses** — Claude / Codex / Copilot / OpenCode / Antigravity setup (folds in `docs/copilot.md`).
 7. **Tracker mirroring & the mattpocock skills** — see detail below.
 8. **Notifications** — channels + webhooks (`docs/webhooks.md`).
 9. **Settings & overrides** — global vs workspace, Machine Ceiling, Permission

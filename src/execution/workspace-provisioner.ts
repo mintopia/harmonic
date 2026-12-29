@@ -144,7 +144,7 @@ export class WorkspaceProvisioner {
     unattended: boolean,
   ): ChildProcess {
     const adapter = adapterFor(task.harness);
-    const input = { model: task.model, cwd, sessionLogDir: harness.sessionLogDir, unattended };
+    const input = { model: task.model, cwd, sessionLogDir: harness.sessionLogDir, harnessEnv: harness.env, unattended };
     const env: Record<string, string | undefined> = {
       ...process.env,
       ...harness.env,
