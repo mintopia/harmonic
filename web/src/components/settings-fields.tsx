@@ -8,6 +8,7 @@ import { LayerField } from './LayerField';
 export interface FieldOption {
   value: string;
   label: string;
+  disabled?: boolean;
 }
 
 /**
@@ -66,8 +67,9 @@ export function registryField(
  * list — the global page's "(not in models list)" affordance, so a configured
  * model a harness no longer serves stays visible and selectable rather than
  * silently snapping to another option. */
-export function withCurrent(options: FieldOption[], current: string): FieldOption[] {
+export function withCurrent(options: FieldOption[], current: string, subagentOnly = false): FieldOption[] {
   if (!current || options.some((o) => o.value === current)) return options;
+  if (subagentOnly) return [...options, { value: current, label: `${current} (Subagent only)`, disabled: true }];
   return [...options, { value: current, label: `${current} (not in models list)` }];
 }
 
@@ -134,7 +136,7 @@ export function ScalarControl({
         onChange={(e) => onChange(e.target.value)}
       >
         {(options ?? []).map((o) => (
-          <option key={o.value} value={o.value}>
+          <option key={o.value} value={o.value} disabled={o.disabled}>
             {o.label}
           </option>
         ))}

@@ -1,4 +1,5 @@
 import { harnessLabel } from '../../../src/domain/harness.js';
+import { isSubagentOnly, subagentOnlyReason } from '../../../src/domain/model-catalog.js';
 import type { AppConfig, ModelOption, ModelOptionOverlayEntry } from '../types';
 import { defaultHarnessId, withMissingGlobals } from './verification-override-model';
 
@@ -25,6 +26,7 @@ export function validateModelOption(draft: ModelOption, taken: readonly string[]
   if (!harness) errors.harness = `Harness '${harnessLabel(draft.harness)}' is not configured. Configure it in Settings › Integrations, or pick a different Harness.`;
   const model = draft.model.trim();
   if (model === '') errors.model = 'Model is required.';
+  else if (harness && isSubagentOnly(harness, model)) errors.model = subagentOnlyReason(draft.harness, model);
   else if (harness && harness.models.length > 0 && !harness.models.some((m) => m.id === model)) {
     errors.model = `Model '${model}' is not in the ${harnessLabel(draft.harness)} model catalog. A Model Option must name a Model the Harness offers.`;
   }

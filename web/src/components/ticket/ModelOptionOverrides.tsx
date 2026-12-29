@@ -148,7 +148,7 @@ export function ModelOptionOverrides({ task, onChanged }: { task: Task; onChange
                         compact
                         harness={row.harness}
                         value={row.model}
-                        options={(cfg.harnesses[row.harness]?.models ?? []).map((m) => m.id)}
+                        catalog={cfg.harnesses[row.harness]?.models ?? []}
                         onChange={(model) => edit(index, { ...row, model })}
                       />
                     </div>

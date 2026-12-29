@@ -1105,6 +1105,8 @@ export interface ModelCatalogEntry {
   id: string;
   price?: ModelPrice;
   contextWindow?: number;
+  /** Priced for Cost but never offered in a picker. */
+  subagentOnly?: boolean;
 }
 
 export interface ModelPrice {

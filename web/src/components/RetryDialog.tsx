@@ -29,6 +29,7 @@ const NO_CHOICES: HarnessChoices = { defaultHarness: '', byId: {} };
 
 function withCurrentRoute(choices: HarnessChoices, current: Route): HarnessChoices {
   const existing = choices.byId[current.harness] ?? { models: [], defaultModel: current.model };
+  if (existing.subagentOnly?.includes(current.model)) return choices;
   const models = existing.models.includes(current.model) ? existing.models : [current.model, ...existing.models];
   return { ...choices, byId: { ...choices.byId, [current.harness]: { ...existing, models } } };
 }
@@ -246,7 +247,11 @@ export function RetryDialog({
   useLiveEffect((live) => {
     (loadRoute ?? (() => api.config().then(harnessChoices)))()
       .then((loaded) => {
-        if (live()) setChoices(withCurrentRoute(loaded, { harness: task.harness, model: task.model }));
+        if (!live()) return;
+        setChoices(withCurrentRoute(loaded, { harness: task.harness, model: task.model }));
+        const fallback = loaded.byId[task.harness];
+        // A Task left on a Subagent only Model cannot be retried on it; start from the Harness default.
+        if (fallback?.subagentOnly?.includes(task.model)) setRoute({ harness: task.harness, model: fallback.defaultModel });
       })
       .catch((e) => console.warn('failed to load route options', e));
   }, [loadRoute, task.harness, task.model]);

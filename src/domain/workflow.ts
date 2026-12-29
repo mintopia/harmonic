@@ -156,26 +156,38 @@ export function parseWorkflow(text: string, options: { lenient?: boolean } = {})
   return { name: definition.name, description: definition.description, subject: definition.subject ?? 'ticket', cleanup: definition.cleanup, runsOn: definition.runs_on, image: definition.image, vars: definition.vars ?? {}, steps: located.map((l) => l.step), attempts: block! };
 }
 
-/** Checks every `option:` code against `isUsable`. */
-export async function optionCodeProblems(text: string, isUsable: (code: string) => boolean | Promise<boolean>): Promise<void> {
+export interface ModelChecks {
+  optionUsable: (code: string) => boolean | Promise<boolean>;
+  /** Why the Model cannot be chosen on the Harness, or null when it can. */
+  modelRefusal: (harness: string, model: string) => string | null;
+}
+
+/** Checks the `option:` code, or the `harness:` and `model:` pair, of every agent and critic step. A step naming only a Model is checked when it runs, once its Harness is known. */
+export async function stepModelProblems(text: string, checks: ModelChecks): Promise<void> {
   const lineCounter = new LineCounter();
   const doc = parseDocument(text, { lineCounter, prettyErrors: false });
-  const found: { path: PropertyKey[]; code: string }[] = [];
+  const found: { path: PropertyKey[]; with: Record<string, unknown> }[] = [];
   const walk = (node: unknown, path: PropertyKey[]): void => {
     if (Array.isArray(node)) node.forEach((child, i) => walk(child, [...path, i]));
     else if (isRecord(node)) {
       const withBlock = node.with;
-      if ((node.uses === 'agent' || node.uses === 'critic') && isRecord(withBlock) && typeof withBlock.option === 'string') found.push({ path: [...path, 'with', 'option'], code: withBlock.option });
+      if ((node.uses === 'agent' || node.uses === 'critic') && isRecord(withBlock)) found.push({ path: [...path, 'with'], with: withBlock });
       for (const [key, child] of Object.entries(node)) walk(child, [...path, key]);
     }
   };
   walk(doc.toJS(), []);
   const issues: ErrorIssue[] = [];
-  for (const { path, code } of found) {
-    if (await isUsable(code)) continue;
+  const report = (path: PropertyKey[], message: string): void => {
     const node = doc.getIn(path, true) as { range?: [number, number, number] | null } | undefined;
     const pos = lineCounter.linePos(node?.range?.[0] ?? 0);
-    issues.push({ message: `model option '${code}' is not defined, or is disabled, in the global list and every Workspace`, line: pos.line, column: pos.col });
+    issues.push({ message, line: pos.line, column: pos.col });
+  };
+  for (const { path, with: { option, harness, model } } of found) {
+    if (typeof option === 'string' && !(await checks.optionUsable(option))) {
+      report([...path, 'option'], `model option '${option}' is not defined, or is disabled, in the global list and every Workspace`);
+    }
+    const refusal = typeof harness === 'string' && typeof model === 'string' ? checks.modelRefusal(harness, model) : null;
+    if (refusal) report([...path, 'model'], refusal);
   }
   if (issues.length > 0) throw new DomainError('validation', `workflow refused: ${issues.map((i) => `${i.line}:${i.column} ${i.message}`).join('; ')}`, issues);
 }

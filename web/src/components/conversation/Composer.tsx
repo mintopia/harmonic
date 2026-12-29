@@ -116,7 +116,7 @@ export function Composer({
   const locked = conversation !== null;
   const running = conversation?.state === 'active' && isTurnRunning(events);
   const displayedHarness = conversation?.harness ?? harness;
-  const models = (config.harnesses[harness]?.models ?? []).map((model) => model.id);
+  const models = config.harnesses[harness]?.models ?? [];
   const prefix = conversation?.commandPrefix;
   const picker = prefix ? commandPickerState(text, caret, prefix, conversation?.commands ?? []) : null;
   const pickerKey = picker ? `${picker.start}:${picker.end}:${caret}:${text}` : null;
@@ -232,7 +232,7 @@ export function Composer({
               <label className={fieldLabel} htmlFor="conv-model">
                 Model
               </label>
-              <DiscoveryModelPicker id="conv-model" harness={harness} value={model} onChange={setModel} options={models} />
+              <DiscoveryModelPicker id="conv-model" harness={harness} value={model} onChange={setModel} catalog={models} />
             </div>
           </div>
           <div>

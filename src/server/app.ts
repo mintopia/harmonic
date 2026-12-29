@@ -14,6 +14,7 @@ import { readPackageManifest } from './routes/openapi.js';
 import { createStores } from './app-stores.js';
 import { createWorktreeServices } from './app-worktrees.js';
 import { createRuntime } from './app-runtime.js';
+import { modelChoiceRefusal } from '../domain/model-catalog.js';
 import { resolveModelOption } from '../domain/model-options.js';
 import { migrateSettingsToWorkflows } from '../domain/settings-workflow-migration.js';
 import { migrateEpicSettingsToWorkflows } from '../domain/epic-settings-workflow-migration.js';
@@ -83,10 +84,13 @@ export async function buildApp(opts: AppOptions): Promise<App> {
   await convertEditedPrompts(promptLibrary, stores.settingsStore.getGlobal());
   await convertRetiredEditedPrompts(promptLibrary, stores.settingsStore.getRetired());
   const workflowLibrary = new WorkflowLibrary(opts.dataDir, {
-    optionCodeUsable: async (code) => {
-      const config = stores.settingsStore.getGlobal();
-      if (resolveModelOption(code, { config }).kind === 'found') return true;
-      return (await stores.workspaces.list()).some((ws) => resolveModelOption(code, { workspace: ws, config }).kind === 'found');
+    modelChecks: {
+      optionUsable: async (code) => {
+        const config = stores.settingsStore.getGlobal();
+        if (resolveModelOption(code, { config }).kind === 'found') return true;
+        return (await stores.workspaces.list()).some((ws) => resolveModelOption(code, { workspace: ws, config }).kind === 'found');
+      },
+      modelRefusal: (harness, model) => modelChoiceRefusal(stores.settingsStore.getGlobal().harnesses, harness, model),
     },
     targetCheck: (name) => ({
       known: async (target) => target === LOCAL_TARGET || (await stores.executionTargets.find(target)) !== null,

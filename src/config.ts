@@ -8,6 +8,7 @@ import { z } from 'zod';
 import { HARNESS_IDS } from './domain/harness.js';
 import { isModelPriced, pricesForHarness } from './domain/pricing.js';
 import { unconfiguredHarnessReason } from './domain/route.js';
+import { modelChoiceRefusal } from './domain/model-catalog.js';
 import { routingLabelIssueMessage, routingLabelIssues, workflowLabelIssues } from './domain/setting-override.js';
 
 export const excludedDirectorySchema = z.string().min(1).refine(
@@ -33,6 +34,8 @@ export const modelCatalogEntrySchema = z.object({
   id: z.string().min(1).meta({ example: 'sonnet-5' }),
   price: modelPriceSchema.optional(),
   contextWindow: z.number().int().positive().optional().meta({ example: 200000 }),
+  /** Priced for Cost but never selectable: the Harness runs it only for its own Subagents (ADR-0061). */
+  subagentOnly: z.boolean().optional().meta({ example: false }),
 });
 
 export const harnessConfigSchema = z.object({
@@ -187,16 +190,34 @@ export function criticModelMessage(critic: { name: string; model: string; harnes
   return `critic${critic.name ? ` "${critic.name}"` : ''} model '${critic.model}' is not in the ${critic.harness} harness's model list`;
 }
 
-/** Every Critic in `verify` whose Model is missing from its Harness's non-empty catalog. */
+/** Every Critic in `verify` whose Model is Subagent only, or missing from its Harness's non-empty catalog. */
 export function criticModelIssues(
   verify: Pick<AppConfig, 'verify'>['verify'],
   harnesses: AppConfig['harnesses'],
 ): Array<{ path: (string | number)[]; message: string }> {
   return verify.epic.preMerge.critics.flatMap((critic, index) => {
+    const path = ['verify', 'epic', 'preMerge', 'critics', index, 'model'];
+    const refusal = modelChoiceRefusal(harnesses, critic.harness, critic.model);
+    if (refusal) return [{ path, message: refusal }];
     const models = harnesses[critic.harness]?.models ?? [];
     if (models.length === 0 || models.some((m) => m.id === critic.model)) return [];
-    return [{ path: ['verify', 'epic', 'preMerge', 'critics', index, 'model'], message: criticModelMessage(critic) }];
+    return [{ path, message: criticModelMessage(critic) }];
   });
+}
+
+/** Every Model named by a Critic, Routing Label or the Route Classifier that its Harness cannot be given. */
+export function modelChoiceIssues(
+  config: Pick<AppConfig, 'verify' | 'harnesses' | 'routingLabels' | 'classifier' | 'defaults'>,
+): Array<{ path: (string | number)[]; message: string }> {
+  const issues = criticModelIssues(config.verify, config.harnesses);
+  config.routingLabels.forEach((entry, index) => {
+    const message = modelChoiceRefusal(config.harnesses, entry.harness, entry.model);
+    if (message) issues.push({ path: ['routingLabels', index, 'model'], message });
+  });
+  const { harness, model } = config.classifier;
+  const message = model && modelChoiceRefusal(config.harnesses, harness ?? config.defaults.harness, model);
+  if (message) issues.push({ path: ['classifier', 'model'], message });
+  return issues;
 }
 
 export const EXPORT_STATES = ['done', 'cancelled', 'deleted'] as const;
@@ -231,7 +252,7 @@ export const redactPatternsSchema = z.array(redactPatternSchema);
 export const routingLabelSchema = z.object({
   label: z.string().trim().min(1).meta({ example: 'reasoning' }),
   harness: z.enum(HARNESS_IDS).meta({ example: 'claude' }),
-  /** Empty means the Harness's default model; ids are not validated against the catalog. */
+  /** Empty means the Harness's default model; an unlisted id is accepted, a Subagent only Model is not. */
   model: z.string().meta({ example: 'claude-opus-5-5' }),
 });
 export type RoutingLabel = z.infer<typeof routingLabelSchema>;
@@ -279,7 +300,7 @@ export const modelOptionOverlayEntrySchema = overlayEntrySchema('modelOption', m
 export type ModelOptionOverlayEntry = z.infer<typeof modelOptionOverlayEntrySchema>;
 export const modelOptionOverrideSchema = z.array(modelOptionOverlayEntrySchema);
 
-/** Messages for a Model Option whose Harness is unconfigured or whose Model its Harness does not list. */
+/** Messages for a Model Option whose Harness is unconfigured or whose Model is Subagent only or unlisted. */
 export function modelOptionIssues(
   options: readonly ModelOption[],
   harnesses: AppConfig['harnesses'],
@@ -287,6 +308,8 @@ export function modelOptionIssues(
   return options.flatMap((option, index): Array<{ index: number; field: 'harness' | 'model'; message: string }> => {
     const harness = (harnesses as Record<string, HarnessConfig | undefined>)[option.harness];
     if (!harness) return [{ index, field: 'harness' as const, message: unconfiguredHarnessReason(option.harness, null) }];
+    const refusal = modelChoiceRefusal(harnesses, option.harness, option.model);
+    if (refusal) return [{ index, field: 'model' as const, message: refusal }];
     if (harness.models.length > 0 && !harness.models.some((m) => m.id === option.model)) {
       return [{ index, field: 'model' as const, message: `model option '${option.id}' model '${option.model}' is not in the ${option.harness} harness's model list` }];
     }
@@ -431,6 +454,8 @@ export const appConfigSchema = z.object({
         message: `defaultModel must be one of the harness's models`,
       });
     }
+    const refusal = modelChoiceRefusal(config.harnesses, id, harness.defaultModel);
+    if (refusal) ctx.addIssue({ code: 'custom', path: ['harnesses', id, 'defaultModel'], message: refusal });
   }
   const chatHarness = config.harnesses[config.chat.harness];
   if (chatHarness && chatHarness.models.length > 0 && !chatHarness.models.some((model) => model.id === config.chat.model)) {
@@ -440,6 +465,8 @@ export const appConfigSchema = z.object({
       message: `chat model must be one of the ${config.chat.harness} harness's models`,
     });
   }
+  const chatRefusal = modelChoiceRefusal(config.harnesses, config.chat.harness, config.chat.model);
+  if (chatRefusal) ctx.addIssue({ code: 'custom', path: ['chat', 'model'], message: chatRefusal });
   for (const issue of routingLabelIssues(config.routingLabels)) {
     ctx.addIssue({
       code: 'custom',

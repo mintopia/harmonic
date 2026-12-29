@@ -98,7 +98,7 @@ function ModelOptionForm({
           ariaLabel="Model"
           harness={draft.harness}
           value={draft.model}
-          options={(config.harnesses[draft.harness]?.models ?? []).map((m) => m.id)}
+          catalog={config.harnesses[draft.harness]?.models ?? []}
           onChange={(model) => setDraft({ ...draft, model })}
         />
         <FieldError message={shown.model} />

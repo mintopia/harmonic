@@ -47,6 +47,6 @@ describe('defaultHarnessId / harnessChoices', () => {
     const built = harnessChoices(config('codex'));
     expect(Object.keys(built.byId)).toEqual(['claude', 'codex']);
     expect(built.defaultHarness).toBe('codex');
-    expect(built.byId.codex).toEqual({ models: ['gpt'], defaultModel: 'gpt' });
+    expect(built.byId.codex).toEqual({ models: ['gpt'], defaultModel: 'gpt', subagentOnly: [] });
   });
 });

@@ -9054,6 +9054,10 @@
                             "type": "integer",
                             "exclusiveMinimum": 0,
                             "maximum": 9007199254740991
+                          },
+                          "subagentOnly": {
+                            "example": false,
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -9112,6 +9116,10 @@
                                 "type": "integer",
                                 "exclusiveMinimum": 0,
                                 "maximum": 9007199254740991
+                              },
+                              "subagentOnly": {
+                                "example": false,
+                                "type": "boolean"
                               }
                             }
                           },
@@ -20590,6 +20598,10 @@
                             "type": "integer",
                             "exclusiveMinimum": 0,
                             "maximum": 9007199254740991
+                          },
+                          "subagentOnly": {
+                            "example": false,
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -20650,6 +20662,10 @@
                                 "type": "integer",
                                 "exclusiveMinimum": 0,
                                 "maximum": 9007199254740991
+                              },
+                              "subagentOnly": {
+                                "example": false,
+                                "type": "boolean"
                               }
                             },
                             "additionalProperties": false
@@ -29452,7 +29468,7 @@
             }
           },
           "400": {
-            "description": "The payload failed validation, or the requested harness is not configured on this server.",
+            "description": "The payload failed validation, the requested harness is not configured on this server, or the Model is Subagent only.",
             "content": {
               "application/json": {
                 "schema": {
@@ -31821,6 +31837,10 @@
                                   "type": "integer",
                                   "exclusiveMinimum": 0,
                                   "maximum": 9007199254740991
+                                },
+                                "subagentOnly": {
+                                  "example": false,
+                                  "type": "boolean"
                                 }
                               },
                               "required": [
@@ -32939,6 +32959,10 @@
                                   "type": "integer",
                                   "exclusiveMinimum": 0,
                                   "maximum": 9007199254740991
+                                },
+                                "subagentOnly": {
+                                  "example": false,
+                                  "type": "boolean"
                                 }
                               },
                               "required": [
@@ -34037,6 +34061,10 @@
                                 "type": "integer",
                                 "exclusiveMinimum": 0,
                                 "maximum": 9007199254740991
+                              },
+                              "subagentOnly": {
+                                "example": false,
+                                "type": "boolean"
                               }
                             },
                             "required": [
@@ -35097,6 +35125,10 @@
                                   "type": "integer",
                                   "exclusiveMinimum": 0,
                                   "maximum": 9007199254740991
+                                },
+                                "subagentOnly": {
+                                  "example": false,
+                                  "type": "boolean"
                                 }
                               },
                               "required": [
@@ -36210,6 +36242,10 @@
                                       "type": "integer",
                                       "exclusiveMinimum": 0,
                                       "maximum": 9007199254740991
+                                    },
+                                    "subagentOnly": {
+                                      "example": false,
+                                      "type": "boolean"
                                     }
                                   },
                                   "required": [
@@ -37294,6 +37330,10 @@
                                       "type": "integer",
                                       "exclusiveMinimum": 0,
                                       "maximum": 9007199254740991
+                                    },
+                                    "subagentOnly": {
+                                      "example": false,
+                                      "type": "boolean"
                                     }
                                   },
                                   "required": [
@@ -38440,6 +38480,10 @@
                                   "type": "integer",
                                   "exclusiveMinimum": 0,
                                   "maximum": 9007199254740991
+                                },
+                                "subagentOnly": {
+                                  "example": false,
+                                  "type": "boolean"
                                 }
                               },
                               "required": [
