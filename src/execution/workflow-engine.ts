@@ -837,7 +837,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     } finally {
       await transcript?.finish();
     }
-    return { outcome: 'pass', summary: `agent turn finished on ${route.harness}/${route.model}`, stdout: mask(output), exitCode: null, output: mask(output) };
+    return { outcome: 'pass', summary: `agent turn finished on ${harnessLabel(route.harness)} · ${route.model}`, stdout: mask(output), exitCode: null, output: mask(output) };
   }
 
   private async postMergeCheck(task: S, run: AttemptRow, step: WorkflowStepDefinition, env: Record<string, string>, secrets: string[]): Promise<StepResult> {

@@ -8,10 +8,7 @@ import { renderSection, sectionsForStep, stepValue, type RenderCtx } from '../we
 import { WorkflowBuilder } from '../web/src/components/workflows/WorkflowBuilder.js';
 import { cleanup, makeConfig, makeWorkspace, mountComponent } from './component-smoke-harness.js';
 
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-});
+afterEach(cleanup);
 
 const WORKFLOW = `name: w
 description: d

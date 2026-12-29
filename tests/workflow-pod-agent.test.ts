@@ -187,6 +187,7 @@ describe('agent and critic steps in a workflow pod', () => {
     await engine(flow(agentStep('build')), [{ envName: 'CLAUDE_CODE_OAUTH_TOKEN', value: TOKEN }]).run(task, run);
 
     const stored = JSON.stringify(await rows(task.id));
+    expect(stored).toContain('agent turn finished on Claude · sonnet-5');
     expect(stored).toContain('token=***');
     expect(stored).not.toContain(TOKEN);
     expect(JSON.stringify([api.execs, api.streams])).not.toContain(TOKEN);
