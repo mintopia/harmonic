@@ -105,10 +105,19 @@ function criticSpawnEnv(
   return env;
 }
 
+function criticSpawnArgs(req: CriticDriveRequest): string[] {
+  const input = { model: req.model, cwd: req.cwd, sessionLogDir: req.harness.sessionLogDir };
+  return [...req.harness.args, ...(adapterFor(req.harnessId).spawnArgs?.(input) ?? [])];
+}
+
 function podSpawnEnv(req: CriticDriveRequest): Record<string, string> {
   const adapterEnv = adapterFor(req.harnessId).spawnEnv({ model: req.model, cwd: req.cwd, sessionLogDir: req.harness.sessionLogDir });
   const defined = Object.entries(adapterEnv).filter((entry): entry is [string, string] => entry[1] !== undefined);
   return { HARMONIC_MODEL: req.model, ...Object.fromEntries(defined) };
+}
+
+function permissionReply(optionId: string | null): { outcome: { outcome: 'selected'; optionId: string } | { outcome: 'cancelled' } } {
+  return { outcome: optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } };
 }
 
 /** The real critic drive: one ACP review turn with no MCP servers and the builder's unattended session mode; any permission request is granted. */
@@ -116,8 +125,8 @@ export function createAcpCriticDrive(spawnProcessGroup: SpawnProcessGroup): Crit
   return {
     async run(req: CriticDriveRequest): Promise<CriticDriveResult> {
       const child = req.pod
-        ? await req.pod.spawnHarness(req.harness.command, req.harness.args, podSpawnEnv(req))
-        : spawnProcessGroup(req.harness.command, req.harness.args, {
+        ? await req.pod.spawnHarness(req.harness.command, criticSpawnArgs(req), podSpawnEnv(req))
+        : spawnProcessGroup(req.harness.command, criticSpawnArgs(req), {
             cwd: req.cwd,
             env: criticSpawnEnv(req.harness, req.harnessId, req.model, req.cwd) as NodeJS.ProcessEnv,
             stdio: ['pipe', 'pipe', 'pipe'],
@@ -141,19 +150,16 @@ export function createAcpCriticDrive(spawnProcessGroup: SpawnProcessGroup): Crit
             const request = parsePermissionRequest(params);
             if (!request) {
               logger.warn('acp: rejected malformed permission request', { harness: req.harnessId, critic: true });
-              return { outcome: 'cancelled' };
+              return permissionReply(null);
             }
             permissionRequests.push(request);
             if (req.readOnly && !READ_ONLY_PERMITTED_KINDS.has(request.toolCall.kind ?? '')) {
-              const denied = rejectOptionId(request);
-              return denied ? { outcome: 'selected', optionId: denied } : { outcome: 'cancelled' };
+              return permissionReply(rejectOptionId(request));
             }
             if (req.denyPermissions) {
-              const rejectId = rejectOptionId(request);
-              return rejectId ? { outcome: 'selected', optionId: rejectId } : { outcome: 'cancelled' };
+              return permissionReply(rejectOptionId(request));
             }
-            const optionId = grantOptionId(request);
-            return optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' };
+            return permissionReply(grantOptionId(request));
           }
           return null;
         },

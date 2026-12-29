@@ -129,10 +129,10 @@ export function ConversationList(props: ConversationListProps) {
   return (
     <div className="flex flex-1 flex-col overflow-hidden">
       <div className="flex items-center gap-2 border-b border-hairline px-4 py-3">
-        <span className={panelTitle}>Conversations</span>
+        <span className={`${panelTitle} min-w-0 truncate`}>Conversations</span>
         <div className="flex-1" />
         <button
-          className="inline-flex min-h-11 items-center gap-1 whitespace-nowrap rounded-md bg-accent px-2.5 py-1 text-small font-semibold text-on-accent transition-colors duration-150 hover:bg-accent-hot"
+          className="inline-flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-accent px-2.5 py-1 text-small font-semibold text-on-accent transition-colors duration-150 hover:bg-accent-hot"
           onClick={onNew}
         >
           <Icon name="plus" />

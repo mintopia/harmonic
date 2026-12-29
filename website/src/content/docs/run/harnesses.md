@@ -1,10 +1,10 @@
 ---
 title: Harnesses
-description: The coding agents Harmonic drives — Claude Code, Codex, Copilot, and OpenCode — how to log in to each, and how to configure them in Harmonic.
+description: The coding agents Harmonic drives (Claude Code, Codex, Copilot, OpenCode, and Antigravity), how to log in to each, and how to configure them in Harmonic.
 ---
 
 A **harness** is the coding agent Harmonic runs to do the work. Harmonic
-drives four, all over ACP, and they're interchangeable: pick one as a
+drives five, all over ACP, and they're interchangeable: pick one as a
 Workspace or Task default and Harmonic uses it for that work.
 
 | Harness | What it is |
@@ -13,6 +13,7 @@ Workspace or Task default and Harmonic uses it for that work.
 | **Codex** | OpenAI's Codex CLI. |
 | **Copilot** | GitHub Copilot's CLI. |
 | **OpenCode** | The OpenCode CLI (open-source, many providers). |
+| **Antigravity** | Google's Antigravity CLI (`agy`). Install `agy` on the machine Harmonic runs on. |
 
 ## Logging in
 
@@ -27,6 +28,7 @@ harness's `env` works instead of a login where you'd rather use one.
 | Codex | `codex` CLI login | `OPENAI_API_KEY` |
 | Copilot | `copilot login` (your Copilot subscription) | a PAT with the **Copilot Requests** permission (`COPILOT_GITHUB_TOKEN`) |
 | OpenCode | `opencode auth login` | the provider key that login stores |
+| Antigravity | `agy login` | none |
 
 For Copilot on a shared or headless box the login may live in the system
 keychain, so run `copilot login` once as the user Harmonic runs as, or set
@@ -59,7 +61,14 @@ The app shortens Claude model ids to a readable name. For example,
 `claude-opus-5-5` appears as **Opus 5.5**, and `sonnet-5` as **Sonnet 5**, on
 the Board, the ticket page and the Retry dialog. The id itself is unchanged,
 and it is the id Harmonic sends. Other models appear by their id. Harnesses
-appear as Claude, Codex, Copilot and OpenCode.
+appear as Claude, Codex, Copilot, OpenCode and Antigravity.
+
+### Antigravity models
+
+Each reasoning effort is its own model in Antigravity. For example,
+`gemini-4-neon-low` and `gemini-4-neon-high` are separate entries, and you
+pick the effort by picking the model. The default is `gemini-4-neon-high`.
+Antigravity is not available on Kubernetes Execution Targets yet.
 
 ### Model choice and cost
 
@@ -88,8 +97,9 @@ The modes differ by Harness.
 | **Copilot** | **Agent** (default), **Plan**, or **Autopilot** | Harmonic shows the modes Copilot advertises over ACP. The available modes can change with the installed Copilot version. |
 | **Codex** | No setting | Unattended work runs with full access. |
 | **OpenCode** | No setting | Unattended work runs with full access. |
+| **Antigravity** | No setting | Unattended Attempts skip permission prompts. Conversations still ask. |
 
-Codex and OpenCode have no control because their unattended runs are already
+Codex, OpenCode and Antigravity have no control because their unattended runs are already
 configured for full access. For Claude, **Auto** is the default, so existing
 setups keep the classifier unless you deliberately choose **Bypass
 Permissions**.

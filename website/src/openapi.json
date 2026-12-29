@@ -7915,7 +7915,8 @@
                                 "claude",
                                 "codex",
                                 "copilot",
-                                "opencode"
+                                "opencode",
+                                "antigravity"
                               ],
                               "example": "claude"
                             },
@@ -8972,7 +8973,8 @@
                 "claude",
                 "codex",
                 "copilot",
-                "opencode"
+                "opencode",
+                "antigravity"
               ]
             },
             "additionalProperties": {
@@ -9162,7 +9164,8 @@
                   "claude",
                   "codex",
                   "copilot",
-                  "opencode"
+                  "opencode",
+                  "antigravity"
                 ],
                 "example": "claude"
               },
@@ -9235,7 +9238,8 @@
                     "claude",
                     "codex",
                     "copilot",
-                    "opencode"
+                    "opencode",
+                    "antigravity"
                   ],
                   "example": "claude"
                 },
@@ -9330,7 +9334,8 @@
                   "claude",
                   "codex",
                   "copilot",
-                  "opencode"
+                  "opencode",
+                  "antigravity"
                 ],
                 "example": "claude"
               },
@@ -9588,7 +9593,8 @@
                                 "claude",
                                 "codex",
                                 "copilot",
-                                "opencode"
+                                "opencode",
+                                "antigravity"
                               ],
                               "example": "claude"
                             },
@@ -19423,7 +19429,8 @@
                                 "claude",
                                 "codex",
                                 "copilot",
-                                "opencode"
+                                "opencode",
+                                "antigravity"
                               ],
                               "example": "claude"
                             },
@@ -20501,7 +20508,8 @@
                 "claude",
                 "codex",
                 "copilot",
-                "opencode"
+                "opencode",
+                "antigravity"
               ]
             },
             "additionalProperties": {
@@ -20696,7 +20704,8 @@
                   "claude",
                   "codex",
                   "copilot",
-                  "opencode"
+                  "opencode",
+                  "antigravity"
                 ],
                 "example": "claude"
               },
@@ -20770,7 +20779,8 @@
                     "claude",
                     "codex",
                     "copilot",
-                    "opencode"
+                    "opencode",
+                    "antigravity"
                   ],
                   "example": "claude"
                 },
@@ -20868,7 +20878,8 @@
                   "claude",
                   "codex",
                   "copilot",
-                  "opencode"
+                  "opencode",
+                  "antigravity"
                 ],
                 "example": "claude"
               },
@@ -21137,7 +21148,8 @@
                                 "claude",
                                 "codex",
                                 "copilot",
-                                "opencode"
+                                "opencode",
+                                "antigravity"
                               ],
                               "example": "claude"
                             },
@@ -23035,7 +23047,8 @@
                       "claude",
                       "codex",
                       "copilot",
-                      "opencode"
+                      "opencode",
+                      "antigravity"
                     ]
                   },
                   "model": {
@@ -23367,7 +23380,8 @@
                           "claude",
                           "codex",
                           "copilot",
-                          "opencode"
+                          "opencode",
+                          "antigravity"
                         ]
                       },
                       {
@@ -25073,7 +25087,8 @@
                       "claude",
                       "codex",
                       "copilot",
-                      "opencode"
+                      "opencode",
+                      "antigravity"
                     ]
                   },
                   "model": {
@@ -28057,7 +28072,8 @@
                                         "claude",
                                         "codex",
                                         "copilot",
-                                        "opencode"
+                                        "opencode",
+                                        "antigravity"
                                       ],
                                       "example": "claude"
                                     },
@@ -29389,7 +29405,8 @@
                       "claude",
                       "codex",
                       "copilot",
-                      "opencode"
+                      "opencode",
+                      "antigravity"
                     ]
                   },
                   "model": {
@@ -31725,7 +31742,8 @@
                           "claude",
                           "codex",
                           "copilot",
-                          "opencode"
+                          "opencode",
+                          "antigravity"
                         ]
                       },
                       "additionalProperties": {
@@ -31852,7 +31870,8 @@
                         "claude",
                         "codex",
                         "copilot",
-                        "opencode"
+                        "opencode",
+                        "antigravity"
                       ],
                       "example": {
                         "claude": {
@@ -31883,7 +31902,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -31961,7 +31981,8 @@
                               "claude",
                               "codex",
                               "copilot",
-                              "opencode"
+                              "opencode",
+                              "antigravity"
                             ],
                             "example": "claude"
                           },
@@ -32067,7 +32088,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -32387,7 +32409,8 @@
                                           "claude",
                                           "codex",
                                           "copilot",
-                                          "opencode"
+                                          "opencode",
+                                          "antigravity"
                                         ],
                                         "example": "claude"
                                       },
@@ -32837,7 +32860,8 @@
                           "claude",
                           "codex",
                           "copilot",
-                          "opencode"
+                          "opencode",
+                          "antigravity"
                         ]
                       },
                       "additionalProperties": {
@@ -32964,7 +32988,8 @@
                         "claude",
                         "codex",
                         "copilot",
-                        "opencode"
+                        "opencode",
+                        "antigravity"
                       ],
                       "example": {
                         "claude": {
@@ -32995,7 +33020,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -33073,7 +33099,8 @@
                               "claude",
                               "codex",
                               "copilot",
-                              "opencode"
+                              "opencode",
+                              "antigravity"
                             ],
                             "example": "claude"
                           },
@@ -33179,7 +33206,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -33499,7 +33527,8 @@
                                           "claude",
                                           "codex",
                                           "copilot",
-                                          "opencode"
+                                          "opencode",
+                                          "antigravity"
                                         ],
                                         "example": "claude"
                                       },
@@ -33930,7 +33959,8 @@
                         "claude",
                         "codex",
                         "copilot",
-                        "opencode"
+                        "opencode",
+                        "antigravity"
                       ]
                     },
                     "additionalProperties": {
@@ -34054,7 +34084,8 @@
                       "claude",
                       "codex",
                       "copilot",
-                      "opencode"
+                      "opencode",
+                      "antigravity"
                     ],
                     "example": {
                       "claude": {
@@ -34085,7 +34116,8 @@
                           "claude",
                           "codex",
                           "copilot",
-                          "opencode"
+                          "opencode",
+                          "antigravity"
                         ],
                         "example": "claude"
                       },
@@ -34162,7 +34194,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -34265,7 +34298,8 @@
                           "claude",
                           "codex",
                           "copilot",
-                          "opencode"
+                          "opencode",
+                          "antigravity"
                         ],
                         "example": "claude"
                       },
@@ -34574,7 +34608,8 @@
                                         "claude",
                                         "codex",
                                         "copilot",
-                                        "opencode"
+                                        "opencode",
+                                        "antigravity"
                                       ],
                                       "example": "claude"
                                     },
@@ -34983,7 +35018,8 @@
                           "claude",
                           "codex",
                           "copilot",
-                          "opencode"
+                          "opencode",
+                          "antigravity"
                         ]
                       },
                       "additionalProperties": {
@@ -35110,7 +35146,8 @@
                         "claude",
                         "codex",
                         "copilot",
-                        "opencode"
+                        "opencode",
+                        "antigravity"
                       ],
                       "example": {
                         "claude": {
@@ -35141,7 +35178,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -35219,7 +35257,8 @@
                               "claude",
                               "codex",
                               "copilot",
-                              "opencode"
+                              "opencode",
+                              "antigravity"
                             ],
                             "example": "claude"
                           },
@@ -35325,7 +35364,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -35645,7 +35685,8 @@
                                           "claude",
                                           "codex",
                                           "copilot",
-                                          "opencode"
+                                          "opencode",
+                                          "antigravity"
                                         ],
                                         "example": "claude"
                                       },
@@ -36090,7 +36131,8 @@
                               "claude",
                               "codex",
                               "copilot",
-                              "opencode"
+                              "opencode",
+                              "antigravity"
                             ]
                           },
                           "additionalProperties": {
@@ -36217,7 +36259,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": {
                             "claude": {
@@ -36248,7 +36291,8 @@
                                 "claude",
                                 "codex",
                                 "copilot",
-                                "opencode"
+                                "opencode",
+                                "antigravity"
                               ],
                               "example": "claude"
                             },
@@ -36326,7 +36370,8 @@
                                   "claude",
                                   "codex",
                                   "copilot",
-                                  "opencode"
+                                  "opencode",
+                                  "antigravity"
                                 ],
                                 "example": "claude"
                               },
@@ -36432,7 +36477,8 @@
                                 "claude",
                                 "codex",
                                 "copilot",
-                                "opencode"
+                                "opencode",
+                                "antigravity"
                               ],
                               "example": "claude"
                             },
@@ -36752,7 +36798,8 @@
                                               "claude",
                                               "codex",
                                               "copilot",
-                                              "opencode"
+                                              "opencode",
+                                              "antigravity"
                                             ],
                                             "example": "claude"
                                           },
@@ -37168,7 +37215,8 @@
                               "claude",
                               "codex",
                               "copilot",
-                              "opencode"
+                              "opencode",
+                              "antigravity"
                             ]
                           },
                           "additionalProperties": {
@@ -37295,7 +37343,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": {
                             "claude": {
@@ -37326,7 +37375,8 @@
                                 "claude",
                                 "codex",
                                 "copilot",
-                                "opencode"
+                                "opencode",
+                                "antigravity"
                               ],
                               "example": "claude"
                             },
@@ -37404,7 +37454,8 @@
                                   "claude",
                                   "codex",
                                   "copilot",
-                                  "opencode"
+                                  "opencode",
+                                  "antigravity"
                                 ],
                                 "example": "claude"
                               },
@@ -37510,7 +37561,8 @@
                                 "claude",
                                 "codex",
                                 "copilot",
-                                "opencode"
+                                "opencode",
+                                "antigravity"
                               ],
                               "example": "claude"
                             },
@@ -37830,7 +37882,8 @@
                                               "claude",
                                               "codex",
                                               "copilot",
-                                              "opencode"
+                                              "opencode",
+                                              "antigravity"
                                             ],
                                             "example": "claude"
                                           },
@@ -38308,7 +38361,8 @@
                           "claude",
                           "codex",
                           "copilot",
-                          "opencode"
+                          "opencode",
+                          "antigravity"
                         ]
                       },
                       "additionalProperties": {
@@ -38435,7 +38489,8 @@
                         "claude",
                         "codex",
                         "copilot",
-                        "opencode"
+                        "opencode",
+                        "antigravity"
                       ],
                       "example": {
                         "claude": {
@@ -38466,7 +38521,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -38544,7 +38600,8 @@
                               "claude",
                               "codex",
                               "copilot",
-                              "opencode"
+                              "opencode",
+                              "antigravity"
                             ],
                             "example": "claude"
                           },
@@ -38650,7 +38707,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -38970,7 +39028,8 @@
                                           "claude",
                                           "codex",
                                           "copilot",
-                                          "opencode"
+                                          "opencode",
+                                          "antigravity"
                                         ],
                                         "example": "claude"
                                       },

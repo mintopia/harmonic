@@ -1,4 +1,4 @@
-import { harnessLabel, type HarnessId } from '../../src/domain/harness.js';
+import { harnessLabel, type PodHarnessId } from '../../src/domain/harness.js';
 import type {
   ConnectionTestRequest,
   TargetCredential,
@@ -348,7 +348,7 @@ export function workspaceRows(items: WorkspaceTargetItem[], override: string[] |
 export const CLAUDE_TOKEN_COMMAND = 'claude setup-token';
 
 export interface CredentialRowView {
-  harness: HarnessId;
+  harness: PodHarnessId;
   label: string;
   set: boolean;
   pillLabel: 'set' | 'not set';

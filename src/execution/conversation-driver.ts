@@ -489,7 +489,7 @@ export class ConversationDriver {
   private spawnHarnessChild(convo: ConversationRow, harness: HarnessConfig, env: Record<string, string | undefined>): ChildProcess {
     return this.processSpawn.spawn({
       command: harness.command,
-      args: harness.args,
+      args: [...harness.args, ...(adapterFor(convo.harness).spawnArgs?.({ model: convo.model, cwd: convo.workingDir, sessionLogDir: harness.sessionLogDir }) ?? [])],
       cwd: convo.workingDir,
       env: env as NodeJS.ProcessEnv,
     });

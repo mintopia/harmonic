@@ -212,6 +212,25 @@ describe('agent and critic steps in a workflow pod', () => {
     expect(escalations[0]).toContain('has no credential for Harness OpenCode.');
   });
 
+  it('refuses Antigravity on a Kubernetes target before starting anything, and never falls back to local', async () => {
+    const { task, run } = await start();
+    await engine(flow(agentStep('build').replace('harness: claude', 'harness: antigravity')), []).run(task, run);
+    expect(escalations).toHaveLength(1);
+    expect(escalations[0]).toContain("Target kind cannot run Harness Antigravity: it is not supported on Kubernetes Execution Targets yet. Change the Step's Harness, or run the Step on local. Harmonic never falls back to local.");
+    expect(api.streams).toHaveLength(0);
+    expect(localDrives).toBe(0);
+    expect((await rows(task.id)).map((r) => [r.stepId, r.outcome])).toEqual([['build', 'inconclusive']]);
+  });
+
+  it('refuses Antigravity for a critic step on a Kubernetes target', async () => {
+    const critic = '  - id: review\n    uses: critic\n    with:\n      harness: antigravity\n      model: sonnet-5\n      prompt: review it\n';
+    const { task, run } = await start();
+    await engine(flow(critic), []).run(task, run);
+    expect(escalations[0]).toContain('Target kind cannot run Harness Antigravity');
+    expect(api.streams).toHaveLength(0);
+    expect(localDrives).toBe(0);
+  });
+
   it('does not retry a missing credential inside the attempts block', async () => {
     const text = `name: flow\ndescription: test\nruns_on: kind\nsteps:\n  - attempts:\n      max: 3\n      steps:\n        - id: build\n          uses: agent\n          with:\n            harness: claude\n            model: sonnet-5\n            prompt: do the work\n`;
     const { task, run } = await start();

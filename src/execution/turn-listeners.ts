@@ -111,7 +111,7 @@ export class TurnListeners {
     const request = parsePermissionRequest(params);
     if (!request) {
       logger.warn('acp: rejected malformed permission request', { attemptId: this.input.run.id });
-      return { outcome: 'cancelled' };
+      return { outcome: { outcome: 'cancelled' } };
     }
     const options = request.options;
     const grant = () => {

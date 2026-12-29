@@ -33,7 +33,7 @@ const optionPairs = (select: HTMLSelectElement) => [...select.options].map((o) =
 describe('Harness display names', () => {
   it('gives every Harness id a display name distinct from the raw id', () => {
     for (const id of HARNESS_IDS) expect(harnessLabel(id)).not.toBe(id);
-    expect(HARNESS_IDS.map(harnessLabel)).toEqual(['Claude', 'Codex', 'Copilot', 'OpenCode']);
+    expect(HARNESS_IDS.map(harnessLabel)).toEqual(['Claude', 'Codex', 'Copilot', 'OpenCode', 'Antigravity']);
   });
 
   it('returns an unknown Harness id as given', () => {
@@ -48,6 +48,7 @@ describe('Harness display names', () => {
       ['codex', 'Codex'],
       ['copilot', 'Copilot'],
       ['opencode', 'OpenCode'],
+      ['antigravity', 'Antigravity'],
     ]);
   });
 

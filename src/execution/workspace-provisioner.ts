@@ -143,14 +143,16 @@ export class WorkspaceProvisioner {
     extraEnv: Record<string, string>,
     unattended: boolean,
   ): ChildProcess {
+    const adapter = adapterFor(task.harness);
+    const input = { model: task.model, cwd, sessionLogDir: harness.sessionLogDir, unattended };
     const env: Record<string, string | undefined> = {
       ...process.env,
       ...harness.env,
       HARMONIC_MODEL: task.model,
-      ...adapterFor(task.harness).spawnEnv({ model: task.model, cwd, sessionLogDir: harness.sessionLogDir, unattended }),
+      ...adapter.spawnEnv(input),
       ...extraEnv,
     };
-    return this.deps.spawnProcessGroup(harness.command, harness.args, {
+    return this.deps.spawnProcessGroup(harness.command, [...harness.args, ...(adapter.spawnArgs?.(input) ?? [])], {
       cwd,
       env: env as NodeJS.ProcessEnv,
       stdio: ['pipe', 'pipe', 'pipe'],
