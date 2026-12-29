@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { DomainError } from '../domain/errors.js';
 import { gitStatusEntrySchema, readGitStatus } from '../domain/git-status.js';
 import { Git } from '../execution/git.js';
+import { forEachYielding } from '../reliability/yield.js';
 import { detectChildRepos, groupPathsByRepo, WORKING_DIRECTORY, type DetectedChildRepo } from './child-repos.js';
 
 export const repoPathSchema = z
@@ -12,7 +13,7 @@ export const repoPathSchema = z
 export const workspaceGitStatusSchema = z.object({
   repos: z
     .array(z.object({ path: repoPathSchema, branch: z.string().nullable().describe('The checked-out branch; null when HEAD is detached.') }))
-    .describe("The Workspace's own repo first, then every usable Child Repo sorted by path."),
+    .describe("The Home Repo first, then every usable Child Repo sorted by path."),
   entries: z.array(gitStatusEntrySchema.extend({ repo: repoPathSchema })).describe('Changed paths across every repo, relative to the Working Directory.'),
 });
 export type WorkspaceGitStatus = z.infer<typeof workspaceGitStatusSchema>;
@@ -22,11 +23,11 @@ const isUsable = (repo: DetectedChildRepo): boolean => repo.problems.length === 
 export async function readWorkspaceGitStatus(workingDir: string, childRepos?: readonly DetectedChildRepo[]): Promise<WorkspaceGitStatus> {
   const usable = (childRepos ?? (await detectChildRepos(workingDir))).filter(isUsable);
   const status: WorkspaceGitStatus = { repos: [], entries: [] };
-  for (const repo of [WORKING_DIRECTORY, ...usable.map(({ path }) => path)]) {
+  await forEachYielding([WORKING_DIRECTORY, ...usable.map(({ path }) => path)], async (repo) => {
     const { branch, entries } = await readGitStatus(join(workingDir, repo));
     status.repos.push({ path: repo, branch });
     for (const entry of entries) status.entries.push({ ...entry, path: repo === WORKING_DIRECTORY ? entry.path : `${repo}/${entry.path}`, repo });
-  }
+  });
   return status;
 }
 
@@ -39,7 +40,6 @@ export async function applyToOwningRepos(workingDir: string, paths: readonly str
   for (const owned of await groupPathsByRepo(workingDir, paths)) await action(owned.repoDir, owned.paths);
 }
 
-/** Commits the staged changes of one repo: the Workspace's own, or a usable Child Repo. */
 export async function commitInRepo(workingDir: string, repo: string, message: string): Promise<void> {
   if (repo !== WORKING_DIRECTORY && !(await detectChildRepos(workingDir)).some((child) => child.path === repo && isUsable(child))) {
     throw new DomainError('validation', `"${repo}" is not a usable Child Repo of this Workspace`);

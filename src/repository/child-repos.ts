@@ -21,7 +21,6 @@ export interface DetectedChildRepo {
   problems: ChildRepoProblem[];
 }
 
-/** A repo path naming the Working Directory itself. */
 export const WORKING_DIRECTORY = '';
 
 const NEVER_DESCENDED = new Set(['.git', 'node_modules']);

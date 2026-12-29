@@ -577,9 +577,8 @@ export const Git = {
       logger.info('git: committed workspace changes', { 'git.dir': dir });
     }),
 
-  /** Unified diff for one working-directory path: staged + unstaged changes
-   * against HEAD, falling back to an all-added diff for a file HEAD cannot be
-   * compared with: untracked, or in a repo with no commits. */
+  /** Unified diff for one path: staged + unstaged changes against HEAD, or all-added when
+   * HEAD has nothing to compare with (untracked, or no commits yet). */
   async workspaceDiff(dir: string, relPath: string): Promise<string> {
     try {
       const changes = await git(dir, 'diff', 'HEAD', '--', relPath);

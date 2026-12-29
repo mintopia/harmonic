@@ -342,8 +342,8 @@ export class WorkspaceWatcher {
     };
 
     for (const gitDir of gitDirs) addWatch(gitDir);
-    await currentChildRepos().catch((err: unknown) => logger.warn('workspace watcher could not find Child Repos', { workspaceId: workspace.id, root, error: err instanceof Error ? err.message : String(err) }));
     await walk(root);
+    await refreshStatus();
   }
 
   private schedule(workspaceId: number, state: WatchedWorkspace, refreshStatus: () => Promise<void>): void {

@@ -46927,7 +46927,7 @@
         "tags": [
           "Filesystem"
         ],
-        "description": "Read the Git status of the Workspace repo and every usable Child Repo, switched on for Tasks or not, without changing a working directory or index. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "Read the Git status of the Home Repo and every usable Child Repo, switched on for Tasks or not, without changing a working directory or index. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "parameters": [
           {
             "schema": {
@@ -46976,7 +46976,7 @@
                         ],
                         "additionalProperties": false
                       },
-                      "description": "The Workspace's own repo first, then every usable Child Repo sorted by path."
+                      "description": "The Home Repo first, then every usable Child Repo sorted by path."
                     },
                     "entries": {
                       "type": "array",
@@ -47390,7 +47390,7 @@
         "tags": [
           "Filesystem"
         ],
-        "description": "Commit the staged changes of one repo: the Workspace repo by default, or a usable Child Repo. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "Commit the staged changes of one repo: the Home Repo by default, or a usable Child Repo. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "requestBody": {
           "required": true,
           "content": {

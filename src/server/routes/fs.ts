@@ -196,7 +196,7 @@ export async function fsRoutes(fastify: FastifyInstance, ctx: Pick<TrackingConte
   app.get('/git/status', {
     schema: {
       tags: ['Filesystem'],
-      description: 'Read the Git status of the Workspace repo and every usable Child Repo, switched on for Tasks or not, without changing a working directory or index.',
+      description: 'Read the Git status of the Home Repo and every usable Child Repo, switched on for Tasks or not, without changing a working directory or index.',
       querystring: z.object({ workspaceId: z.coerce.number().int().positive() }),
       response: { 200: workspaceGitStatusSchema.describe('The repos and their changed paths.') },
     },
@@ -261,7 +261,7 @@ export async function fsRoutes(fastify: FastifyInstance, ctx: Pick<TrackingConte
   app.post('/git/commit', {
     schema: {
       tags: ['Filesystem'],
-      description: 'Commit the staged changes of one repo: the Workspace repo by default, or a usable Child Repo.',
+      description: 'Commit the staged changes of one repo: the Home Repo by default, or a usable Child Repo.',
       body: gitCommitBodySchema,
       response: { 200: gitMutationResponseSchema.describe('The staged changes are committed.'), 400: errorResponse('`repo` is not a usable Child Repo.') },
     },

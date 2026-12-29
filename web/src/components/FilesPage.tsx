@@ -41,6 +41,8 @@ const loadSidebarWidth = () => {
   }
 };
 
+const NO_GIT_STATUS: GitStatusSnapshot = { entries: [], repos: [] };
+
 type Draft = { saved: string; text: string };
 type Panel = 'explorer' | 'scm';
 type ContextTarget = { path: string; directory: boolean; excluded: boolean; x: number; y: number };
@@ -57,7 +59,7 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
   const [listings, setListings] = useState<Record<string, WorkspaceFileListing>>({});
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [gitState, setGitState] = useState<GitStatusSnapshot>({ entries: [], repos: [] });
+  const [gitState, setGitState] = useState(NO_GIT_STATUS);
   const [chosenRepo, setChosenRepo] = useState<{ workspaceId: number; repo: string }>({ workspaceId, repo: '' });
   const [file, setFile] = useState<WorkspaceFile | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -107,7 +109,7 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
   };
 
   const status = useAsyncResource(() => api.gitStatus(workspaceId), [workspaceId]);
-  useEffect(() => { setGitState(status.data ?? { entries: [], repos: [] }); }, [status.data]);
+  useEffect(() => { setGitState(status.data ?? NO_GIT_STATUS); }, [status.data]);
   useLayoutEffect(() => {
     loadRef.current = load;
     refreshStatusRef.current = status.reload;
