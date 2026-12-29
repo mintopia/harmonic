@@ -1,7 +1,8 @@
 import { join, sep } from 'node:path';
-import type { TaskRow, TaskState, WorkspaceRow } from '../db/schema.js';
+import { HOME_REPO_PATH, type TaskRepo, type TaskRow, type TaskState, type WorkspaceRow } from '../db/schema.js';
 import { orFallback } from '../error-handling.js';
 import { forEachYielding } from '../reliability/yield.js';
+import { Git } from '../execution/git.js';
 import { detectChildRepos } from '../repository/child-repos.js';
 import { DomainError } from './errors.js';
 import { withWorkContextLock } from './task-lock.js';
@@ -40,10 +41,9 @@ export interface WorkContextQueueDeps {
 
 /**
  * Makes direct-mode Tasks take turns when their repo sets share a repo (ADR-0060).
- * A repo set is the Working Directory plus its usable, switched-on Child Repos.
+ * A repo set is the Working Directory plus its usable, switched-on Child Repos, recorded on the Task when it starts.
  */
 export class WorkContextQueue {
-  private readonly startedWith = new Map<number, ReadonlySet<string>>();
   private readonly detections = new Map<string, { at: number; paths: Promise<string[]> }>();
 
   constructor(private readonly deps: WorkContextQueueDeps) {}
@@ -52,7 +52,7 @@ export class WorkContextQueue {
     const holders = new Map<string, TaskRow>();
     const add = async (task: TaskRow): Promise<void> => {
       if (task.isolationMode !== 'direct') return;
-      for (const repo of this.startedWith.get(task.id) ?? (await this.repoSet(task))) {
+      for (const repo of await this.repoSet(task)) {
         if (!holders.has(repo)) holders.set(repo, task);
       }
     };
@@ -82,36 +82,49 @@ export class WorkContextQueue {
 
   /**
    * Run `start`, which moves `task` to `working`, only if no other Task holds one of its repos.
-   * Check and start are one atomic step. `start` returns undefined when it did not start the Task.
+   * Check and start are one atomic step. `start` returns undefined when it did not start the Task,
+   * and stores the repos it is given, which are absent once the Task has a record.
    */
-  async admit<T>(task: TaskRow, start: () => Promise<T | undefined>): Promise<T | undefined> {
+  async admit<T>(task: TaskRow, start: (repos?: TaskRepo[]) => Promise<T | undefined>): Promise<T | undefined> {
     if (task.isolationMode !== 'direct') return start();
     this.detections.clear();
-    const repos = await this.repoSet(task);
+    const paths = task.repos ? null : await this.repoPaths(task);
     return withWorkContextLock('direct', async () => {
       const holding = await this.deps.listTasks(HOLDING_STATES);
-      const holdingIds = new Set(holding.map((holder) => holder.id));
-      for (const id of this.startedWith.keys()) if (!holdingIds.has(id)) this.startedWith.delete(id);
-      if (!holdingIds.has(task.id)) await this.assertFree(task);
-      const started = await start();
-      if (started !== undefined) this.startedWith.set(task.id, repos);
-      return started;
+      if (!holding.some((holder) => holder.id === task.id)) await this.assertFree(task);
+      return start(paths ? await this.recordBases(task.workingDir, paths) : undefined);
     });
   }
 
   private async repoSet(task: TaskRow): Promise<ReadonlySet<string>> {
     const dir = repoKey(task.workingDir);
+    const paths = task.repos?.map((repo) => repo.path) ?? (await this.repoPaths(task));
+    return new Set(paths.map((path) => join(dir, path)));
+  }
+
+  private async recordBases(workingDir: string, paths: readonly string[]): Promise<TaskRepo[]> {
+    const repos: TaskRepo[] = [];
+    await forEachYielding(paths, async (path) => {
+      const dir = join(workingDir, path);
+      const baseOid = await orFallback(() => Git.headOid(dir), { op: 'workContextQueue.recordBases', level: 'warn', context: { dir } }, null);
+      repos.push({ path, baseBranch: await Git.symbolicBranch(dir), baseOid });
+    });
+    return repos;
+  }
+
+  /** Relative to the Working Directory, Home Repo first. */
+  private async repoPaths(task: TaskRow): Promise<string[]> {
+    const dir = repoKey(task.workingDir);
     const workspace = (await this.deps.getWorkspaces()).find(({ id }) => id === task.workspaceId);
     const switchedOff = new Set((workspace?.disabledChildRepos ?? []).map((path) => join(repoKey(workspace!.workingDir), path)));
-    const children = (await this.usableChildRepos(dir)).filter((repo) => !switchedOff.has(repo));
-    return new Set([dir, ...children]);
+    return [HOME_REPO_PATH, ...(await this.usableChildRepos(dir)).filter((path) => !switchedOff.has(join(dir, path)))];
   }
 
   private usableChildRepos(dir: string): Promise<string[]> {
     const cached = this.detections.get(dir);
     if (cached && Date.now() - cached.at < DETECTION_TTL_MS) return cached.paths;
     const paths = orFallback(
-      async () => (await detectChildRepos(dir)).filter((repo) => repo.problems.length === 0).map((repo) => join(dir, repo.path)),
+      async () => (await detectChildRepos(dir)).filter((repo) => repo.problems.length === 0).map((repo) => repo.path),
       { op: 'workContextQueue.detectChildRepos', level: 'warn', context: { dir } },
       [],
     );

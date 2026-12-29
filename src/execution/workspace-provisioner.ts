@@ -12,12 +12,12 @@ import { parseIntegrationBranch } from './epic-coordinator.js';
 import { EpicBaseNotReady, type MergeCoordinator } from './merge-coordinator.js';
 import type { AutoDrive } from './auto-drive.js';
 import type { HarnessConfig } from '../config.js';
-import type { TaskRow, AttemptRow } from '../db/schema.js';
+import { HOME_REPO_PATH, type TaskRow, type AttemptRow } from '../db/schema.js';
 import type { SessionStore } from '../domain/sessions.js';
 import type { AttemptStore } from '../domain/attempts.js';
 import type { SessionRetirementHook } from '../domain/session-retirement-coordinator.js';
 import { logger } from '../logger.js';
-import type { RunnerEvents, TaskEventAppender, Workspace } from './runner-options.js';
+import type { ChildRepoStart, RunnerEvents, TaskEventAppender, Workspace } from './runner-options.js';
 
 export interface WorkspaceProvisionerDeps {
   attempts: AttemptStore;
@@ -179,6 +179,16 @@ export class WorkspaceProvisioner {
     );
   }
 
+  private async childRepoStarts(task: TaskRow, resume: boolean): Promise<ChildRepoStart[]> {
+    const starts: ChildRepoStart[] = [];
+    for (const { path } of task.repos ?? []) {
+      if (path === HOME_REPO_PATH) continue;
+      const dir = join(task.workingDir, path);
+      starts.push({ dir, head: await Git.headOid(dir), dirty: resume ? false : await Git.isDirty(dir) });
+    }
+    return starts;
+  }
+
   private async provision(task: TaskRow, run: AttemptRow, resume: boolean): Promise<Workspace> {
     if (task.isolationMode !== 'worktree') {
       const workspace: Workspace = { cwd: task.workingDir, env: {} };
@@ -199,6 +209,7 @@ export class WorkspaceProvisioner {
         workspace.baseRev = resolved.value.baseRev;
         workspace.startDirty = resolved.value.startDirty;
       }
+      workspace.childRepoStarts = await this.childRepoStarts(task, resume);
       return workspace;
     }
 

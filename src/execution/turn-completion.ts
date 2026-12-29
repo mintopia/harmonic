@@ -91,7 +91,15 @@ export class TurnCompletion {
         ? (await Git.commitsAhead(workspace.cwd, workspace.baseRev, head)) > 0
         : true
       : false;
-    if (head && (hasOwnCommits || dirty)) await this.deps.attempts.update(run.id, { verifiedHeadOid: head });
+    if (head && (hasOwnCommits || dirty || (await this.childRepoChanged(workspace)))) await this.deps.attempts.update(run.id, { verifiedHeadOid: head });
+  }
+
+  private async childRepoChanged(workspace: Workspace): Promise<boolean> {
+    for (const { dir, head, dirty } of workspace.childRepoStarts ?? []) {
+      if ((await Git.headOid(dir).catch(() => head)) !== head) return true;
+      if (!dirty && (await Git.isDirty(dir).catch(() => false))) return true;
+    }
+    return false;
   }
 }
 
