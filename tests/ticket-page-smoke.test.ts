@@ -128,7 +128,7 @@ describe('Ticket changed files grouped by repo (ADR-0060)', () => {
     { path: 'libs/y', baseBranch: null, stat: '' },
   ];
   const file = (repo: string, additions: number) => ({ repo, path: 'src/a.ts', status: 'M', additions, deletions: 0, lines: [] });
-  const attempt = { id: 7, taskId: 42, number: 1, state: 'completed', startedAt: 1, finishedAt: 2, cost: null };
+  const attempt = { id: 7, taskId: 42, number: 1, state: 'completed', startedAt: 1, finishedAt: 2, cost: null, pullRequests: [] };
 
   function stub(task: Task, files: unknown[]) {
     stubTicketFetch(task, makeWorkspace());
