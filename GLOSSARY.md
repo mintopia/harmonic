@@ -738,12 +738,13 @@ _Avoid_: warm timer, cache TTL, warm clock
 
 **Harness**:
 An agent CLI that Harmonic drives to execute Attempts — Claude (Claude Code),
-Codex, Copilot, or OpenCode — exclusively over ACP. A **closed set of four**:
+Codex, Copilot, OpenCode, or Antigravity — exclusively over ACP. A **closed set of five**:
 each needs a code Adapter, so operators tune a Harness's config (command, args,
 env, its Model catalog) but cannot add a Harness. Each Harness owns a **Model
 catalog** and a single **`cacheWarmSeconds`** — the warm-window estimate that
-seeds a Session's derived warm-until. OpenCode runs unattended via its
-`--auto` spawn flag (it has no full-access ACP mode to flip into), and is a
+seeds a Session's derived warm-until. OpenCode and Antigravity have no
+full-access ACP mode, so each is given full access when it is spawned for an
+unattended Attempt; their Conversations still ask. OpenCode is a
 multi-**Provider** router whose catalog can be discovered at runtime (see
 Harness Capability). (ADR-0025.)
 _Avoid_: agent (ambiguous), backend, provider (a Provider is what a routing
@@ -776,7 +777,11 @@ pins. Owned by its Harness, so the same id may carry a *different* price under a
 different Harness (Copilot). The catalog is **open**: a custom id is a valid
 entry with no price / context window, so its Cost is flagged *incomplete*, never
 a fake zero. Selecting a different Harness **resets** the Model to that Harness's
-default rather than carrying a stale value. Cache warmth is a Harness property
+default rather than carrying a stale value. An entry may be **Subagent only**:
+priced so that Cost stays complete, but never offered as a choice, because the
+Harness runs it only for its own Subagents. Where a Harness treats reasoning
+effort as part of the model id (Antigravity), each effort is its own Model.
+Cache warmth is a Harness property
 (`cacheWarmSeconds`), not the Model's. (ADR-0022.)
 _Avoid_: model string, model name (a Model is a catalog entry, not a bare id)
 
@@ -967,7 +972,8 @@ _Avoid_: call graph
 **Harness Adapter**:
 The per-Harness code module behind which all harness-specific knowledge
 lives: spawn tweaks (quirk workarounds), the model pin — spawn-time env
-(Claude, Codex) or ACP `session/set_model` after `session/new` (Copilot) —
+(Claude, Codex) or ACP `session/set_model` after `session/new` (Copilot,
+OpenCode, Antigravity) —
 and the Usage Collector. Keyed by Harness; operator config holds only
 what is genuinely operator-tunable. Carries an **optional** `capabilities`
 extension point (see Harness Capability) that a Harness declares only if it
