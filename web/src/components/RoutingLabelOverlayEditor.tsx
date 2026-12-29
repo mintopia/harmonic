@@ -15,7 +15,8 @@ import {
 } from './RoutingLabelsEditor';
 import { isIssueVisible, issuesByIndex, newLocalEntry, overlayRows } from './routing-label-overlay-model';
 import { Switch } from './Switch';
-import { formatModelLabel, providerLabel } from './TaskIdentity';
+import { formatModelLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
 
 const globalChip = `${chip} bg-raised text-muted`;
 
@@ -92,7 +93,7 @@ export function RoutingLabelOverlayEditor({
               {arrowCell}
               {global ? (
                 <>
-                  <span className={`${stackedCell} text-ink ${dim}`}>{providerLabel(global.harness)}</span>
+                  <span className={`${stackedCell} text-ink ${dim}`}>{harnessLabel(global.harness)}</span>
                   <span className={`${stackedCell} min-w-0 truncate font-data text-data text-ink ${dim}`} title={global.model}>
                     {formatModelLabel(global.model)}
                   </span>

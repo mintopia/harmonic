@@ -1,11 +1,12 @@
 import type { Attempt } from '../../types';
-import { harnessLabel, type ContentSelection } from '../../task-detail-model';
+import { type ContentSelection } from '../../task-detail-model';
 import { attemptTone } from '../../attempt-timeline-model';
 import { publishWord } from '../../attempt-rail-model';
 import { railSectionHead, railSectionCount, railNavButton, railNavSelected, railNavIdle, codeChip } from '../../ui';
 import { formatCost } from '../../cost';
 import { Icon } from '../Icon';
 import { formatModelLabel } from '../TaskIdentity';
+import { harnessLabel } from '../../../../src/domain/harness.js';
 import { NAV_DOT, NAV_WORD } from './shared';
 
 export function AttemptsNav({

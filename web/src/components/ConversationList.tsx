@@ -6,7 +6,8 @@ import { btnQuiet, panelTitle, touchTarget } from '../ui';
 import { ConfirmDialog } from './ConfirmDialog';
 import { EmptyState } from './EmptyState';
 import { Icon } from './Icon';
-import { formatModelLabel, providerLabel } from './TaskIdentity';
+import { formatModelLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import { elapsedShort } from '../relative-time';
 
 function statusDot(conversation: Conversation, needsAttention: boolean): string {
@@ -62,10 +63,10 @@ function ConversationRow({
           {needsAttention ? (
             <span className="font-medium text-await">Needs you</span>
           ) : ended ? (
-            <span>{providerLabel(conversation.harness)} · ended</span>
+            <span>{harnessLabel(conversation.harness)} · ended</span>
           ) : (
             <span>
-              {providerLabel(conversation.harness)} · {formatModelLabel(conversation.model)}
+              {harnessLabel(conversation.harness)} · {formatModelLabel(conversation.model)}
             </span>
           )}
         </div>
@@ -118,7 +119,7 @@ export function ConversationList(props: ConversationListProps) {
     const q = query.trim().toLowerCase();
     if (!q) return conversations;
     return conversations.filter((c) =>
-      [conversationDisplayTitle(c.title), providerLabel(c.harness), c.model]
+      [conversationDisplayTitle(c.title), harnessLabel(c.harness), c.model]
         .join(' ')
         .toLowerCase()
         .includes(q),

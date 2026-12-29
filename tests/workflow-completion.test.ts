@@ -37,8 +37,8 @@ describe('completeWorkflow', () => {
     const hit = completeWorkflow(text, text.length, options)!;
     expect(hit.from).toBe(text.length);
     expect(hit.options).toEqual([
-      { label: 'fast', detail: 'claude · haiku · cheap and quick' },
-      { label: 'deep', detail: 'codex · gpt-5 · hard problems' },
+      { label: 'fast', detail: 'Claude · haiku · cheap and quick' },
+      { label: 'deep', detail: 'Codex · gpt-5 · hard problems' },
     ]);
     const typed = text + 'f';
     expect(completeWorkflow(typed, typed.length, options)!.options.map((o) => o.label)).toEqual(['fast']);

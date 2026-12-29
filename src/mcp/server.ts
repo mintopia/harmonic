@@ -1,7 +1,8 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { AppContext } from '../server/app.js';
-import { HARNESS_IDS, ISOLATION_MODES, PRIORITIES } from '../config.js';
+import { ISOLATION_MODES, PRIORITIES } from '../config.js';
+import { HARNESS_IDS } from '../domain/harness.js';
 import { TASK_STATES } from '../db/schema.js';
 import { serializeAttempt } from '../domain/attempts.js';
 import { deleteTaskKeepingArchive, operatorReasonSchema, recordOperatorActionBestEffort, recordOperatorActionsBestEffort } from '../server/operator-inputs.js';

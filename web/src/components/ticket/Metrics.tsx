@@ -7,7 +7,8 @@ import { codeChip } from '../../ui';
 import { Icon } from '../Icon';
 import { Fact } from '../Fact';
 import { formatModelLabel } from '../TaskIdentity';
-import { harnessLabel, pullRequestLink } from '../../task-detail-model';
+import { harnessLabel } from '../../../../src/domain/harness.js';
+import { pullRequestLink } from '../../task-detail-model';
 import { wallClockRemaining } from '../../wall-clock-model';
 import { parseWorkflowRef, snapshotNote } from '../../workflow-ref-model';
 

@@ -1,3 +1,4 @@
+import { harnessLabel } from './harness.js';
 import { WORKFLOW_ACTIONS } from './workflow.js';
 
 export interface WorkflowCompletionOption {
@@ -154,7 +155,7 @@ export function completeWorkflow(text: string, offset: number, modelOptions: rea
     const parent = parentOf(lines, lineIndex, option[1]!.length + option[2]!.length);
     const action = parent?.key === 'with' ? stepUses(lines, parent) : undefined;
     if (!isAgentic(action)) return null;
-    const options = modelOptions.filter((o) => o.id.startsWith(typed) && o.id !== typed).map((o) => ({ label: o.id, detail: `${o.harness} · ${o.model} · ${o.description}` }));
+    const options = modelOptions.filter((o) => o.id.startsWith(typed) && o.id !== typed).map((o) => ({ label: o.id, detail: `${harnessLabel(o.harness)} · ${o.model} · ${o.description}` }));
     return offered(offset, typed, options);
   }
 

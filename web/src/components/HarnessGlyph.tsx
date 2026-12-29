@@ -1,6 +1,7 @@
 import type { JSX } from 'react';
+import { type HarnessId, isHarnessId } from '../../../src/domain/harness.js';
 
-const GLYPHS: Record<string, JSX.Element> = {
+const GLYPHS: Record<HarnessId, JSX.Element> = {
   claude: <path d="M8 1.5v13M1.5 8h13M3.4 3.4l9.2 9.2M12.6 3.4l-9.2 9.2" />,
   codex: (
     <>
@@ -14,9 +15,15 @@ const GLYPHS: Record<string, JSX.Element> = {
       <path d="M5.5 8v1.4M10.5 8v1.4M6 5V3.5M10 5V3.5" />
     </>
   ),
+  opencode: <path d="M5.8 3.5L1.5 8l4.3 4.5M10.2 3.5L14.5 8l-4.3 4.5" />,
 };
 
 const FALLBACK = <rect x="3" y="3" width="10" height="10" rx="2" />;
+
+function glyphFor(harness: string | null): JSX.Element {
+  const id = harness?.toLowerCase();
+  return id !== undefined && isHarnessId(id) ? GLYPHS[id] : FALLBACK;
+}
 
 export function HarnessGlyph({ harness, className = 'size-[15px]' }: { harness: string | null; className?: string }) {
   return (
@@ -28,7 +35,7 @@ export function HarnessGlyph({ harness, className = 'size-[15px]' }: { harness: 
       strokeLinecap="round"
       strokeLinejoin="round"
     >
-      {(harness && GLYPHS[harness.toLowerCase()]) || FALLBACK}
+      {glyphFor(harness)}
     </svg>
   );
 }

@@ -145,7 +145,7 @@ describe('Model Options editor UI', () => {
       await click(byLabel(host, 'Edit Model Option 1'));
       await type(byLabel<HTMLInputElement>(host, 'Model'), 'gpt-9');
       await click(button(host, 'Save Model Option'));
-      expect(host.textContent).toContain("Model 'gpt-9' is not in the claude model catalog");
+      expect(host.textContent).toContain("Model 'gpt-9' is not in the Claude model catalog");
     });
 
     it('edits a row in place and cancel discards the draft', async () => {
@@ -576,7 +576,7 @@ describe('Ticket Model Option overrides UI', () => {
     });
 
     it('shows the server validation error inline on the failing row', async () => {
-      vi.spyOn(api, 'updateTask').mockRejectedValue(new Error("modelOptionOverrides.0.model: model 'gpt-9' is not in the claude model catalog"));
+      vi.spyOn(api, 'updateTask').mockRejectedValue(new Error("modelOptionOverrides.0.model: model 'gpt-9' is not in the Claude model catalog"));
       const host = await mount(makeTask({ state: 'ready', workspaceId: ws.id, modelOptionOverrides: [{ id: 'cheap-fix', harness: 'claude', model: 'claude-sonnet-5' }] }));
       await choose(select(host, 'Add override'), 'deep-dive');
       await act(async () => {

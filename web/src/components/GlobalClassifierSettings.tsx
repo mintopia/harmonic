@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import type { AppConfig } from '../types';
 import { field, selectField } from '../ui';
 import { FieldError, fieldLabel } from './SettingsSection';
-import { providerLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import { defaultHarnessId } from './verification-override-model';
 
 type Classifier = AppConfig['classifier'];
@@ -58,7 +58,7 @@ export function GlobalClassifierSettings({
               }}
             >
               {pairs.map((p) => (
-                <option key={pairValue(p.harness, p.model)} value={pairValue(p.harness, p.model)}>{providerLabel(p.harness)} · {p.model}</option>
+                <option key={pairValue(p.harness, p.model)} value={pairValue(p.harness, p.model)}>{harnessLabel(p.harness)} · {p.model}</option>
               ))}
             </select>
             <FieldError message={errors['classifier.harness'] ?? errors['classifier.model']} />

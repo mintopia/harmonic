@@ -187,6 +187,7 @@ describe('agent and critic steps in a workflow pod', () => {
     await engine(flow(agentStep('build')), [{ envName: 'CLAUDE_CODE_OAUTH_TOKEN', value: TOKEN }]).run(task, run);
 
     const stored = JSON.stringify(await rows(task.id));
+    expect(stored).toContain('agent turn finished on Claude · sonnet-5');
     expect(stored).toContain('token=***');
     expect(stored).not.toContain(TOKEN);
     expect(JSON.stringify([api.execs, api.streams])).not.toContain(TOKEN);
@@ -203,6 +204,12 @@ describe('agent and critic steps in a workflow pod', () => {
     expect(completions).toBe(0);
     expect((await rows(task.id)).map((r) => [r.stepId, r.outcome])).toEqual([['build', 'inconclusive']]);
     expect(api.pods.size + api.secrets.size).toBe(0);
+  });
+
+  it('names the Harness whose credential is missing', async () => {
+    const { task, run } = await start();
+    await engine(flow(agentStep('build').replace('harness: claude', 'harness: opencode')), []).run(task, run);
+    expect(escalations[0]).toContain('has no credential for Harness OpenCode.');
   });
 
   it('does not retry a missing credential inside the attempts block', async () => {

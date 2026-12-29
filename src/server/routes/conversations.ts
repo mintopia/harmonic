@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import type { App } from '../app.js';
-import { HARNESS_IDS } from '../../config.js';
+import { HARNESS_IDS } from '../../domain/harness.js';
 import { CONVERSATION_PERMISSION_MODES, CONVERSATION_STATES } from '../../db/schema.js';
 import { resolveScoped } from '../../domain/setting-override.js';
 import { DomainError } from '../../domain/errors.js';
@@ -70,7 +70,6 @@ const conversationSchema = z
     /** Operator-set title; null falls back to a title derived from the first Turn. */
     title: z.string().nullable().meta({ example: 'Rate limiting for the tasks API' }),
     workspaceId: z.number().meta({ example: 1 }),
-    /** One of config.ts's HARNESS_IDS; stored as plain text. */
     harness: z.string().meta({ example: 'claude' }),
     model: z.string().meta({ example: 'sonnet-5' }),
     workingDir: z.string().meta({ example: '/home/dev/harmonic' }),

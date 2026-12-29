@@ -63,6 +63,7 @@ tests/graph-view.test.ts
 tests/guardrail-budget.test.ts
 tests/guardrail-config.test.ts
 tests/guardrail-signals.test.ts
+tests/harness-glyph.test.ts
 tests/heatmap-model.test.ts
 tests/id-format.test.ts
 tests/inherit-field-model.test.ts

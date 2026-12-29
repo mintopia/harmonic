@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { harnessRows } from './harness-table-model';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import type { AppConfig, ConfigLayers, HarnessConfig, ModelCatalogEntry } from '../types';
 import { btnGhost, btnQuiet, chip, field, selectField, tableHead, touchTarget, touchTargetInline } from '../ui';
 import { FieldError, fieldLabel } from './SettingsSection';
@@ -87,7 +88,7 @@ export function HarnessCard({
           className="-rotate-90 text-faint transition-transform duration-150 group-open:rotate-0 motion-reduce:transition-none"
           name="chevron-down"
         />
-        <span className="font-semibold">{id}</span>
+        <span className="font-semibold">{harnessLabel(id)}</span>
         <span className="min-w-0 truncate font-data text-data text-muted">
           {[harness.command, ...harness.args].join(' ')}
         </span>
@@ -213,7 +214,7 @@ export function HarnessesSection({
         <tbody>
           {harnessRows(config.harnesses).map((row) => (
             <tr key={row.id}>
-              <td className={`${cell} font-bold`}>{row.id}</td>
+              <td className={`${cell} font-bold`}>{harnessLabel(row.id)}</td>
               <td className={`${cell} font-data text-data`}>{row.command}</td>
               <td className={cell}>
                 <span className={`${chip} ${row.status === 'ready' ? 'bg-done-tint text-done' : 'bg-fail-tint text-fail'}`}>{row.statusLabel}</span>

@@ -4,7 +4,8 @@ import { useAsyncResource } from '../../useAsyncResource';
 import type { AppConfig, ModelOption, Task, Workspace } from '../../types';
 import { btnGhost, btnPrimary, codeChip, labelType } from '../../ui';
 import { DiscoveryModelPicker } from '../DiscoveryModelPicker';
-import { formatModelLabel, providerLabel } from '../TaskIdentity';
+import { formatModelLabel } from '../TaskIdentity';
+import { harnessLabel } from '../../../../src/domain/harness.js';
 import { Icon } from '../Icon';
 
 type Override = Task['modelOptionOverrides'][number];
@@ -132,10 +133,10 @@ export function ModelOptionOverrides({ task, onChanged }: { task: Task; onChange
                     >
                       {Object.keys(cfg.harnesses).map((h) => (
                         <option key={h} value={h}>
-                          {providerLabel(h)}
+                          {harnessLabel(h)}
                         </option>
                       ))}
-                      {!cfg.harnesses[row.harness] && <option value={row.harness}>{providerLabel(row.harness)} (not configured)</option>}
+                      {!cfg.harnesses[row.harness] && <option value={row.harness}>{harnessLabel(row.harness)} (not configured)</option>}
                     </select>
                   </label>
                   <div>
@@ -155,7 +156,7 @@ export function ModelOptionOverrides({ task, onChanged }: { task: Task; onChange
                 </div>
               ) : (
                 <p className="mt-1 text-[12.5px] text-ink">
-                  {providerLabel(row.harness)} <span className="text-muted">{formatModelLabel(row.model)}</span>
+                  {harnessLabel(row.harness)} <span className="text-muted">{formatModelLabel(row.model)}</span>
                 </p>
               )}
               {rowError && <ErrorMsg>{rowError}</ErrorMsg>}

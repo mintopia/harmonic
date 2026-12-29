@@ -9,7 +9,7 @@ import {
   updateExecutionTargetSchema,
   executionTargetFieldsSchema,
 } from '../../execution/execution-targets.js';
-import { HARNESS_IDS } from '../../config.js';
+import { HARNESS_IDS } from '../../domain/harness.js';
 import { CONNECTION_OUTCOMES } from '../../execution/kubernetes-client.js';
 import { describeWorkspaceTargets } from '../../execution/workspace-execution-targets.js';
 import { idParamsSchema, errorResponse } from '../schemas.js';

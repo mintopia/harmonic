@@ -1,7 +1,7 @@
 import type { TicketTimelineEvent } from './types.js';
 import { exportFactRows } from './task-export-model.js';
 import { formatModelLabel } from './components/TaskIdentity.js';
-import { harnessLabel } from './task-detail-model.js';
+import { harnessLabel } from '../../src/domain/harness.js';
 import { mergeStepRow, type MergeStepEvent } from './merge-progress-model.js';
 import { epicLabel, issueRef, taskKey, taskLabel } from './id-format.js';
 

@@ -9,7 +9,7 @@ import { inheritSource } from './inherit-field-model';
 import { LoadError } from './LoadError';
 import { btnGhost, btnPrimary, field, panelTitle, labelType, selectField } from '../ui';
 import { taskLabel } from '../id-format.js';
-import { providerLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import { useAsyncResource } from '../useAsyncResource';
 
 const label = `mb-1 block ${labelType} text-muted`;
@@ -129,12 +129,13 @@ export function TaskForm({
               value={ov.harness}
               inherited={workspace?.harness ?? config.defaults.harness}
               inheritedFrom={inheritSource(workspace?.harness)}
+              format={harnessLabel}
               onChange={(harness) => set('harness', harness)}
             >
               {({ id, value, onChange }) => (
                 <select id={id} className={`${selectField} w-full`} value={value} onChange={(e) => onChange(e.target.value)}>
                   {Object.keys(config.harnesses).map((h) => (
-                    <option key={h} value={h}>{providerLabel(h)}</option>
+                    <option key={h} value={h}>{harnessLabel(h)}</option>
                   ))}
                 </select>
               )}

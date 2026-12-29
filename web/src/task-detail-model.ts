@@ -13,12 +13,6 @@ import type { AttemptSummary, TaskState, ToolTokenAttribution } from './types.js
  */
 export type ContentSelection = RailSelection;
 
-/** A harness id as a display name for the UI: the stored id is lowercase
- * (`claude`, `codex`), shown title-cased. */
-export function harnessLabel(harness: string): string {
-  return harness.charAt(0).toUpperCase() + harness.slice(1);
-}
-
 /** Copilot's router sentinel (`src/config.ts`'s `AUTO_MODEL_SENTINEL`),
  * duplicated here rather than imported: that module reads the baseline
  * config file from disk at import time, which the browser bundle can't do. */

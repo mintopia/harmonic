@@ -5,7 +5,8 @@ import { useDismissOnOutsidePointer } from '../useDismissOnOutsidePointer';
 import { useLiveEffect } from '../useLiveEffect';
 import { Modal } from './Modal';
 import { ConfirmDialog } from './ConfirmDialog';
-import { ModelLabel, providerLabel } from './TaskIdentity';
+import { ModelLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import { harnessChoices, type HarnessChoices } from './verification-override-model';
 import { btnGhost, btnPrimary, field, panelTitle, labelType } from '../ui';
 import { taskLabel } from '../id-format.js';
@@ -147,7 +148,7 @@ function RoutePicker({
         className={`${field} flex min-h-11 items-center justify-between text-left ${open ? 'border-accent' : ''}`}
       >
         <span>
-          {providerLabel(value.harness)} · <ModelLabel model={value.model} />
+          {harnessLabel(value.harness)} · <ModelLabel model={value.model} />
           {chip}
         </span>
         {chevron}
@@ -165,8 +166,8 @@ function RoutePicker({
         >
           {Object.entries(choices.byId).map(([harness, choice]) => (
             <li key={harness} role="presentation">
-              <div className={`${labelType} px-2.5 pb-0.5 pt-1.5 text-faint`}>{providerLabel(harness)}</div>
-              <ul role="group" aria-label={providerLabel(harness)}>
+              <div className={`${labelType} px-2.5 pb-0.5 pt-1.5 text-faint`}>{harnessLabel(harness)}</div>
+              <ul role="group" aria-label={harnessLabel(harness)}>
                 {choice.models.map((model) => {
                   const selected = value.harness === harness && value.model === model;
                   const index = flat.findIndex((r) => r.harness === harness && r.model === model);

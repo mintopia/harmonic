@@ -1,3 +1,4 @@
+import type { HarnessId } from '../../src/domain/harness.js';
 import type { PromptCategory } from '../../src/domain/prompt-library.js';
 import type { PromptStepKind } from '../../src/execution/prompt-assembly.js';
 import type { TrackerResolveFailureCode } from '../../src/tracker/adapter.js';
@@ -1351,11 +1352,10 @@ export interface ConfigLayers {
   harnessPermissionModes: Record<string, { modes: Record<string, string>; defaultMode: string }>;
 }
 
-export type CredentialHarness = 'claude' | 'codex' | 'copilot' | 'opencode';
 export type CredentialKind = 'oauth-token' | 'api-key';
 
 export interface TargetCredential {
-  harness: CredentialHarness;
+  harness: HarnessId;
   kind: CredentialKind;
   harnessConfigured: boolean;
   set: boolean;

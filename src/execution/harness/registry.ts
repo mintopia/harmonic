@@ -1,4 +1,4 @@
-import type { HarnessId } from '../../config.js';
+import { isHarnessId, type HarnessId } from '../../domain/harness.js';
 import type { HarnessAdapter } from './adapter.js';
 import { claudeAdapter } from './claude.js';
 import { codexAdapter } from './codex.js';
@@ -22,10 +22,6 @@ const adapters: Record<HarnessId, HarnessAdapter> = {
   copilot: copilotAdapter,
   opencode: opencodeAdapter,
 };
-
-function isHarnessId(harnessId: string): harnessId is HarnessId {
-  return Object.hasOwn(adapters, harnessId);
-}
 
 /** Lookup takes the untyped harness id off a TaskRow; unknown ids get a no-op adapter. */
 export function adapterFor(harnessId: string): HarnessAdapter {
