@@ -679,13 +679,13 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
   }
 
   /** The Child Repos whose Task branch has commits its base branch lacks, each with how many. */
-  private async childRepoCommits(task: S): Promise<string[]> {
+  private async childRepoCommits(task: S, branch: string): Promise<string[]> {
     const cwd = this.deps.cwdFor(task);
     const changed: string[] = [];
     if (cwd === task.workingDir) return changed;
     for (const repo of task.repos ?? []) {
       if (repo.path === HOME_REPO_PATH) continue;
-      const count = await Git.commitCount(join(cwd, repo.path), `${await this.worktreeBaseBranch(task, repo)}..HEAD`);
+      const count = await Git.commitCount(join(cwd, repo.path), 'HEAD', branch, '--not', await this.worktreeBaseBranch(task, repo));
       if (count > 0) changed.push(`${repo.path} (${count} ${count === 1 ? 'commit' : 'commits'})`);
     }
     return changed;
@@ -836,7 +836,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       return inPlace ? done('pass', 'the Ticket works in place') : done('inconclusive', 'the Ticket has no branch');
     }
     if (action === 'artifact') return done('pass', `kept branch ${run.branch} as an artifact`, { branch: run.branch });
-    const unmergeable = await this.childRepoCommits(task);
+    const unmergeable = await this.childRepoCommits(task, run.branch);
     if (unmergeable.length > 0) return done('fail', `${action} publishes only the Home Repo, but these Child Repos have commits on ${run.branch}: ${unmergeable.join(', ')}. Nothing was published`);
     if (action === 'merge') {
       if (!this.deps.mergeBranch) return done('inconclusive', 'merge is not available');

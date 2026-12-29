@@ -7,7 +7,7 @@ import { forEachYielding } from '../reliability/yield.js';
 import { detectChildRepos } from '../repository/child-repos.js';
 import { Git, type RemoveWorktreeOptions } from './git.js';
 import { withRepoLock } from './repo-lock.js';
-import { assertNotOrphaned, WorktreeKeptError } from './unsaved-clones.js';
+import { assertNotOrphaned } from './unsaved-clones.js';
 
 /** Where a Child Repo lives, and where a Task worktree checks it out. */
 export interface ChildWorktree {
@@ -64,7 +64,6 @@ export function ensureChildWorktree({ repoDir, worktreeDir }: ChildWorktree, bra
   });
 }
 
-/** Creates every recorded Child Repo's worktree inside the Home Repo's one at `worktreePath`. */
 export async function ensureChildWorktrees<C extends RecordedChildWorktree>(
   children: readonly C[],
   worktreePath: string,
@@ -93,17 +92,17 @@ export async function ensureChildWorktrees<C extends RecordedChildWorktree>(
   return ready;
 }
 
-/** Whether `path` is a Child Repo's worktree inside a Task worktree: a Child Repo that is also a Workspace lists it, but it belongs to the Home Repo's Task. */
-export function isInsideTaskWorktree(worktreesDir: string, path: string): boolean {
-  const [name = '', ...inside] = relative(resolve(worktreesDir), resolve(path)).split(sep);
-  return /^task-\d+$/.test(name) && inside.length > 0;
+/** A Child Repo that is also a Workspace lists its worktrees inside the Home Repo's Task worktrees, but they belong to those Tasks. */
+export function belongsToHomeRepoTask(worktreesDir: string, path: string, listed: readonly { path: string }[]): boolean {
+  const root = resolve(worktreesDir);
+  const [name = '', ...inside] = relative(root, resolve(path)).split(sep);
+  return /^task-\d+$/.test(name) && inside.length > 0 && !listed.some((worktree) => resolve(worktree.path) === join(root, name));
 }
 
 export async function childRepoPaths(homeDir: string): Promise<string[]> {
   return (await detectChildRepos(homeDir)).map(({ path }) => path);
 }
 
-/** The Child Repos of `paths` that have something checked out inside `worktreePath`. */
 export function presentChildWorktrees(homeDir: string, worktreePath: string, paths: readonly string[]): ChildWorktree[] {
   return paths.map((path) => childWorktree(homeDir, worktreePath, path)).filter(({ worktreeDir }) => existsSync(join(worktreeDir, '.git')));
 }
@@ -124,15 +123,10 @@ async function childWorktreesOf(homeDir: string, worktreePath: string): Promise<
   return (await childRepoPaths(homeDir)).map((path) => childWorktree(homeDir, worktreePath, path));
 }
 
-async function assertNoUnsavedClones(worktreePath: string): Promise<void> {
-  const clones = await Git.unsavedClones(worktreePath);
-  if (clones.length > 0) throw new WorktreeKeptError(worktreePath, clones);
-}
-
 /** Removes a Task worktree and the Child Repo worktrees inside it. The Home Repo's goes last, so an interrupted removal is still listed and can be retried. */
 export function removeTaskWorktree(homeDir: string, worktreePath: string): Promise<void> {
   return withRepoLock(homeDir, async () => {
-    await assertNoUnsavedClones(worktreePath);
+    await Git.assertRemovable(homeDir, worktreePath);
     await removeChildWorktrees(worktreePath, await childWorktreesOf(homeDir, worktreePath));
     await Git.removeWorktree(homeDir, worktreePath);
   });
@@ -153,7 +147,7 @@ export function retireTaskWorktree(
 ): Promise<boolean> {
   return withRepoLock(homeDir, async () => {
     if (!(await beforeRemove())) return false;
-    if (!discardClones) await assertNoUnsavedClones(worktreePath);
+    if (!discardClones) await Git.assertRemovable(homeDir, worktreePath);
     const children = await childWorktreesOf(homeDir, worktreePath);
     await removeChildWorktrees(worktreePath, children);
     const childBranch = `harmonic/${basename(worktreePath)}`;
@@ -168,7 +162,6 @@ export function retireTaskWorktree(
   });
 }
 
-/** {@link Git}, with a Task worktree and the Child Repo worktrees inside it created and removed as one. */
 export const TaskWorktreeGit = {
   ...Git,
   childRepoPaths,

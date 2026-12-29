@@ -40,7 +40,7 @@ const counted = (count: number, singular: string, plural: string): string[] =>
 
 const ORPHANED = 'the repository it is a worktree of has moved, been replaced or been deleted';
 
-/** A `.git` directory marks a clone; a `.git` file marks a worktree or submodule, whose work lives on in the repository it points to unless that has gone. */
+/** Includes worktrees whose commits or edits the repository they belong to would not keep. */
 export async function findUnsavedClones(worktreePath: string, runGit: RunGit): Promise<UnsavedClone[]> {
   if (!existsSync(worktreePath)) return [];
   let clones: FoundClone[];
@@ -51,7 +51,7 @@ export async function findUnsavedClones(worktreePath: string, runGit: RunGit): P
   }
   const unsaved: UnsavedClone[] = [];
   await forEachYielding(clones, async (clone) => {
-    const reason = clone.orphaned ? ORPHANED : await unsavedReason(clone.dir, runGit).catch(() => 'git could not read it');
+    const reason = await unsavedReasonOf(clone, runGit);
     if (reason !== null) unsaved.push({ path: relative(worktreePath, clone.dir) || '.', reason });
   });
   return unsaved;
@@ -59,21 +59,40 @@ export async function findUnsavedClones(worktreePath: string, runGit: RunGit): P
 
 interface FoundClone {
   dir: string;
-  orphaned: boolean;
+  kind: 'clone' | 'worktree' | 'orphaned-worktree';
+}
+
+function unsavedReasonOf({ dir, kind }: FoundClone, runGit: RunGit): Promise<string | null> {
+  switch (kind) {
+    case 'clone':
+      return unsavedReason(dir, runGit).catch(() => 'git could not read it');
+    case 'worktree':
+      return detachedCommits(dir, runGit).catch(() => null);
+    case 'orphaned-worktree':
+      return Promise.resolve(ORPHANED);
+  }
+}
+
+/** Commits made on a detached HEAD become unreachable once the worktree goes. */
+async function detachedCommits(dir: string, runGit: RunGit): Promise<string | null> {
+  const count = Number(await runGit(dir, 'rev-list', '--count', 'HEAD', '--not', '--branches', '--remotes', '--tags'));
+  return count === 0 ? null : `${count} ${count === 1 ? 'commit' : 'commits'} on no branch`;
 }
 
 const WORKTREE_GIT_DIR = /^gitdir: (.+\/worktrees\/[^/]+)$/;
 
-async function isOrphanedWorktree(gitFile: string): Promise<boolean> {
+/** Null for a submodule or a damaged file. */
+async function worktreeKind(gitFile: string): Promise<'worktree' | 'orphaned-worktree' | null> {
   const gitDir = WORKTREE_GIT_DIR.exec((await readFile(gitFile, 'utf8')).trim())?.[1];
-  return gitDir !== undefined && !existsSync(resolve(dirname(gitFile), gitDir));
+  if (gitDir === undefined) return null;
+  return existsSync(resolve(dirname(gitFile), gitDir)) ? 'worktree' : 'orphaned-worktree';
 }
 
 /** Rejects with {@link WorktreeKeptError} when `dir` is a worktree its repository no longer knows, so its edits cannot be checked. */
 export async function assertNotOrphaned(dir: string): Promise<void> {
   const gitFile = join(dir, '.git');
   const isWorktree = await stat(gitFile).then((s) => s.isFile(), () => false);
-  if (isWorktree && (await isOrphanedWorktree(gitFile))) throw new WorktreeKeptError(dir, [{ path: '.', reason: ORPHANED }]);
+  if (isWorktree && (await worktreeKind(gitFile)) === 'orphaned-worktree') throw new WorktreeKeptError(dir, [{ path: '.', reason: ORPHANED }]);
 }
 
 async function findClones(worktreePath: string): Promise<FoundClone[]> {
@@ -91,8 +110,11 @@ async function findClones(worktreePath: string): Promise<FoundClone[]> {
   const found: FoundClone[] = [];
   await forEachYielding(stdout.split('\0').filter((path) => path !== '').sort(), async (path) => {
     const dir = dirname(path);
-    if (existsSync(join(path, 'objects'))) found.push({ dir, orphaned: false });
-    else if (dir !== worktreePath && (await stat(path)).isFile() && (await isOrphanedWorktree(path))) found.push({ dir, orphaned: true });
+    if (existsSync(join(path, 'objects'))) found.push({ dir, kind: 'clone' });
+    else if ((await stat(path)).isFile()) {
+      const kind = await worktreeKind(path);
+      if (kind === 'worktree' || (kind === 'orphaned-worktree' && dir !== worktreePath)) found.push({ dir, kind });
+    }
   });
   return found;
 }

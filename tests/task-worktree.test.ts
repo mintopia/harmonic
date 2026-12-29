@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { baselineConfig } from '../src/config.js';
 import { openAsyncDb, type AsyncDbHandle } from '../src/db/async.js';
 import type { AttemptRow, TaskRepo, TaskRow } from '../src/db/schema.js';
@@ -328,6 +328,17 @@ describe('a Task worktree of a Home Repo (#1050)', () => {
     });
   }
 
+  it('fails the merge step when the Task branch has commits but the Child Repo worktree has left it', async () => {
+    await provision();
+    commitFile(join(path, API), 'feature.txt', 'work\n');
+    git(join(path, API), 'checkout', '-q', '--detach', 'trunk');
+    const merged: string[] = [];
+    const failures: string[] = [];
+    await engine('  - id: publish\n    uses: merge\n', merged, failures).run(task, await attempts.get(run.id));
+    expect(merged).toEqual([]);
+    expect(failures.join()).toContain('services/api (1 commit)');
+  });
+
   it('publishes when no Child Repo has commits, even after its base moved', async () => {
     await provision();
     commitFile(api, 'base.txt', 'x\n');
@@ -393,6 +404,26 @@ describe('a Task worktree of a Home Repo (#1050)', () => {
       rmSync(join(path, API, '.git'));
       await clean();
       expectGone();
+    });
+
+    for (const [name, file] of [['a Child Repo', join(API, 'x.txt')], ['the Home Repo', 'x.txt']] as const) {
+      it(`keeps the worktree when ${name} has commits on a detached HEAD that no branch holds`, async () => {
+        await provision();
+        const tree = dirname(join(path, file));
+        git(tree, 'checkout', '-q', '--detach');
+        const oid = commitFile(tree, 'x.txt', 'x\n');
+        await expect(removeTaskWorktree(home, path)).rejects.toThrow('1 commit on no branch');
+        await clean();
+        expect(git(tree, 'rev-parse', 'HEAD')).toBe(oid);
+      });
+    }
+
+    it('leaves a worktree an operator locked untouched', async () => {
+      await provision();
+      git(home, 'worktree', 'lock', '--reason', 'mine', path);
+      await expect(removeTaskWorktree(home, path)).rejects.toThrow('mine');
+      expect(existsSync(join(path, 'shared.txt'))).toBe(true);
+      git(home, 'worktree', 'unlock', path);
     });
 
     it('finishes when the Home Repo worktree has a damaged .git file', async () => {
@@ -464,6 +495,12 @@ describe('a Task worktree of a Home Repo (#1050)', () => {
       const childWorkspace = async () => [{ id: 2, workingDir: api }];
       await expect(new WorktreeReconciler(async () => [], childWorkspace, TaskWorktreeGit, worktreesDir).reconcile()).resolves.toEqual({ removed: 0, recreated: 0, flagged: 0 });
       await expect(new WorktreeInventory(childWorkspace, async () => [], TaskWorktreeGit, worktreesDir).snapshot()).resolves.toEqual([]);
+    });
+
+    it('still lists a worktree an agent added inside its own Task worktree', async () => {
+      await provision();
+      git(path, 'worktree', 'add', '-q', '-b', 'extra', join(path, 'extra'));
+      expect((await inventory().snapshot()).map((entry) => entry.path)).toEqual([path, join(path, 'extra')]);
     });
 
     it('removes a finished Task\'s worktree from every repo', async () => {

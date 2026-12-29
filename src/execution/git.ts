@@ -191,6 +191,8 @@ export interface ListedWorktree {
   branch: string | null;
   /** Its `worktree add` has not finished, or was killed. */
   initializing?: true;
+  /** The reason given to `git worktree lock`, `''` when none was. */
+  lockedByOperator?: string;
 }
 
 export interface RemoveWorktreeOptions {
@@ -198,16 +200,18 @@ export interface RemoveWorktreeOptions {
   discardClones?: boolean;
 }
 
-async function assertNoUnsavedClones(worktreePath: string): Promise<void> {
-  const clones = await findUnsavedClones(worktreePath, git);
-  if (clones.length > 0) throw new WorktreeKeptError(worktreePath, clones);
-}
-
-/** Never the main checkout, which git lists first. */
 async function registeredWorktree(dir: string, worktreePath: string): Promise<ListedWorktree | undefined> {
   const target = canonicalPath(worktreePath);
+  // Skips the main checkout, so no caller can ever delete it.
   const [, ...linked] = await Git.listWorktrees(dir);
   return linked.find((w) => canonicalPath(w.path) === target);
+}
+
+/** Rejects with {@link WorktreeKeptError} when removing `worktreePath` would lose work or override an operator's lock. */
+async function assertRemovable(dir: string, worktreePath: string): Promise<void> {
+  const lock = (await registeredWorktree(dir, worktreePath))?.lockedByOperator;
+  const kept = [...(lock === undefined ? [] : [{ path: '.', reason: lock === '' ? 'locked' : `locked: ${lock}` }]), ...(await findUnsavedClones(worktreePath, git))];
+  if (kept.length > 0) throw new WorktreeKeptError(worktreePath, kept);
 }
 
 /** The directory goes first: git refuses to remove a worktree whose `.git` file is damaged, but not one that is missing. */
@@ -257,7 +261,7 @@ export const Git = {
     throw new GitError(`git rev-parse HEAD failed in ${dir}: ${stderr.trim() || `exit code ${code}`}`, stderr);
   },
 
-  commitCount: async (dir: string, rev: string): Promise<number> => parseInt(await git(dir, 'rev-list', '--count', rev), 10),
+  commitCount: async (dir: string, ...revs: [string, ...string[]]): Promise<number> => parseInt(await git(dir, 'rev-list', '--count', ...revs), 10),
 
   /** Rejects with the git error when `dir` is not a repository with a resolvable `HEAD`. */
   assertRepo: async (dir: string): Promise<void> => {
@@ -416,12 +420,14 @@ export const Git = {
   addWorktreeCheckout: (dir: string, worktreePath: string, branch: string) =>
     withRepoLock(dir, () => git(dir, 'worktree', 'add', worktreePath, branch)),
 
+  assertRemovable,
+
   unsavedClones: (worktreePath: string) => findUnsavedClones(worktreePath, git),
 
   /** Rejects with {@link WorktreeKeptError} when a clone inside holds unsaved work, unless `discardClones`. */
   removeWorktree: (dir: string, worktreePath: string, { discardClones = false }: RemoveWorktreeOptions = {}): Promise<void> =>
     withRepoLock(dir, async () => {
-      if (!discardClones) await assertNoUnsavedClones(worktreePath);
+      if (!discardClones) await assertRemovable(dir, worktreePath);
       if (await registeredWorktree(dir, worktreePath)) return deregisterWorktree(dir, worktreePath);
       await git(dir, 'worktree', 'remove', '--force', worktreePath);
     }),
@@ -464,13 +470,13 @@ export const Git = {
       const onDisk = existsSync(worktreePath);
       const registered = await registeredWorktree(dir, worktreePath);
       if (!registered?.initializing && (await Git.isValidWorktree(dir, worktreePath))) return 'usable';
-      if (onDisk) await assertNoUnsavedClones(worktreePath);
+      if (onDisk) await assertRemovable(dir, worktreePath);
       if (registered) await deregisterWorktree(dir, worktreePath);
       else await rm(worktreePath, { recursive: true, force: true });
       return onDisk ? 'discarded' : 'free';
     }),
 
-  /** Does not look for clones inside. A no-op when `worktreePath` is not a worktree of `dir`. */
+  /** Does not look for clones inside. */
   removeRegisteredWorktree: (dir: string, worktreePath: string): Promise<void> =>
     withRepoLock(dir, async () => {
       if (await registeredWorktree(dir, worktreePath)) await deregisterWorktree(dir, worktreePath);
@@ -496,7 +502,7 @@ export const Git = {
   ): Promise<boolean> =>
     withRepoLock(dir, async () => {
       if (!(await beforeRemove())) return false;
-      if (!discardClones) await assertNoUnsavedClones(worktreePath);
+      if (!discardClones) await assertRemovable(dir, worktreePath);
       if (await registeredWorktree(dir, worktreePath)) await deregisterWorktree(dir, worktreePath);
       else await git(dir, 'worktree', 'prune');
       if (branch?.startsWith('harmonic/') && (await Git.branchExists(dir, branch))) await gitRefWrite(dir, 'branch', '-D', branch);
@@ -519,6 +525,8 @@ export const Git = {
           current.branch = line.slice('branch refs/heads/'.length);
         } else if (line === 'locked initializing' && current) {
           current.initializing = true;
+        } else if (/^locked( |$)/.test(line) && current) {
+          current.lockedByOperator = line.slice('locked '.length);
         }
       });
       if (current) entries.push(current);
