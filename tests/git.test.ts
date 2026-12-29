@@ -651,7 +651,7 @@ describe('git-operations', () => {
     });
   });
 
-  describe('isValidWorktree / discardOrphanWorktree — orphaned per-task worktree heal (Task 340)', () => {
+  describe('isValidWorktree / clearUnusableWorktree — orphaned per-task worktree heal (Task 340)', () => {
     it('heals a deregistered-but-present worktree so a later rebase succeeds', async () => {
       const repo = makeRepo();
       const root = mkdtempSync(join(tmpdir(), 'harmonic-git-operations-orphan-'));
@@ -667,7 +667,7 @@ describe('git-operations', () => {
       const brokenRebase = await Git.rebaseOnto(wt, baseOid);
       expect(brokenRebase.ok).toBe(false);
 
-      await Git.discardOrphanWorktree(repo, wt);
+      await Git.clearUnusableWorktree(repo, wt);
       expect(existsSync(wt)).toBe(false);
       await Git.addWorktreeCheckout(repo, wt, 'harmonic/task-1');
       expect(await Git.isValidWorktree(repo, wt)).toBe(true);

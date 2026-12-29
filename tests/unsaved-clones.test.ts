@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { TaskWorktreeGit } from '../src/execution/task-worktree.js';
 import { Git } from '../src/execution/git.js';
 import { EpicWorktreePool } from '../src/execution/epic-worktree-pool.js';
 import { trackerRef } from '../src/tracker/adapter.js';
@@ -145,7 +146,7 @@ describe('a Task worktree holding a clone the agent made (#1051)', () => {
     const f = fixture();
     commit(f.clone, 'work.txt');
     rmSync(join(f.worktree, '.git'));
-    await expect(Git.discardOrphanWorktree(f.repo, f.worktree)).rejects.toThrow('vendor/lib (1 unpushed commit)');
+    await expect(Git.clearUnusableWorktree(f.repo, f.worktree)).rejects.toThrow('vendor/lib (1 unpushed commit)');
     expect(existsSync(f.clone)).toBe(true);
   });
 
@@ -153,7 +154,7 @@ describe('a Task worktree holding a clone the agent made (#1051)', () => {
     const f = fixture();
     git(f.clone, 'checkout', '-q', '-b', 'feature');
     commit(f.clone, 'work.txt');
-    const reconciler = new WorktreeReconciler(async () => [], async () => [{ id: 1, workingDir: f.repo }], Git, f.managedRoot);
+    const reconciler = new WorktreeReconciler(async () => [], async () => [{ id: 1, workingDir: f.repo }], TaskWorktreeGit, f.managedRoot);
 
     await expect(reconciler.reconcile()).resolves.toEqual({ removed: 0, recreated: 0, flagged: 1 });
     expect(existsSync(f.clone)).toBe(true);

@@ -3,6 +3,7 @@ import { tasks, workspaces } from '../src/db/schema.js';
 import { WorktreeInventory, type WorktreeInventoryRepository } from '../src/domain/worktree-inventory.js';
 import { WorktreeReconciler, type WorktreeRepository } from '../src/domain/worktree-reconciler.js';
 import { Git } from '../src/execution/git.js';
+import { TaskWorktreeGit } from '../src/execution/task-worktree.js';
 import { createWorktreeServices } from '../src/server/app-worktrees.js';
 import { EventBus } from '../src/server/bus.js';
 import { startServer, stubHarness, type TestServer, waitFor } from './helpers.js';
@@ -443,6 +444,8 @@ describe('worktree-reconciler', () => {
       isValidWorktree: overrides.isValidWorktree ?? unexpected('isValidWorktree'),
       addWorktreeCheckout: overrides.addWorktreeCheckout ?? unexpected('addWorktreeCheckout'),
       branchExists: overrides.branchExists ?? unexpected('branchExists'),
+      childRepoPaths: overrides.childRepoPaths ?? (async () => []),
+      ensureChildWorktree: overrides.ensureChildWorktree ?? unexpected('ensureChildWorktree'),
       removeWorktreeAndDeleteBranch: overrides.removeWorktreeAndDeleteBranch ?? unexpected('removeWorktreeAndDeleteBranch'),
     };
   }
@@ -544,7 +547,7 @@ describe('worktree-reconciler', () => {
       const addWorktreeCheckout = vi.fn(async () => {});
 
       const reconciler = new WorktreeReconciler(
-        async () => [{ id: 7, workspaceId: 1 }],
+        async () => [{ id: 7, workspaceId: 1, repos: null }],
         async () => [{ id: 1, workingDir: '/repo' }],
         fakeGit({
           listWorktrees: async () => [],
@@ -566,7 +569,7 @@ describe('worktree-reconciler', () => {
       const addWorktreeCheckout = vi.fn(async () => {});
 
       const reconciler = new WorktreeReconciler(
-        async () => [{ id: 7, workspaceId: 1 }],
+        async () => [{ id: 7, workspaceId: 1, repos: null }],
         async () => [{ id: 1, workingDir: '/repo' }],
         fakeGit({
           listWorktrees: async () => [],
@@ -586,7 +589,7 @@ describe('worktree-reconciler', () => {
       const addWorktreeCheckout = vi.fn(async () => {});
 
       const reconciler = new WorktreeReconciler(
-        async () => [{ id: 7, workspaceId: 1 }],
+        async () => [{ id: 7, workspaceId: 1, repos: null }],
         async () => [{ id: 1, workingDir: '/repo' }],
         fakeGit({
           listWorktrees: async () => [],
@@ -635,7 +638,7 @@ describe('worktree-reconciler', () => {
       const reconciler = new WorktreeReconciler(
         async () => [],
         async () => [{ id: 1, workingDir: repo }],
-        Git,
+        TaskWorktreeGit,
         managedRoot,
       );
 
@@ -660,7 +663,7 @@ describe('worktree-reconciler', () => {
       const reconciler = new WorktreeReconciler(
         async () => [],
         async () => [{ id: 1, workingDir: repo }],
-        Git,
+        TaskWorktreeGit,
         managedRoot,
       );
 
@@ -678,6 +681,7 @@ describe('worktree-inventory', () => {
     };
     return {
       listWorktrees: overrides.listWorktrees ?? unexpected('listWorktrees'),
+      childRepoPaths: overrides.childRepoPaths ?? (async () => []),
       changeCount: overrides.changeCount ?? unexpected('changeCount'),
       isValidWorktree: overrides.isValidWorktree ?? unexpected('isValidWorktree'),
       pathExists: overrides.pathExists ?? unexpected('pathExists'),
@@ -815,6 +819,7 @@ describe('worktree inventory size failure', () => {
       async () => [{ id: 1, workingDir: '/repo' }],
       async () => [],
       {
+        childRepoPaths: async () => [],
         listWorktrees: async () => [{ path: '/trees/task-7', branch: 'harmonic/task-7' }],
         isValidWorktree: async () => true,
         pathExists: async () => true,
@@ -834,6 +839,7 @@ describe('worktree inventory size failure', () => {
       async () => [{ id: 1, workingDir: '/repo' }],
       async () => [],
       {
+        childRepoPaths: async () => [],
         listWorktrees: async () => [{ path: '/trees/task-7', branch: 'harmonic/task-7' }],
         isValidWorktree: async () => true,
         pathExists: async () => true,

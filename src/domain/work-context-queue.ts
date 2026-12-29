@@ -79,9 +79,9 @@ export class WorkContextQueue {
 
   /** `start` must move `task` to `working` before it resolves: that is what holds the repos once the lock is released. */
   async admit<T>(task: TaskRow, start: (repos?: TaskRepo[]) => Promise<T | undefined>): Promise<T | undefined> {
-    if (task.isolationMode !== 'direct') return start();
     this.detections.clear();
     const paths = task.repos ? null : await this.repoPaths(task);
+    if (task.isolationMode !== 'direct') return start(paths ? await this.recordWorktreeBases(task, paths) : undefined);
     return withWorkContextLock('direct', async () => {
       const holding = await this.deps.listTasks(HOLDING_STATES);
       if (!holding.some((holder) => holder.id === task.id)) await this.assertFree(task);
@@ -103,6 +103,14 @@ export class WorkContextQueue {
       repos.push({ path, baseBranch: await Git.symbolicBranch(dir), baseOid });
     });
     return repos;
+  }
+
+  /** A Child Repo with no commits is left out: there is nothing to cut a Task branch from. */
+  private async recordWorktreeBases(task: TaskRow, paths: readonly string[]): Promise<TaskRepo[]> {
+    const repos = await this.recordBases(task.workingDir, paths);
+    return repos
+      .filter(({ path, baseOid }) => path === HOME_REPO_PATH || baseOid !== null)
+      .map((repo) => (repo.path === HOME_REPO_PATH && task.baseBranch ? { ...repo, baseBranch: task.baseBranch } : repo));
   }
 
   private async repoPaths(task: TaskRow): Promise<string[]> {

@@ -221,7 +221,7 @@ function lifecycleRow(payload: Record<string, unknown> | null): RowCore {
         payload?.fromExistingBranch === true
           ? `Checked out ${branch ?? 'branch'} into worktree ${worktree ?? ''}`
           : `Created worktree ${worktree ?? ''} on ${branch ?? 'branch'}${baseBranch ? ` from ${baseBranch}` : ''}`;
-      return { label, detail: null, tone: 'neutral', tag: 'GIT' };
+      return { label, detail: text(payload?.repo), tone: 'neutral', tag: 'GIT' };
     }
     case 'worktree-create-failed': {
       const worktree = text(payload?.worktree);
@@ -260,14 +260,14 @@ function lifecycleRow(payload: Record<string, unknown> | null): RowCore {
     case 'branch-deleted': {
       const branch = text(payload?.branch);
       const containedIn = text(payload?.containedIn);
-      return { label: `Deleted branch ${branch ?? ''}${containedIn ? ` (already merged into ${containedIn})` : ''}`, detail: null, tone: 'neutral', tag: 'GIT' };
+      return { label: `Deleted branch ${branch ?? ''}${containedIn ? ` (already merged into ${containedIn})` : ''}`, detail: text(payload?.repo), tone: 'neutral', tag: 'GIT' };
     }
     case 'workflow-classified':
       return { label: `Workflow classifier chose ${text(payload?.workflow) ?? 'a workflow'}`, detail: text(payload?.reason), tone: 'neutral', tag: null };
     case 'workflow-classifier-abstained':
       return { label: 'Workflow classifier abstained; the default workflow applies', detail: text(payload?.reason), tone: 'neutral', tag: null };
     case 'branch-delete-failed':
-      return { label: `Branch ${text(payload?.branch) ?? ''} could not be deleted`, detail: text(payload?.error), tone: 'failed', tag: 'GIT' };
+      return { label: `Branch ${text(payload?.branch) ?? ''} could not be deleted${text(payload?.repo) ? ` in ${text(payload?.repo)}` : ''}`, detail: text(payload?.error), tone: 'failed', tag: 'GIT' };
     default:
       return { label: event ? humanizeEvent(event) : 'Lifecycle event', detail: null, tone: 'neutral', tag: null };
   }

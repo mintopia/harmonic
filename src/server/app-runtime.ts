@@ -3,6 +3,7 @@ import { defaultBranchPostMerge, type PostMergeHook } from '../execution/branch-
 import type { AsyncDbHandle } from '../db/async.js';
 import { dropIndexForPath } from '../execution/code-index.js';
 import { Git } from '../execution/git.js';
+import { removeTaskWorktree } from '../execution/task-worktree.js';
 import { LOCAL_TARGET } from '../execution/execution-targets.js';
 import { BranchRetirementCoordinator } from '../execution/branch-retirement.js';
 import { attempts as attemptsTable, type TaskRow, type AttemptRow } from '../db/schema.js';
@@ -89,7 +90,7 @@ function createLifecycleTracking(
     sessionStore,
     attempts,
     (repoDir, worktreePath) =>
-      Git.removeWorktree(repoDir, worktreePath)
+      removeTaskWorktree(repoDir, worktreePath)
         .then(() => dropIndexForPath(worktreePath)),
     undefined,
     undefined,

@@ -186,6 +186,12 @@ function canonicalPath(path: string): string {
   }
 }
 
+export interface ListedWorktree {
+  path: string;
+  branch: string | null;
+  initializing?: true;
+}
+
 export interface RemoveWorktreeOptions {
   /** Remove clones inside the worktree even if their work exists nowhere else. */
   discardClones?: boolean;
@@ -440,18 +446,37 @@ export const Git = {
   },
 
   /**
-   * Clear a worktree directory that is no longer a live git worktree — present
-   * on disk but deregistered — so the path is free for a fresh
-   * {@link addWorktree}. `worktree remove` can't do this: git refuses to act on
-   * a path it no longer tracks. Rejects with {@link WorktreeKeptError} when a
-   * clone inside holds unsaved work.
+   * Leave `worktreePath` either a usable worktree of `dir` or free for a fresh
+   * {@link addWorktree}. Clears a deregistered directory, a registration whose
+   * directory is gone, and a `worktree add` that was killed partway. Rejects
+   * with {@link WorktreeKeptError} when a clone inside holds unsaved work.
    */
-  discardOrphanWorktree: (dir: string, worktreePath: string) =>
+  clearUnusableWorktree: (dir: string, worktreePath: string): Promise<'usable' | 'free' | 'discarded'> =>
     withRepoLock(dir, async () => {
-      await assertNoUnsavedClones(worktreePath);
+      const onDisk = existsSync(worktreePath);
+      const target = canonicalPath(worktreePath);
+      const registered = (await Git.listWorktrees(dir)).find((w) => canonicalPath(w.path) === target);
+      if (!registered?.initializing && (await Git.isValidWorktree(dir, worktreePath))) return 'usable';
+      if (onDisk) await assertNoUnsavedClones(worktreePath);
+      // Doubled: a single --force refuses a locked worktree, and git holds one locked until `add` finishes.
+      if (registered?.initializing) await git(dir, 'worktree', 'remove', '--force', '--force', worktreePath);
       rmSync(worktreePath, { recursive: true, force: true });
       await git(dir, 'worktree', 'prune');
+      return onDisk ? 'discarded' : 'free';
     }),
+
+  /** Remove and deregister `worktreePath`; a no-op when it is not a worktree of `dir`. Does not look for clones inside. */
+  removeRegisteredWorktree: (dir: string, worktreePath: string): Promise<void> =>
+    withRepoLock(dir, async () => {
+      const target = canonicalPath(worktreePath);
+      if (!(await Git.listWorktrees(dir)).some((w) => canonicalPath(w.path) === target)) return;
+      await git(dir, 'worktree', 'remove', '--force', '--force', worktreePath);
+      rmSync(worktreePath, { recursive: true, force: true });
+    }),
+
+  /** How many of `branch`'s commits no other local or remote-tracking branch has. */
+  commitsOnlyOn: async (dir: string, branch: string): Promise<number> =>
+    Number(await git(dir, 'rev-list', '--count', `refs/heads/${branch}`, '--not', `--exclude=${branch}`, '--branches', '--remotes')),
 
   /**
    * Remove an orphaned worktree and the branch that was checked out there as
@@ -483,18 +508,21 @@ export const Git = {
 
   /**
    * List Git's registered worktrees and their checked-out local branches.
-   * Detached worktrees carry `branch: null`.
+   * Detached worktrees carry `branch: null`; one whose `worktree add` has not
+   * finished carries `initializing`.
    */
-  async listWorktrees(dir: string): Promise<Array<{ path: string; branch: string | null }>> {
+  async listWorktrees(dir: string): Promise<ListedWorktree[]> {
     return withRepoLock(dir, async () => {
-      const entries: Array<{ path: string; branch: string | null }> = [];
-      let current: { path: string; branch: string | null } | undefined;
+      const entries: ListedWorktree[] = [];
+      let current: ListedWorktree | undefined;
       await forEachYielding((await git(dir, 'worktree', 'list', '--porcelain')).split('\n'), async (line) => {
         if (line.startsWith('worktree ')) {
           if (current) entries.push(current);
           current = { path: line.slice('worktree '.length), branch: null };
         } else if (line.startsWith('branch refs/heads/') && current) {
           current.branch = line.slice('branch refs/heads/'.length);
+        } else if (line === 'locked initializing' && current) {
+          current.initializing = true;
         }
       });
       if (current) entries.push(current);
