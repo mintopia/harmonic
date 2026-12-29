@@ -2,8 +2,7 @@ import type { TrackerRef } from '../tracker/adapter.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Git } from './git.js';
-import { mergeIntoBase } from './branch-merge.js';
-import { repoKey, withBaseCheckoutLock, withRepoLock } from './repo-lock.js';
+import { repoKey } from './repo-lock.js';
 import { bestEffort, errorMessage, type FailureReport, type FireAndForget } from '../error-handling.js';
 import { classifyGitFailure, type GitCircuitBreaker } from './git-failure.js';
 import type { AttemptUsageSnapshot } from './usage.js';
@@ -229,20 +228,7 @@ export class Runner {
             ? { ok: true, mode: 'cas', oid: outcome.mergeOid, baseBranch: run.baseBranch!, branch: run.branch! }
             : { ok: false, reason: outcome.reason === 'conflict' ? 'conflict' : 'stale-base', detail: outcome.message };
         }
-        const merged = await withBaseCheckoutLock(task.workingDir, () =>
-          withRepoLock(task.workingDir, async () =>
-            mergeIntoBase({
-              repoDir: task.workingDir,
-              baseBranch: run.baseBranch!,
-              branch: run.branch!,
-              expectedOid: await Git.revParse(task.workingDir, run.branch!),
-              mode: 'merge',
-              noFastForward: true,
-              mutexHeld: true,
-            }),
-          ),
-        );
-        return !merged.ok && merged.reason === 'conflict' ? this.mergeCoordinator.resolveTicketConflict(task, run, merged.detail) : merged;
+        return this.mergeCoordinator.mergeTicket(task, run);
       },
       markTicketClosePending: async (task) => {
         await this.taskService.setTicketClosePending(task.id, true);

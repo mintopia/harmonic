@@ -8,8 +8,9 @@ import type { AttemptStore } from '../domain/attempts.js';
 import type { EpicMergeEventStore, EpicTimelineStep } from '../domain/epic-merge-events.js';
 import { runTimedCriticDrive } from '../verification/critic.js';
 import { integrationBranchName } from './epic-coordinator.js';
+import { withBaseCheckoutLock } from './repo-lock.js';
 import { logger } from '../logger.js';
-import { runMergePolicy, type MergePolicyDeps, type MergePolicyOutcome, type PostMergeCheckResult } from './merge-policy.js';
+import { buildMerge, MergeRefused, publishMerge, runMergePolicy, type MergeBuildDeps, type MergePolicyDeps, type MergePolicyOutcome, type PostMergeCheckResult } from './merge-policy.js';
 import type { RunnerOptions } from './runner.js';
 import type { RunnerEvents } from './runner-options.js';
 import type { TaskArchive } from '../archive/task-archive.js';
@@ -196,6 +197,33 @@ export class MergeCoordinator {
       return { ...outcome, message: `${route.reason} It cannot run the conflict resolution turn. ${outcome.message}` };
     }
     return outcome;
+  }
+
+  async mergeTicket(task: TaskRow, run: AttemptRow): Promise<MergeIntoBaseOutcome> {
+    const repoDir = task.workingDir;
+    const baseBranch = run.baseBranch!;
+    const branch = run.branch!;
+    const deps: MergeBuildDeps = {
+      resolveConflictTurn: async () => {},
+      runPostMergeCheck: async () => ({ pass: true, output: '' }),
+    };
+    const branchTip = await Git.revParse(repoDir, branch);
+    const built = await buildMerge({ baseDir: repoDir, baseBranch, taskBranch: branchTip, conflictResolveTurns: 0, postMergeCheck: false }, deps).catch((err: unknown) => {
+      if (err instanceof MergeRefused) return { kind: 'refused' as const, rawOutput: err.message };
+      throw err;
+    });
+    if (built.kind !== 'built') return this.resolveTicketConflict(task, run, built.rawOutput);
+    const outcome = await withBaseCheckoutLock(repoDir, async (): Promise<MergePolicyOutcome | { kind: 'refused-dirty-base' }> => {
+      const checkoutDir = await Git.branchCheckedOutAt(repoDir, baseBranch);
+      if (checkoutDir !== null && (await Git.isDirty(checkoutDir))) return { kind: 'refused-dirty-base' };
+      return publishMerge(built.merge, deps);
+    });
+    if (outcome.kind === 'merged') return { ok: true, mode: 'cas', oid: outcome.mergeOid, baseBranch, branch };
+    if (outcome.kind === 'refused-dirty-base') {
+      return { ok: false, reason: 'fallback-pr-manual', detail: `target branch '${baseBranch}' checkout has uncommitted changes; merge via PR/manual` };
+    }
+    if (outcome.reason === 'conflict') return this.resolveTicketConflict(task, run, outcome.message);
+    return { ok: false, reason: 'target-advanced', detail: outcome.message };
   }
 
   /**
