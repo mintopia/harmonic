@@ -101,6 +101,12 @@ export interface TaskRepo {
   baseOid: string | null;
 }
 
+/** What an Attempt changed in one of its Task's repos, frozen when it settled. A null `stat` means the repo could not be read. */
+export interface AttemptRepoDiff extends TaskRepo {
+  headOid: string | null;
+  stat: string | null;
+}
+
 export const tasks = sqliteTable('tasks', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   prompt: text('prompt').notNull(),
@@ -248,6 +254,8 @@ export const attempts = sqliteTable('attempts', {
    * when the attempt settles; null in direct mode or before settle. The card and
    * Task detail both read this so they can never disagree (issue #36). */
   stat: text('stat'),
+  /** One entry per repo of a Home Repo Task (ADR-0060); null for other Tasks and before the Attempt settles. */
+  repoDiffs: text('repo_diffs', { mode: 'json' }).$type<AttemptRepoDiff[]>(),
   /** The branch-head OID captured at implementation end; null when nothing is verifiable. */
   verifiedHeadOid: text('verified_head_oid'),
   /** JSON: aggregate usage from the ACP prompt result. */

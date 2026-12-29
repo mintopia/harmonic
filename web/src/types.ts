@@ -765,6 +765,8 @@ export interface Task {
   branch: string | null;
   /** The latest run's `git diff --stat`, snapshotted at merging; null until then or in direct mode. */
   stat: string | null;
+  /** Per-repo diff of a Home Repo Task that has Child Repos (ADR-0060); null for a Task without Child Repos, which uses `stat`. */
+  repoDiffs: RepoDiff[] | null;
   /** The running run's `startedAt`; null unless the Task is working. */
   runStartedAt: number | null;
   /** Total tool-call count of the running run; null unless the Task is working. */
@@ -932,12 +934,24 @@ export interface DiffLine {
   text: string;
 }
 
+/** One repo's slice of a Task's diff. `path` is '.' for the Home Repo, else the Child Repo's path; `stat` is `git diff --numstat` ('' = unchanged, null = unreadable). */
+export interface RepoDiff {
+  path: string;
+  baseBranch: string | null;
+  stat: string | null;
+}
+
 export interface DiffFile {
   path: string;
   status: 'M' | 'A' | 'D';
   additions: number;
   deletions: number;
   lines: DiffLine[];
+}
+
+/** A DiffFile of an Attempt diff, tagged with the repo that owns it ('.' for the Home Repo and ungrouped Tasks). */
+export interface RepoDiffFile extends DiffFile {
+  repo: string;
 }
 
 export interface AttemptEvent {

@@ -607,6 +607,10 @@ export const Git = {
   diffStat: (dir: string, baseBranch: string, branch: string) =>
     git(dir, 'diff', '--numstat', `${baseBranch}...${branch}`),
 
+  numstatRange: (dir: string, base: string, oid: string) => git(dir, 'diff', '--numstat', `${base}..${oid}`),
+
+  emptyTreeOid: (dir: string) => git(dir, 'hash-object', '-t', 'tree', '/dev/null'),
+
   /** The shared ancestor Git uses for a three-dot diff range. */
   mergeBase: (dir: string, base: string, head: string) => git(dir, 'merge-base', base, head),
 

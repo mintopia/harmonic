@@ -45,6 +45,7 @@ const attemptRow = (over: Partial<TaskAttemptRow> = {}): TaskAttemptRow => ({
   diffBaseOid: null,
   diffHeadOid: null,
   stat: null,
+  repoDiffs: null,
   verifiedHeadOid: null,
   pullRequestUrl: null,
   startOid: null,

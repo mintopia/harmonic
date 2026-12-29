@@ -778,7 +778,7 @@ export function EpicPage({
             {!epic?.inPlace && (
               <section className="px-3.5 py-3.5" aria-label="Changed files">
                 <ChangedFilesNav
-                  files={diffFiles ?? []}
+                  changes={{ kind: 'single', files: diffFiles ?? [] }}
                   selectedFile={selectedFile}
                   onSelectFile={(path) => onSelect({ kind: 'file', path })}
                   onSelectChanges={() => onSelect({ kind: 'changes' })}

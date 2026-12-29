@@ -53,6 +53,7 @@ const task = ({
   trackerLabel: null,
   branch: null,
   stat: null,
+  repoDiffs: null,
   runStartedAt: null,
   toolCount: null,
   attemptId: null,

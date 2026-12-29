@@ -25,6 +25,8 @@ import type {
   ElicitationAnswer,
   Cost,
   DiffFile,
+  RepoDiff,
+  RepoDiffFile,
   FsListing,
   GitStatusSnapshot,
   WorkspaceFile,
@@ -497,11 +499,11 @@ export const api = {
     );
   },
   attemptDiff: (id: number) =>
-    request<{ branch: string | null; baseBranch: string | null; stat: string | null }>(
+    request<{ branch: string | null; baseBranch: string | null; stat: string | null; repos: RepoDiff[] | null }>(
       'GET',
       `/api/attempts/${id}/diff`,
     ),
-  attemptDiffFiles: (id: number) => request<{ files: DiffFile[]; total: number }>('GET', `/api/attempts/${id}/diff/files`),
+  attemptDiffFiles: (id: number) => request<{ files: RepoDiffFile[]; total: number }>('GET', `/api/attempts/${id}/diff/files`),
   changePassword: (currentPassword: string, newPassword: string) =>
     request<{ ok: true }>('POST', '/api/auth/change-password', { currentPassword, newPassword }),
 

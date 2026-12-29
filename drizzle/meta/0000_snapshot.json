@@ -528,6 +528,13 @@
           "notNull": false,
           "autoincrement": false
         },
+        "repo_diffs": {
+          "name": "repo_diffs",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
         "verified_head_oid": {
           "name": "verified_head_oid",
           "type": "text",

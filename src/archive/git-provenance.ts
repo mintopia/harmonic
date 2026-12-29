@@ -1,7 +1,15 @@
-import type { AttemptRow } from '../db/schema.js';
+import type { AttemptRepoDiff, AttemptRow } from '../db/schema.js';
 
 export interface AttemptGitProvenance {
   id: number;
+  startCommit: string | null;
+  endCommit: string | null;
+}
+
+export interface RepoGitProvenance {
+  path: string;
+  remoteUrl: string | null;
+  baseBranch: string | null;
   startCommit: string | null;
   endCommit: string | null;
 }
@@ -13,6 +21,8 @@ export interface GitProvenance {
   endCommit: string | null;
   mergeCommit: string | null;
   attempts: AttemptGitProvenance[];
+  /** Every repo of a Home Repo Task, as its latest settled Attempt left it; absent for other Tasks. */
+  repos?: RepoGitProvenance[];
 }
 
 export type ProvenanceAttempt = Pick<AttemptRow, 'id' | 'number' | 'baseBranch' | 'startOid' | 'diffBaseOid' | 'diffHeadOid' | 'verifiedHeadOid'>;
@@ -36,12 +46,17 @@ function mergeOidOf(fact: unknown): string | null {
   return event === 'merged' && typeof oid === 'string' && oid !== '' ? oid : null;
 }
 
+export function repoGitProvenance(repo: AttemptRepoDiff, remoteUrl: string | null): RepoGitProvenance {
+  return { path: repo.path, remoteUrl: stripRemoteCredentials(remoteUrl), baseBranch: repo.baseBranch, startCommit: repo.baseOid, endCommit: repo.headOid };
+}
+
 export function computeGitProvenance(input: {
   attempts: readonly ProvenanceAttempt[];
   facts: readonly unknown[];
   remoteUrl: string | null;
   taskBaseBranch?: string | null;
   currentBranch?: string | null;
+  repos?: RepoGitProvenance[];
 }): GitProvenance {
   const ordered = [...input.attempts].sort((a, b) => a.number - b.number);
   const perAttempt = ordered.map((a) => ({
@@ -60,5 +75,6 @@ export function computeGitProvenance(input: {
     endCommit: mergeCommit ?? lastEnd,
     mergeCommit,
     attempts: perAttempt,
+    ...(input.repos?.length ? { repos: input.repos } : {}),
   };
 }

@@ -79,6 +79,7 @@ CREATE TABLE `attempts` (
 	`diff_base_oid` text,
 	`diff_head_oid` text,
 	`stat` text,
+	`repo_diffs` text,
 	`verified_head_oid` text,
 	`usage` text,
 	`cost` text,
