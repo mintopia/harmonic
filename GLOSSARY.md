@@ -489,6 +489,8 @@ it. Its mere existence is the Epic's only persisted execution state. It is cut
 when the first worktree-mode Member becomes ready, so an Epic whose Members are
 all direct-mode never has one; Harmonic never switches the base checkout's
 branch.
+In a **Home Repo** it is cut in every switched-on **Child Repo** too, each off
+the branch checked out there.
 _Avoid_: feature branch, epic branch
 
 **Refresh**:
@@ -555,7 +557,8 @@ _Avoid_: integration task, epic run
 
 **Whole-Epic integrate**:
 Merging the Integration branch into the default branch — a merge commit under
-the mutex, the post-merge check on the merged default tip (the one **detached**
+the mutex (in a **Home Repo**, one in every changed repo, or in none), the
+post-merge check on the merged default tip (the one **detached**
 check left in the system, ADR-0028), revert-and-escalate on red (ADR-0001) —
 then retiring the branch. Runs only when the integrate gate is open and Epic
 Pre-Merge Verification passes; a cheap ancestor check first keeps it idempotent

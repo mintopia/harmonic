@@ -100,6 +100,7 @@ describe('merge-conflict resolver prompts are archived (ADR-0047)', () => {
       epicRef: trackerRef(7),
       defaultBranch: 'main',
       integrationBranch: 'epic/7',
+      spannedRepos: null,
       runPostMergeCheck: async () => ({ pass: true, output: '' }),
     });
 
@@ -134,6 +135,7 @@ describe('merge-conflict resolver prompts are archived (ADR-0047)', () => {
       epicRef: trackerRef(8),
       defaultBranch: 'main',
       integrationBranch: 'epic/8',
+      spannedRepos: null,
       runPostMergeCheck: async () => ({ pass: true, output: '' }),
     });
 
@@ -171,6 +173,7 @@ describe('merge-conflict resolver prompts are archived (ADR-0047)', () => {
       epicRef: trackerRef(9),
       defaultBranch: 'main',
       integrationBranch: 'epic/9',
+      spannedRepos: null,
       runPostMergeCheck: async () => ({ pass: true, output: '' }),
     });
 
@@ -195,6 +198,7 @@ describe('merge-conflict resolver prompts are archived (ADR-0047)', () => {
       epicRef: trackerRef(10),
       defaultBranch: 'main',
       integrationBranch: 'epic/10',
+      spannedRepos: null,
       runPostMergeCheck: async () => ({ pass: true, output: '' }),
     });
 

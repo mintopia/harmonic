@@ -420,7 +420,7 @@ describe('epic refresh corrective turn (issue #315)', () => {
     const target = { ref: trackerRef(5), repoDir: repo, defaultBranch: 'develop' };
     const coordinator: EpicRefresh = new EpicRefresh({
       dispatchResolve: (t, detail) =>
-        runner.enqueueEpicRefreshResolution({ ...t, workspaceId: 1 }, detail, (ref, reason) => coordinator.escalateTurn(ref, reason), async () => {
+        runner.enqueueEpicRefreshResolution({ ...t, workspaceId: 1 }, detail, (_ref, reason) => coordinator.escalateTurn(t, reason), async () => {
           const outcome = await coordinator.completeTurn(t);
           retryOutcomes.push(outcome);
           return outcome;
@@ -835,7 +835,7 @@ describe('epic refresh worktree sweep', () => {
   describe('sweepOrphanedEpicRefreshWorktrees', () => {
     it('removes an epic-refresh worktree left with an in-progress merge and prunes its registration', async () => {
       const { repo, worktreesDir } = makeFixture();
-      const orphan = epicRefreshWorktreePath(worktreesDir, trackerRef(5));
+      const orphan = epicRefreshWorktreePath(worktreesDir, { ref: trackerRef(5), repoDir: repo });
       git(repo, 'worktree', 'add', orphan, 'epic/5');
       expect(() => git(orphan, 'merge', 'develop')).toThrow();
       expect(git(orphan, 'status', '--porcelain')).toContain('UU shared.txt');

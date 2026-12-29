@@ -1,8 +1,11 @@
 import { join, sep } from 'node:path';
 import { HOME_REPO_PATH, type TaskRepo, type TaskRow, type TaskState, type WorkspaceRow } from '../db/schema.js';
-import { orFallback } from '../error-handling.js';
+import { bestEffort, orFallback } from '../error-handling.js';
 import { forEachYielding } from '../reliability/yield.js';
+import { ensureChildEpicBranch, parseIntegrationBranch } from '../execution/epic-repos.js';
 import { Git } from '../execution/git.js';
+import type { TrackerRef } from '../tracker/ref.js';
+import type { EpicBranchStep } from './epic-merge-events.js';
 import { detectChildRepos } from '../repository/child-repos.js';
 import { DomainError } from './errors.js';
 import { withWorkContextLock } from './task-lock.js';
@@ -37,7 +40,10 @@ export interface WorkContextSnapshot {
 export interface WorkContextQueueDeps {
   listTasks: (states: TaskState[]) => Promise<TaskRow[]>;
   getWorkspaces: () => Promise<WorkspaceRow[]>;
+  recordEpicBranchStep: (workspaceId: number, epicRef: TrackerRef, step: EpicBranchStep) => Promise<void>;
 }
+
+type RepoOwner = Pick<TaskRow, 'workspaceId' | 'workingDir'>;
 
 /** See ADR-0060. */
 export class WorkContextQueue {
@@ -113,10 +119,33 @@ export class WorkContextQueue {
       const unborn = path !== HOME_REPO_PATH && (await orFallback(async () => (await Git.headOid(dir)) === null, { op: 'workContextQueue.recordWorktreeBases', level: 'warn', context: { dir } }, false));
       if (!unborn) withCommits.push(path);
     });
-    return (await this.recordBases(task.workingDir, withCommits)).map((repo) => (repo.path === HOME_REPO_PATH && task.baseBranch ? { ...repo, baseBranch: task.baseBranch } : repo));
+    const repos = await this.recordBases(task.workingDir, withCommits);
+    const epicRef = parseIntegrationBranch(task.baseBranch);
+    if (epicRef === null) return repos.map((repo) => (repo.path === HOME_REPO_PATH && task.baseBranch ? { ...repo, baseBranch: task.baseBranch } : repo));
+    return this.basedOnEpic(task, epicRef, task.baseBranch!, repos);
   }
 
-  private async repoPaths(task: TaskRow): Promise<string[]> {
+  /** The Epic may have been cut before a Child Repo was switched on, so this cuts any branch still missing. */
+  private async basedOnEpic(task: TaskRow, epicRef: TrackerRef, branch: string, repos: readonly TaskRepo[]): Promise<TaskRepo[]> {
+    const based: TaskRepo[] = [];
+    await forEachYielding(repos, async (repo) => {
+      const { path } = repo;
+      const context = { taskId: task.id, repo: path, branch };
+      if (path !== HOME_REPO_PATH && task.workspaceId !== null) {
+        const workspaceId = task.workspaceId;
+        await bestEffort(() => ensureChildEpicBranch(task.workingDir, path, branch, (step) => this.deps.recordEpicBranchStep(workspaceId, epicRef, step)), { op: 'workContextQueue.cutEpicBranch', level: 'warn', context });
+      }
+      if (path !== HOME_REPO_PATH && repo.baseBranch === null) based.push(repo);
+      else based.push({ path, baseBranch: branch, baseOid: await orFallback(() => Git.revParse(join(task.workingDir, path), branch), { op: 'workContextQueue.epicBase', level: 'warn', context }, repo.baseOid) });
+    });
+    return based;
+  }
+
+  async childRepoPaths(owner: RepoOwner): Promise<string[]> {
+    return (await this.repoPaths(owner)).filter((path) => path !== HOME_REPO_PATH);
+  }
+
+  private async repoPaths(task: RepoOwner): Promise<string[]> {
     const dir = repoKey(task.workingDir);
     const workspace = (await this.deps.getWorkspaces()).find(({ id }) => id === task.workspaceId);
     const switchedOff = new Set((workspace?.disabledChildRepos ?? []).map((path) => join(repoKey(workspace!.workingDir), path)));

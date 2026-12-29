@@ -142,6 +142,8 @@ async function withGitOperation<T>(
 // git refuses to commit without user.name/user.email configured.
 const IDENTITY = ['-c', 'user.name=Harmonic', '-c', 'user.email=harmonic@localhost'];
 
+const pathsUnder = (childPath: string | undefined): string[] => (childPath === undefined ? [] : [`--src-prefix=a/${childPath}/`, `--dst-prefix=b/${childPath}/`]);
+
 function literalPaths(paths: string[]): string[] {
   return paths.map((path) => `:(literal)${path}`);
 }
@@ -669,8 +671,8 @@ export const Git = {
   /** Full unified diff of what the run's branch adds over the merge base — the
    * same `baseBranch...branch` range {@link diffStat} counts, so a parsed
    * per-file hunk view and the diffstat agree. */
-  diffUnified: (dir: string, baseBranch: string, branch: string) =>
-    git(dir, 'diff', `${baseBranch}...${branch}`),
+  diffUnified: (dir: string, baseBranch: string, branch: string, childPath?: string) =>
+    git(dir, 'diff', ...pathsUnder(childPath), `${baseBranch}...${branch}`),
 
   /**
    * The full unified diff `oid` adds over `base`, computed straight from the
@@ -685,7 +687,7 @@ export const Git = {
    * `git diff <M>^1 <M>^2` — first parent (base-before) against second (epic-tip).
    * Reads the merge commit's own parents straight from the object store — no
    * branch or checkout required. */
-  diffMergeCommit: (dir: string, mergeOid: string) => git(dir, 'diff', `${mergeOid}^1`, `${mergeOid}^2`),
+  diffMergeCommit: (dir: string, mergeOid: string, childPath?: string) => git(dir, 'diff', ...pathsUnder(childPath), `${mergeOid}^1`, `${mergeOid}^2`),
 
   /**
    * Per-file `additions<TAB>deletions<TAB>path` of a live worktree's current

@@ -92,6 +92,9 @@ group:
   is just marked complete, with no separate merge and no Epic
   verification step.
 
+With Child Repos, the Epic branches and merges in every switched-on repo, or in
+none; its merge steps name the repo they ran in.
+
 See [Branches & worktrees](/work/branches-and-worktrees/#epics)
 for the git-level diagram of both paths.
 

@@ -381,6 +381,11 @@ describe('finished (integrated) epics', () => {
   });
 });
 
+it.each(['open', 'integrated'] as const)('names the branch an %s Epic merges into', (state) => {
+  const steps = epicLifecycleSteps(epic({ state, baseBranch: 'trunk' }));
+  expect(steps.find((s) => s.key === 'merge')?.sublabel).toBe('into trunk');
+});
+
 describe('epicLifecycleSteps for an in-place Epic', () => {
   it('stages just build + complete, sublabelled with the base branch', () => {
     const m1 = member({ ref: '1', mergeStatus: 'pending', isolationMode: 'direct' });

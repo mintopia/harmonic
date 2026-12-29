@@ -67,7 +67,7 @@ export class EpicRefreshResolver {
     const { harness: harnessId, model, config: harness } = route;
 
     mkdirSync(this.deps.worktreesDir, { recursive: true });
-    const worktreePath = epicRefreshWorktreePath(this.deps.worktreesDir, target.ref);
+    const worktreePath = epicRefreshWorktreePath(this.deps.worktreesDir, target);
     try {
       if (!this.liveWorktrees.has(worktreePath)) {
         if (existsSync(worktreePath)) {
