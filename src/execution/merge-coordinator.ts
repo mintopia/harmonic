@@ -199,11 +199,6 @@ export class MergeCoordinator {
     return outcome;
   }
 
-  /**
-   * Merge a Ticket branch into its base, falling back to
-   * {@link resolveTicketConflict} when it conflicts. A base checkout with
-   * uncommitted changes refuses the merge.
-   */
   async mergeTicket(task: TaskRow, run: AttemptRow): Promise<MergeIntoBaseOutcome> {
     const repoDir = task.workingDir;
     const baseBranch = run.baseBranch!;
@@ -214,17 +209,17 @@ export class MergeCoordinator {
     };
     const branchTip = await Git.revParse(repoDir, branch);
     const built = await buildMerge({ baseDir: repoDir, baseBranch, taskBranch: branchTip, conflictResolveTurns: 0, postMergeCheck: false }, deps).catch((err: unknown) => {
-      if (err instanceof MergeRefused) return { kind: 'refused' as const, detail: err.message };
+      if (err instanceof MergeRefused) return { kind: 'refused' as const, rawOutput: err.message };
       throw err;
     });
-    if (built.kind !== 'built') return this.resolveTicketConflict(task, run, built.detail);
-    const outcome = await withBaseCheckoutLock(repoDir, async (): Promise<MergePolicyOutcome | { kind: 'dirty-checkout' }> => {
+    if (built.kind !== 'built') return this.resolveTicketConflict(task, run, built.rawOutput);
+    const outcome = await withBaseCheckoutLock(repoDir, async (): Promise<MergePolicyOutcome | { kind: 'refused-dirty-base' }> => {
       const checkoutDir = await Git.branchCheckedOutAt(repoDir, baseBranch);
-      if (checkoutDir !== null && (await Git.isDirty(checkoutDir))) return { kind: 'dirty-checkout' };
+      if (checkoutDir !== null && (await Git.isDirty(checkoutDir))) return { kind: 'refused-dirty-base' };
       return publishMerge(built.merge, deps);
     });
     if (outcome.kind === 'merged') return { ok: true, mode: 'cas', oid: outcome.mergeOid, baseBranch, branch };
-    if (outcome.kind === 'dirty-checkout') {
+    if (outcome.kind === 'refused-dirty-base') {
       return { ok: false, reason: 'fallback-pr-manual', detail: `target branch '${baseBranch}' checkout has uncommitted changes; merge via PR/manual` };
     }
     if (outcome.reason === 'conflict') return this.resolveTicketConflict(task, run, outcome.message);

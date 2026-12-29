@@ -41,7 +41,6 @@ export interface MergePolicyDeps {
   onStep?: (event: MergeStepEvent) => void;
 }
 
-/** What building a merge needs; publishing needs it too, for ADR-0040's rebuilds. */
 export type MergeBuildDeps = Omit<MergePolicyDeps, 'escalate'>;
 
 /** One observable step of a single merge, in emission order, for the merge-visibility timeline. */
@@ -89,22 +88,18 @@ export type MergePolicyOutcome =
   | { kind: 'merged'; mergeOid: string }
   | { kind: 'escalated'; reason: 'conflict' | 'post-merge-red' | 'write-failed'; message: string };
 
-/**
- * A checked merge commit that no ref or worktree points at: publish it with
- * {@link publishMerge}, or discard it by dropping this value.
- */
+/** No ref or worktree points at `mergeOid`, so dropping this value discards the merge. */
 export interface BuiltMerge {
   readonly input: MergePolicyInput;
   readonly mergeOid: string;
   readonly baseTipOid: string;
 }
 
-/** `detail` is the raw git or check output behind `message`. */
 interface MergeBuildFailure {
   kind: 'escalated';
   reason: 'conflict' | 'post-merge-red';
   message: string;
-  detail: string;
+  rawOutput: string;
 }
 
 /** Git refused the merge for a reason other than a conflict, e.g. unrelated histories. */
@@ -137,10 +132,10 @@ function unsupportedGitMessage(taskBranch: string, baseBranch: string, rebuilds:
   return `Merging ${taskBranch} into ${baseBranch} could not be reconciled after ${rebuilds} rebuilds because this git is older than 2.38 and has no \`merge-tree --write-tree\` to reconcile a moved base without rebuilding each time; upgrade git to 2.38 or newer.`;
 }
 
-async function escalateConflict(input: MergePolicyInput, detail: string): Promise<MergeBuildFailure> {
+async function escalateConflict(input: MergePolicyInput, rawOutput: string): Promise<MergeBuildFailure> {
   await Git.abortMerge(input.baseDir);
   const message = conflictMessage(input.taskBranch, input.baseBranch, input.conflictResolveTurns);
-  return { kind: 'escalated', reason: 'conflict', message, detail };
+  return { kind: 'escalated', reason: 'conflict', message, rawOutput };
 }
 
 async function resolveConflict(
@@ -193,9 +188,9 @@ async function resolveConflict(
 async function criticalSection(input: MergePolicyInput, deps: MergeBuildDeps): Promise<{ kind: 'checked'; mergeOid: string } | MergeBuildFailure> {
   const merge = await Git.mergeNoFf(input.baseDir, input.taskBranch);
   if (!merge.ok && !merge.conflict) throw new MergeRefused(merge.detail);
-  const started: { mergeOid: string } | { conflict: true; paths: string[]; gitOutput: string } = merge.ok
+  const started: { mergeOid: string } | { conflict: true; paths: string[]; rawOutput: string } = merge.ok
     ? { mergeOid: merge.mergeOid }
-    : { conflict: true, paths: await Git.unmergedPaths(input.baseDir), gitOutput: merge.detail };
+    : { conflict: true, paths: await Git.unmergedPaths(input.baseDir), rawOutput: merge.detail };
   if ('conflict' in started) {
     logger.warn('merge: conflicts detected', { 'merge.task_branch': input.taskBranch, 'merge.unmerged_count': started.paths.length });
   }
@@ -206,7 +201,7 @@ async function criticalSection(input: MergePolicyInput, deps: MergeBuildDeps): P
   } else {
     emitStep(deps, { step: 'conflict', paths: started.paths });
     const resolved = await resolveConflict(input, deps);
-    if ('escalated' in resolved) return escalateConflict(input, started.gitOutput);
+    if ('escalated' in resolved) return escalateConflict(input, started.rawOutput);
     mergeOid = resolved.mergeOid;
   }
 
@@ -219,7 +214,7 @@ async function criticalSection(input: MergePolicyInput, deps: MergeBuildDeps): P
     if (!check.pass) {
       logger.warn('merge: post-merge check failed; discarding isolated merge', { 'merge.oid': mergeOid });
       const message = postMergeRedMessage(input.taskBranch, input.baseBranch, check.output);
-      return { kind: 'escalated', reason: 'post-merge-red', message, detail: check.output };
+      return { kind: 'escalated', reason: 'post-merge-red', message, rawOutput: check.output };
     }
     emitStep(deps, { step: 'post-check-passed', mergeOid });
   } else {
@@ -234,15 +229,7 @@ type PublishResult =
   | { kind: 'reconcile-conflict'; currentTip: string; paths: string[]; unsupported: boolean }
   | { kind: 'write-failed'; detail: string };
 
-/**
- * Publish a built merge onto its base branch. Runs
- * under the base-checkout lock. When the current tip has not moved, publishes
- * `mergeOid` directly; when it has, reconciles onto it (ADR-0040) rather than
- * asserting the snapshot is still current. `casUpdateRef`'s old-value is only
- * ever the tip THIS iteration just read, so a miss (a writer outside the
- * lock — the operator, direct mode) never rejects: it re-reads the tip and
- * reconciles the ORIGINAL build onto it again, unbounded.
- */
+/** A lost ref write means a writer outside the lock moved the tip: reconcile the original build again, never reject (ADR-0040). */
 async function publish({ input, mergeOid, baseTipOid }: BuiltMerge, deps: MergeBuildDeps): Promise<PublishResult> {
   for (;;) {
     const tip = await Git.revParse(input.baseDir, input.baseBranch);
@@ -326,20 +313,12 @@ async function buildOnto(input: MergePolicyInput, deps: MergeBuildDeps, baseTipO
   return checked.kind === 'checked' ? { kind: 'built', merge: { input, mergeOid: checked.mergeOid, baseTipOid } } : checked;
 }
 
-/**
- * Build and check a merge of the task branch onto the current base tip,
- * conflict turns included, without moving the base. Call it without the
- * base-checkout lock: a resolve turn can take minutes.
- */
+/** Call without the base-checkout lock: a resolve turn can take minutes. */
 export async function buildMerge(input: MergePolicyInput, deps: MergeBuildDeps): Promise<MergeBuildOutcome> {
   return buildOnto(input, deps, await Git.revParse(input.baseDir, input.baseBranch));
 }
 
-/**
- * Publish a built merge, however long ago it was built. A base that moved is
- * reconciled or rebuilt under ADR-0040, so a rebuild can run resolve turns and
- * the post-merge check again.
- */
+/** Hold the base-checkout lock only when conflict turns are 0: a conflict with a moved base rebuilds the merge, resolve turns included (ADR-0040). */
 export async function publishMerge(built: BuiltMerge, deps: MergeBuildDeps): Promise<MergePolicyOutcome> {
   const { input } = built;
   let merge = built;
