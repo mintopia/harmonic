@@ -23,7 +23,6 @@ const tempDir = (): string => {
   return dir;
 };
 
-/** `git init` at `dir/path` (created if needed) with one commit unless `unborn`. */
 const initRepo = (dir: string, path: string, { branch = 'main', unborn = false }: { branch?: string; unborn?: boolean } = {}): string => {
   const repo = join(dir, path);
   mkdirSync(repo, { recursive: true });
@@ -249,11 +248,8 @@ describe('Child Repo settings through the API', () => {
     servers.push(server);
     return server;
   };
-  const summary = async (server: TestServer, id: number) => {
-    const { status, body } = await server.api('GET', `/api/workspaces/${id}/child-repos`);
-    expect(status).toBe(200);
-    return (body.childRepos as { path: string; enabled: boolean }[]).map(({ path, enabled }) => ({ path, enabled }));
-  };
+  const disabledIn = async (server: TestServer, id: number) =>
+    (await server.api('GET', `/api/workspaces/${id}`)).body.disabledChildRepos;
 
   it('lists every Child Repo on by default', async () => {
     const server = await start();
@@ -261,11 +257,11 @@ describe('Child Repo settings through the API', () => {
     const { body } = await server.api('GET', `/api/workspaces/${id}/child-repos`);
     expect(body).toEqual({
       childRepos: [
-        { path: 'a', branch: 'main', enabled: true, problems: [] },
-        { path: 'b', branch: 'main', enabled: true, problems: [] },
+        { path: 'a', branch: 'main', problems: [] },
+        { path: 'b', branch: 'main', problems: [] },
       ],
     });
-    expect((await server.api('GET', `/api/workspaces/${id}`)).body.disabledChildRepos).toBeNull();
+    expect(await disabledIn(server, id)).toBeNull();
   });
 
   it('switches one off, keeps it per Workspace, and clears with null', async () => {
@@ -275,10 +271,10 @@ describe('Child Repo settings through the API', () => {
     const patched = await server.api('PATCH', `/api/workspaces/${first}`, { disabledChildRepos: ['a'] });
     expect(patched.status).toBe(200);
     expect(patched.body.disabledChildRepos).toEqual(['a']);
-    expect(await summary(server, first)).toEqual([{ path: 'a', enabled: false }, { path: 'b', enabled: true }]);
-    expect(await summary(server, second)).toEqual([{ path: 'a', enabled: true }, { path: 'b', enabled: true }]);
+    expect(await disabledIn(server, first)).toEqual(['a']);
+    expect(await disabledIn(server, second)).toBeNull();
     await server.api('PATCH', `/api/workspaces/${first}`, { disabledChildRepos: null });
-    expect(await summary(server, first)).toEqual([{ path: 'a', enabled: true }, { path: 'b', enabled: true }]);
+    expect(await disabledIn(server, first)).toBeNull();
   });
 
   it('survives a restart on the same data directory', async () => {
@@ -289,7 +285,7 @@ describe('Child Repo settings through the API', () => {
     await first.app.close();
     servers.splice(servers.indexOf(first), 1);
     const second = await start({ dataDir });
-    expect(await summary(second, id)).toEqual([{ path: 'a', enabled: true }, { path: 'b', enabled: false }]);
+    expect(await disabledIn(second, id)).toEqual(['b']);
   });
 
   it.each([

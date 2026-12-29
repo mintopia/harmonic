@@ -10586,10 +10586,6 @@
             "example": "main",
             "description": "The checked-out branch; null when HEAD is detached."
           },
-          "enabled": {
-            "type": "boolean",
-            "description": "The Workspace's saved switch; on unless listed in disabledChildRepos."
-          },
           "problems": {
             "type": "array",
             "items": {
@@ -10601,7 +10597,6 @@
         "required": [
           "path",
           "branch",
-          "enabled",
           "problems"
         ]
       },
@@ -22279,10 +22274,6 @@
             "example": "main",
             "description": "The checked-out branch; null when HEAD is detached."
           },
-          "enabled": {
-            "type": "boolean",
-            "description": "The Workspace's saved switch; on unless listed in disabledChildRepos."
-          },
           "problems": {
             "type": "array",
             "items": {
@@ -22294,7 +22285,6 @@
         "required": [
           "path",
           "branch",
-          "enabled",
           "problems"
         ],
         "additionalProperties": false
@@ -44896,7 +44886,7 @@
         "tags": [
           "Workspaces"
         ],
-        "description": "The Child Repos found on disk below the Workspace's Working Directory, with each one's switch and any problem that makes it unusable. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "The Child Repos found on disk below the Workspace's Working Directory, with any problem that makes each one unusable. A Child Repo is on unless the Workspace's disabledChildRepos lists it. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "parameters": [
           {
             "schema": {

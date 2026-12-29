@@ -497,8 +497,6 @@ export type ChildRepoProblem = { kind: 'not-ignored'; ignoreLine: string } | { k
 export interface ChildRepo {
   path: string;
   branch: string | null;
-  /** The saved state; the form draws the switch from the draft Workspace. */
-  enabled: boolean;
   problems: ChildRepoProblem[];
 }
 

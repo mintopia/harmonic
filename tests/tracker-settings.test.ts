@@ -258,7 +258,7 @@ function stubChildRepos(childRepos: ChildRepo[]) {
   return vi.spyOn(api, 'childRepos').mockResolvedValue({ childRepos });
 }
 
-const usable = (path: string, branch: string): ChildRepo => ({ path, branch, enabled: true, problems: [] });
+const usable = (path: string, branch: string): ChildRepo => ({ path, branch, problems: [] });
 
 const childSwitch = (host: HTMLElement, path: string) =>
   [...host.querySelectorAll<HTMLButtonElement>('button[role="switch"]')].find((b) => b.getAttribute('aria-label')?.includes(path))!;
@@ -303,8 +303,8 @@ describe('Child Repos list', () => {
   it('shows an unusable Child Repo off and disabled with the exact ignore line', async () => {
     stubApi();
     stubChildRepos([
-      { path: 'vendor/scratch', branch: 'main', enabled: false, problems: [{ kind: 'not-ignored', ignoreLine: '/vendor/scratch/' }] },
-      { path: 'tools/old', branch: null, enabled: false, problems: [{ kind: 'detached-head' }, { kind: 'not-ignored', ignoreLine: '/tools/old/' }] },
+      { path: 'vendor/scratch', branch: 'main', problems: [{ kind: 'not-ignored', ignoreLine: '/vendor/scratch/' }] },
+      { path: 'tools/old', branch: null, problems: [{ kind: 'detached-head' }, { kind: 'not-ignored', ignoreLine: '/tools/old/' }] },
     ]);
     const host = await mountComponent(createElement(Harness, { initial: makeWorkspace({ id: 3 }), Section: CodeRepositorySection }));
     const scratch = childSwitch(host, 'vendor/scratch');

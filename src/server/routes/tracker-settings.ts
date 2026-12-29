@@ -44,7 +44,6 @@ const childRepoSchema = z
   .object({
     path: z.string().meta({ example: 'services/api' }).describe('Relative to the Working Directory, `/`-separated.'),
     branch: z.string().nullable().meta({ example: 'main' }).describe('The checked-out branch; null when HEAD is detached.'),
-    enabled: z.boolean().describe("The Workspace's saved switch; on unless listed in disabledChildRepos."),
     problems: z.array(childRepoProblemSchema).describe('Why the Child Repo is unusable; empty when usable.'),
   })
   .meta({ id: 'ChildRepo' });
@@ -106,7 +105,7 @@ export async function trackerSettingsRoutes(fastify: FastifyInstance, ctx: Pick<
     {
       schema: {
         tags: ['Workspaces'],
-        description: "The Child Repos found on disk below the Workspace's Working Directory, with each one's switch and any problem that makes it unusable.",
+        description: "The Child Repos found on disk below the Workspace's Working Directory, with any problem that makes each one unusable. A Child Repo is on unless the Workspace's disabledChildRepos lists it.",
         security,
         params: idParamsSchema,
         response: { 200: z.object({ childRepos: z.array(childRepoSchema) }).describe('Sorted by path; empty when the Working Directory is not itself a git repo.'), 404: errorResponse('No Workspace has that id.') },
@@ -114,9 +113,7 @@ export async function trackerSettingsRoutes(fastify: FastifyInstance, ctx: Pick<
     },
     async (req) => {
       const ws = await ctx.workspaces.get(req.params.id);
-      const disabled = new Set(ws.disabledChildRepos ?? []);
-      const detected = await detectChildRepos(ws.workingDir);
-      return { childRepos: detected.map((repo) => ({ ...repo, enabled: !disabled.has(repo.path) })) };
+      return { childRepos: await detectChildRepos(ws.workingDir) };
     },
   );
 
