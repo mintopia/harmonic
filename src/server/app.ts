@@ -90,9 +90,9 @@ export async function buildApp(opts: AppOptions): Promise<App> {
         if (resolveModelOption(code, { config }).kind === 'found') return true;
         return (await stores.workspaces.list()).some((ws) => resolveModelOption(code, { workspace: ws, config }).kind === 'found');
       },
-      modelRefusal: (harness, model) => {
+      modelRefusal: (pinnedHarness, model) => {
         const { harnesses } = stores.settingsStore.getGlobal();
-        return harness === undefined ? unpinnedModelRefusal(harnesses, model) : modelChoiceRefusal(harnesses, harness, model);
+        return pinnedHarness === undefined ? unpinnedModelRefusal(harnesses, model) : modelChoiceRefusal(harnesses, pinnedHarness, model);
       },
     },
     targetCheck: (name) => ({

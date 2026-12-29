@@ -382,7 +382,7 @@ describe('SettingsStore (issue #391)', () => {
       await store.updateGlobal({ maxAttempts: 5, drive: { prompt: 'Changed.' } });
       await store.setOverrides(1, { priority: 'low' });
       await store.setOverrides(3, { priority: 'high' });
-      await store.setDefaultWorkflow('implement');
+      await store.setDefaultWorkflowUnchecked('implement');
       await store.replaceGlobal({ ...store.getGlobal(), maxAttempts: 6 });
 
       const written = onDisk();

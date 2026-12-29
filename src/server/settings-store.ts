@@ -8,7 +8,7 @@ import type { WorkspaceOverrides, ResolvedOverrides, WorkspaceSettingsStore } fr
 import {
   appConfigSchema,
   baselineConfig,
-  modelChoiceIssues,
+  saveTimeModelChoiceIssues,
   mergeConfig,
   type AppConfig,
   type DeepPartial,
@@ -250,7 +250,7 @@ function migrateWorkspaceCriticHarnesses(entry: unknown, catalog: HarnessCatalog
 }
 
 function assertModelChoicesOnSave(config: AppConfig): AppConfig {
-  const [first] = modelChoiceIssues(config);
+  const [first] = saveTimeModelChoiceIssues(config);
   if (first) throw new DomainError('validation', `${first.path.join('.')}: ${first.message}`);
   return config;
 }
@@ -403,15 +403,14 @@ export class SettingsStore implements WorkspaceSettingsStore {
     return this.global;
   }
 
-  /** Sets the global default workflow without the save-time Model checks, which must never block a boot. */
-  async setDefaultWorkflow(name: string): Promise<void> {
+  async setDefaultWorkflowUnchecked(name: string): Promise<void> {
     this.reloadIfChanged();
     this.global = mergeConfig(this.global, { defaults: { workflow: name } });
     this.globalPatch = deepDiff(baselineConfig(), this.global) ?? {};
     this.persist();
   }
 
-  async setDefaultEpicWorkflow(name: string): Promise<void> {
+  async setDefaultEpicWorkflowUnchecked(name: string): Promise<void> {
     this.reloadIfChanged();
     this.global = mergeConfig(this.global, { defaults: { epicWorkflow: name } });
     this.globalPatch = deepDiff(baselineConfig(), this.global) ?? {};

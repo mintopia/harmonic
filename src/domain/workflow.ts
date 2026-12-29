@@ -158,8 +158,7 @@ export function parseWorkflow(text: string, options: { lenient?: boolean } = {})
 
 export interface ModelChecks {
   optionUsable: (code: string) => boolean | Promise<boolean>;
-  /** `harness` is undefined for a step that takes it from its Ticket. */
-  modelRefusal: (harness: string | undefined, model: string) => string | null;
+  modelRefusal: (pinnedHarness: string | undefined, model: string) => string | null;
 }
 
 export async function stepModelProblems(text: string, checks: ModelChecks): Promise<void> {

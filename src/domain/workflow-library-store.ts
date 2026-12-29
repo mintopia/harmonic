@@ -16,7 +16,6 @@ export interface WorkflowEntry {
 export interface WorkflowLibraryOptions {
   /** `<name>@<version>` refs that Tickets currently pin; those versions are never pruned. */
   referencedVersions?: () => Promise<ReadonlySet<string>>;
-  /** The Model Option and Model checks for agent and critic steps; omitted means neither is checked. */
   modelChecks?: ModelChecks;
   /** The `runs_on:` checks for workflow `name`; omitted means no target is checked. */
   targetCheck?: (name: string) => TargetCheck;

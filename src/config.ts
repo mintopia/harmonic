@@ -204,8 +204,7 @@ export function criticModelIssues(
   });
 }
 
-/** Kept out of `appConfigSchema`, which also runs at boot: a baseline that newly marks a Model must not stop a stored config loading. */
-export function modelChoiceIssues(config: AppConfig): Array<{ path: (string | number)[]; message: string }> {
+export function saveTimeModelChoiceIssues(config: AppConfig): Array<{ path: (string | number)[]; message: string }> {
   const { harnesses, chat, classifier } = config;
   const choices: Array<{ path: (string | number)[]; harness: string; model: string | null }> = [
     ...Object.entries(harnesses).map(([id, { defaultModel }]) => ({ path: ['harnesses', id, 'defaultModel'], harness: id, model: defaultModel })),
@@ -253,7 +252,7 @@ export const redactPatternsSchema = z.array(redactPatternSchema);
 export const routingLabelSchema = z.object({
   label: z.string().trim().min(1).meta({ example: 'reasoning' }),
   harness: z.enum(HARNESS_IDS).meta({ example: 'claude' }),
-  /** Empty means the Harness's default model; an unlisted id is accepted, a Subagent only Model is not. */
+  /** Empty means the Harness's default model. */
   model: z.string().meta({ example: 'claude-opus-5-5' }),
 });
 export type RoutingLabel = z.infer<typeof routingLabelSchema>;

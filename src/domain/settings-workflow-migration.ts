@@ -354,7 +354,7 @@ export async function migrateSettingsToWorkflows(deps: SettingsMigrationDeps): P
     if (deps.settings.getOverrides(workspaceId).workflow === null) await deps.settings.setOverrides(workspaceId, { workflow });
     await deps.onWorkspaceDefaultWritten?.(workspaceId);
   });
-  if (deps.settings.getGlobal().defaults.workflow === null) await deps.settings.setDefaultWorkflow(plan.globalWorkflow);
+  if (deps.settings.getGlobal().defaults.workflow === null) await deps.settings.setDefaultWorkflowUnchecked(plan.globalWorkflow);
   await pinInFlight(deps);
   await deps.db.write((d) => d.insert(settings).values({ key: SETTINGS_MIGRATION_MARKER, value: 'done' }).onConflictDoNothing().run());
 }
