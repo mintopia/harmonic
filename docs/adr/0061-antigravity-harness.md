@@ -6,8 +6,8 @@ Date: 2026-12-29
 Current status (2026-12-29): Decisions 1 to 3 and 8 are implemented by #1065: the `antigravity`
 Harness, the per-spawn arguments hook that adds `--dangerously-skip-permissions` to
 unattended Attempts only, and the 21 priced Models. Decision 7 is implemented for
-local runs by #1069, decision 4 by #1067, and decision 5 by #1066. Decision 6 remains, as does
-Kubernetes support, which includes the pod credential in decision 7.
+local runs by #1069, decision 4 by #1067, decision 5 by #1066, and decision 6 by #1068.
+Kubernetes support remains, which includes the pod credential in decision 7.
 
 ## Context
 
@@ -46,7 +46,9 @@ five differences that need a decision:
 6. **A turn fails when its last message starts with `⚠ agent executor error:`
    and the native transcript has no such reply.** If the transcript cannot be
    read, the message alone is enough. The Attempt then fails with
-   Antigravity's message, under the normal retry rules.
+   Antigravity's message, under the normal retry rules. `agy` 1.6.5 gives each
+   message the id `step-N`, and a real reply is the transcript row with
+   `step_index` N. A message without that id is matched by its text.
 7. **An API key is used only when chosen**: always in pods, and locally only
    when `GEMINI_API_KEY` is set in the Harness's own settings. A key inherited
    from the machine's environment is ignored, so local runs do not move from a

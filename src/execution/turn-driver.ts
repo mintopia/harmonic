@@ -11,7 +11,7 @@ import { indexWorktree } from './code-index.js';
 import type { AutoDrive } from './auto-drive.js';
 import type { AppConfig, HarnessConfig } from '../config.js';
 import type { TaskRow, AttemptRow } from '../db/schema.js';
-import { AcpDriver } from '../acp/driver.js';
+import { AcpDriver, AcpTurnFailedError } from '../acp/driver.js';
 import { maskValues } from '../secrets/mask.js';
 import type { SessionStore } from '../domain/sessions.js';
 import { repoKey } from './repo-lock.js';
@@ -181,6 +181,10 @@ export class TurnDriver {
     } catch (err) {
       await finalize();
       if (active.externallySettled || this.deps.isShuttingDown()) return haltResult('settled');
+      if (err instanceof AcpTurnFailedError) {
+        await this.recordTurnUsage({ task, run, harness, workspace, result: err.result, record });
+        throw err;
+      }
       throw await withStderrTail(err, stderr);
     } finally {
       guardrails.disarm();
@@ -279,7 +283,7 @@ export class TurnDriver {
     const usage = await this.deps.usage.collectUsageSafe({ harnessId: task.harness, harness, cwd: workspace.cwd, attemptId: run.id, promptResult: result });
     if (usage?.contextTokens != null) this.deps.activeRuns.setLastTurnContextTokens(run.id, usage.contextTokens);
     noteModelMismatch(task, usage, record);
-    await this.deps.attempts.update(run.id, { stopReason: result?.stopReason ?? null, usage: usage ? JSON.stringify(usage) : null });
+    await this.deps.attempts.update(run.id, { stopReason: result?.stopReason ?? null, ...(usage ? { usage: JSON.stringify(usage) } : {}) });
   }
 
   /** Prepares the workspace and spawns the harness; a handled failure settles the run and reports `ok: false`. */
@@ -395,6 +399,7 @@ export class TurnDriver {
       this.deps.getConfig().guardrails.promptInactivityTimeoutMinutes * 60_000,
       undefined,
       adapterFor(task.harness).login?.(harness.env),
+      adapterFor(task.harness).turnErrorFinder?.(harness),
     );
     const active: ActiveRun = {
       attemptId: run.id,

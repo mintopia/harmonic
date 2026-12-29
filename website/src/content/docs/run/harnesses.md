@@ -72,7 +72,8 @@ While `GEMINI_API_KEY` is set in the Harness, Harmonic uses it even if there is
 a Google login. Remove it to go back to the Google login. A `GEMINI_API_KEY`
 found only in Harmonic's own environment is ignored and not passed to `agy`, so
 runs never move to paid billing unnoticed. With neither a login nor a key, the
-Attempt fails with a message saying how to log in.
+Attempt fails with a message saying how to log in. If Antigravity rejects the key
+or hits another error, the Attempt fails with Antigravity's own message.
 
 Harmonic masks the key in events, transcripts and error messages. The dollar
 costs Harmonic shows for Antigravity are API rates, including with a Google

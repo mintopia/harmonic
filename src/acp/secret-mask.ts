@@ -36,7 +36,7 @@ export class SecretMask {
   update(params: SessionUpdateParams): SessionUpdateParams[] {
     if (this.secrets.length === 0) return [params];
     if (!isTextChunk(params)) return [...this.flush(), this.message(params)];
-    const continues = this.held?.sessionId === params.sessionId && this.held.update.sessionUpdate === params.update.sessionUpdate;
+    const continues = this.held?.sessionId === params.sessionId && this.held.update.sessionUpdate === params.update.sessionUpdate && this.held.update.messageId === params.update.messageId;
     const before = continues ? [] : this.flush();
     const text = this.text((this.held?.update.content.text ?? '') + params.update.content.text);
     const keep = this.secretStartLength(text);

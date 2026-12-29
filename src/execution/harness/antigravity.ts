@@ -1,5 +1,5 @@
 import type { HarnessAdapter } from './adapter.js';
-import { antigravityTranscript, antigravityUsage } from './antigravity-log.js';
+import { antigravityTranscript, antigravityTurnErrorFinder, antigravityUsage } from './antigravity-log.js';
 
 const LOGIN_HELP =
   'Antigravity is not logged in. Run `agy login` as the user Harmonic runs as, ' +
@@ -15,6 +15,7 @@ export const antigravityAdapter: HarnessAdapter = {
     apiKey: key ? { methodId: 'gemini-api-key', value: key } : undefined,
     help: LOGIN_HELP,
   }),
+  turnErrorFinder: antigravityTurnErrorFinder,
   spawnArgs: ({ unattended }) => (unattended ? ['--dangerously-skip-permissions'] : []),
   sessionModelId: (model) => model,
   mcpServers: ({ url, token }) => [

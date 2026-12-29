@@ -1,4 +1,4 @@
-import type { AcpLogin } from '../../acp/driver.js';
+import type { AcpLogin, FindTurnError } from '../../acp/driver.js';
 import type { ModelPrice } from '../../domain/pricing.js';
 import type { ModelUsage } from '../../domain/usage.js';
 import type { ParsedSession } from '../usage.js';
@@ -159,6 +159,8 @@ export interface HarnessAdapter {
   spawnEnv(input: SpawnInput): Record<string, string | undefined>;
   /** The ACP login for one spawn, from the harness's own settings `env`; absent when the harness logs in by itself. */
   login?(harnessEnv: Readonly<Record<string, string>>): AcpLogin;
+  /** Recognises a failed turn the harness ends as a success; absent when it reports failures over ACP. */
+  turnErrorFinder?(input: { sessionLogDir?: string | undefined }): FindTurnError;
   /** Extra command-line arguments for one spawn, appended after the configured harness args. */
   spawnArgs?(input: SpawnInput): string[];
   /**
