@@ -39,10 +39,7 @@ export interface WorkContextQueueDeps {
   getWorkspaces: () => Promise<WorkspaceRow[]>;
 }
 
-/**
- * Makes direct-mode Tasks take turns when their repo sets share a repo (ADR-0060).
- * A repo set is the Working Directory plus its usable, switched-on Child Repos, recorded on the Task when it starts.
- */
+/** Makes direct-mode Tasks take turns when their repo sets share a repo (ADR-0060). */
 export class WorkContextQueue {
   private readonly detections = new Map<string, { at: number; paths: Promise<string[]> }>();
 
@@ -80,10 +77,7 @@ export class WorkContextQueue {
     if (holder) throw new WorkContextHeldError(task.id, holder);
   }
 
-  /**
-   * Run `start`, which moves `task` to `working`, only if no other Task holds one of its repos.
-   * Check and start are one atomic step. `start` gets the repos to record, unless the Task has some already.
-   */
+  /** `start` must move `task` to `working` before it resolves: that is what holds the repos once the lock is released. */
   async admit<T>(task: TaskRow, start: (repos?: TaskRepo[]) => Promise<T | undefined>): Promise<T | undefined> {
     if (task.isolationMode !== 'direct') return start();
     this.detections.clear();
@@ -111,7 +105,6 @@ export class WorkContextQueue {
     return repos;
   }
 
-  /** Relative to the Working Directory, Home Repo first. */
   private async repoPaths(task: TaskRow): Promise<string[]> {
     const dir = repoKey(task.workingDir);
     const workspace = (await this.deps.getWorkspaces()).find(({ id }) => id === task.workspaceId);

@@ -637,7 +637,6 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     }
   }
 
-  /** Every repo whose git state counts as the Task's work. A pod clones only the Home Repo. */
   private checkouts(task: S, pod?: PodSession): RepoCheckout[] {
     const cwd = pod ? pod.repoDir : this.deps.cwdFor(task);
     if (pod || !task.repos || cwd !== task.workingDir) return [{ path: HOME_REPO_PATH, dir: cwd }];

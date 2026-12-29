@@ -95,13 +95,9 @@ export const processGroups = sqliteTable('process_groups', {
 
 export const HOME_REPO_PATH = '.';
 
-/** A repo a direct-mode Task works in, with the branch and HEAD it had when the Task started. */
 export interface TaskRepo {
-  /** Relative to the Working Directory; {@link HOME_REPO_PATH} for the Home Repo. */
   path: string;
-  /** Null on a detached HEAD or outside a git repo. */
   baseBranch: string | null;
-  /** Null when the repo had no commits. */
   baseOid: string | null;
 }
 
@@ -167,7 +163,7 @@ export const tasks = sqliteTable('tasks', {
   trackerUrl: text('tracker_url'),
   trackerCreatedAt: text('tracker_created_at'),
   archiveId: text('archive_id'),
-  /** The repo set recorded when the Task first started in direct mode, Home Repo first (ADR-0060); null in worktree mode and before it starts. */
+  /** Null in worktree mode and until the Task first starts (ADR-0060). */
   repos: text('repos', { mode: 'json' }).$type<TaskRepo[]>(),
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
