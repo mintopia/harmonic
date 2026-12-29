@@ -127,7 +127,6 @@ export interface WorkflowEngineDeps<S extends EngineSubject = TaskRow> {
   runTimeoutMs?: number;
   pods?: PodOpener<S>;
   stepOutputLog?: (task: S, run: AttemptRow, ref: StepRunArchiveRef) => Promise<{ path: string } | null>;
-  /** Freezes the Attempt's diff at the local worktree's commits. */
   recordDiff?: (task: S, run: AttemptRow) => Promise<void>;
   recordSession?: (task: S, input: { harness: HarnessConfig; harnessId: string; model: string; cwd: string; harnessSessionId: string; initialize: AcpInitializeResult }) => Promise<number | null>;
   podTranscripts?: PodTranscripts<S>;
@@ -408,7 +407,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     }
   }
 
-  /** Moves the local checkouts to the last checkpoint. A repo without one never changed in a pod. */
+  /** A repo without a checkpoint never changed in a pod, so it is left alone. */
   private async pullRepos(task: S, { keepLocalCommits = false } = {}): Promise<void> {
     const branch = this.ticketBranchOf(task);
     for (const { path, dir, baseBranch } of await this.handoverRepos(task)) {

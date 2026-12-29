@@ -25,7 +25,6 @@ const commit = (dir: string, file: string, content = file): string => {
 
 const POD_ROOT = '/workspace';
 
-/** Runs each pod's commands on the host, with the pod's own `/workspace` in a directory of its own. */
 class HostDirPodApi extends FakePodApi {
   readonly issuedSecrets: Record<string, string>[] = [];
   deletesPodDuring: (script: string) => boolean = () => false;
