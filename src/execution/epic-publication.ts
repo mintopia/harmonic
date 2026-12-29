@@ -17,7 +17,7 @@ const MAX_PUSH_ATTEMPTS = 5;
 
 type RecordBranchStep = (step: EpicBranchStep) => Promise<void> | void;
 
-/** `publish` also pushes an integration branch `origin` has never had; `published-only` never contacts `origin` for one. */
+/** `published-only` because an Epic that never uses Kubernetes must not need a reachable `origin`. */
 export type EpicSyncScope = 'publish' | 'published-only';
 
 interface EpicRepoDir {
@@ -78,7 +78,6 @@ async function syncRepo(repo: EpicRepoDir, branch: string, scope: EpicSyncScope,
   if (firstPublished !== null) await record({ step: 'branch-published', branch, remote: REMOTE, oid: firstPublished, ...repoField(path) });
 }
 
-/** Brings the local and `origin` copies of the integration branch a Member is based on to the same commit, in every repo it spans. */
 export async function syncMemberEpicBranches(
   task: { workingDir: string; baseBranch: string | null; repos?: readonly TaskRepo[] | null },
   scope: EpicSyncScope,
@@ -90,16 +89,12 @@ export async function syncMemberEpicBranches(
   await forEachYielding([{ path: HOME_REPO_PATH }, ...children], ({ path }) => syncRepo({ path, dir: join(task.workingDir, path) }, branch, scope, record));
 }
 
-/** Picks up what Kubernetes Members merged on `origin`; does nothing for an Epic that was never published. */
 export async function syncPublishedEpic(homeDir: string, epicRef: TrackerRef, record: RecordBranchStep): Promise<void> {
   const repos: EpicRepoDir[] = [{ path: HOME_REPO_PATH, dir: homeDir }, ...(await epicChildRepos(homeDir, epicRef))];
   await forEachYielding(repos, (repo) => syncRepo(repo, integrationBranchName(epicRef), 'published-only', record));
 }
 
-/**
- * Deletes the `origin` copy of an integration branch Harmonic published. Best effort: a refusal, or commits only `origin` has,
- * leaves that branch behind and never holds up retiring the local one.
- */
+/** Best effort: a branch `origin` will not give up must never hold up retiring the local one. */
 export async function unpublishEpicBranch({ path, dir }: EpicRepoDir, branch: string, record: RecordBranchStep): Promise<void> {
   const marker = publishedRef(branch);
   if (!(await Git.refExists(dir, marker))) return;

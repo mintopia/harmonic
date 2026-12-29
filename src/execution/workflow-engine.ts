@@ -103,7 +103,6 @@ export interface WorkflowEngineDeps<S extends EngineSubject = TaskRow> {
   workspaceName?: (task: S) => Promise<string>;
   cwdFor: (task: S) => string;
   baseBranchFor: (task: S) => Promise<string>;
-  /** Brings a base branch only Harmonic moves up to date before a rebase reads it. */
   syncBases?: (task: S) => Promise<void>;
   mergeBranch?: (task: S, run: AttemptRow) => Promise<MergeIntoBaseOutcome>;
   openPullRequests?: (task: S, run: AttemptRow, repos: readonly PullRequestRepo[]) => Promise<PullRequestsResult>;

@@ -363,7 +363,6 @@ export const Git = {
     return out.split(/\s/)[0] || null;
   },
 
-  /** Refused by the remote when the branch no longer points at `expectedTip`. */
   async deleteRemoteBranch(dir: string, remote: string, branch: string, expectedTip: string): Promise<void> {
     const ref = `refs/heads/${branch}`;
     await git(dir, 'push', `--force-with-lease=${ref}:${expectedTip}`, remote, `:${ref}`);
