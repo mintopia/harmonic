@@ -130,6 +130,22 @@ describe('worktree-mode Tasks get a worktree of every Child Repo (#1050)', () =>
     expectNothingLeft(id);
   });
 
+  it('tells commands which repos changed, before the merge and in the post-merge-check', async () => {
+    const print = (id: string, tail: string) => ({ kind: 'local' as const, enabled: true, command: verificationCommandSchema.parse({ id, command: 'sh', args: ['-c', `printf "[%s]" "$HARMONIC_CHANGED_REPOS"; ${tail}`], timeoutSeconds: 30 }) });
+    await server.legacy.setWorkspace(workspaceId, {
+      taskPreMergeCommands: [print('pre', 'true')],
+      taskPostMergeCommands: [print('post', 'test -f feature.txt && test -f services/api/shared.txt && test -f services/web/shared.txt')],
+    });
+    const id = await run({ writeFiles: { 'feature.txt': 'work\n' } });
+    await waitState(id, 'done');
+
+    const { body } = await server.api('GET', `/api/tasks/${id}/workflow-steps`);
+    const printed = body.steps.filter((step: { action: string }) => ['run', 'command', 'post-merge-check'].includes(step.action)).map((step: { action: string; outcome: string; outputs: { stdout: string } }) => [step.action, step.outcome, step.outputs.stdout]);
+    expect(printed).toEqual([[expect.stringMatching(/^(run|command)$/), 'pass', '[.]'], ['post-merge-check', 'pass', '[.]']]);
+    await waitFor(async () => (branches(web).includes(`harmonic/task-${id}`) || branches(home).includes(`harmonic/task-${id}`) ? undefined : true));
+    expectNothingLeft(id);
+  });
+
   it('tells the agent every repo, and the Critic which ones changed since their base branch', async () => {
     await server.legacy.setWorkspace(workspaceId, {
       taskPreMergeCritics: [{ kind: 'local', enabled: true, critic: { id: 'critic-test', name: 'Test critic', issuePrompt: 'Review.', noIssuePrompt: 'Review.', harness: 'claude', model: 'stub-model', timeoutSeconds: 300 } }],

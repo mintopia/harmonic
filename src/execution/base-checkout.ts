@@ -12,7 +12,6 @@ export interface BaseCheckout {
   children: readonly { path: string; base: string }[];
 }
 
-/** Calls `run` with a temporary checkout holding every repo, detached at its base, and always removes it. */
 export async function withBaseCheckout<T>({ homeDir, homeBase, children }: BaseCheckout, run: (checkout: string) => Promise<T>): Promise<T> {
   const scratch = await mkdtemp(join(tmpdir(), 'harmonic-post-merge-'));
   const checkout = join(scratch, 'base');

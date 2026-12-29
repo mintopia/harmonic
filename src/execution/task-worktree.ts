@@ -35,7 +35,7 @@ export async function namingChildRepo<T>(path: string, operation: () => Promise<
   try {
     return await operation();
   } catch (error) {
-    if (error instanceof GitError) throw new GitError(`Child Repo ${path}: ${error.message}`, error.stderr);
+    if (error instanceof GitError && path !== HOME_REPO_PATH) throw new GitError(`Child Repo ${path}: ${error.message}`, error.stderr);
     throw error;
   }
 }

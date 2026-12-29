@@ -242,8 +242,7 @@ async function changedAmong<R extends RepoCheckout>(repos: readonly R[], changed
   const paths: string[] = [];
   await forEachYielding(repos, async (repo) => {
     assertOwnRepo(repo.path, repo.dir);
-    const hasChanged = repo.path === HOME_REPO_PATH ? await changed(repo) : await namingChildRepo(repo.path, () => changed(repo));
-    if (hasChanged) paths.push(repo.path);
+    if (await namingChildRepo(repo.path, () => changed(repo))) paths.push(repo.path);
   });
   return paths;
 }

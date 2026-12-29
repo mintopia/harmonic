@@ -1,12 +1,9 @@
 import { Git } from './git.js';
 
-export const CHANGED_REPOS_ENV = 'HARMONIC_CHANGED_REPOS';
+export const changedReposEnv = (paths: readonly string[]): Record<string, string> => ({ HARMONIC_CHANGED_REPOS: paths.join(' ') });
 
-export const changedReposEnv = (paths: readonly string[]): Record<string, string> => ({ [CHANGED_REPOS_ENV]: paths.join(' ') });
-
-/** `oid` is null for a repo that had no commits. */
-export async function changedSince(dir: string, oid: string | null): Promise<boolean> {
-  return (await Git.headOid(dir)) !== oid || (await Git.isDirty(dir));
+export async function changedSince(dir: string, baseOid: string | null): Promise<boolean> {
+  return (await Git.headOid(dir)) !== baseOid || (await Git.isDirty(dir));
 }
 
 /** Once merged, a branch has no commits its base lacks, so its merge commit is what shows it changed anything. */
