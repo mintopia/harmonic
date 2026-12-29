@@ -128,7 +128,7 @@ describe('runMergePolicy (ADR-0001, "One merge policy, everywhere")', () => {
         tmpDirs.push(wt);
         const checkout = join(wt, 'check');
         await Git.addDetachedWorktree(baseDir, checkout, mergeOid);
-        await Git.removeWorktree(baseDir, checkout);
+        await Git.removeWorktree(baseDir, checkout, { discardClones: true });
         return { pass: true, output: '' };
       }),
       escalate: vi.fn(async () => {}),

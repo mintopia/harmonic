@@ -177,7 +177,6 @@ export class WorktreeReconciler {
     return { recreated, flagged };
   }
 
-  /** Counts the Task's worktree once, however many Child Repos were missing from it. */
   private async recreateMissingChildren(workspace: ManagedWorkspace, task: ActiveTask, path: string, branch: string): Promise<{ recreated: number; flagged: number }> {
     let recreated = false;
     let flagged = false;
