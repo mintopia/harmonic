@@ -24,6 +24,7 @@ import {
   workflowStepRuns,
   type AttemptRow,
   type WorkflowStepRunRow,
+  HOME_REPO_PATH,
 } from '../../db/schema.js';
 import { eq } from 'drizzle-orm';
 import { safeSegment } from '../../archive/task-archive.js';
@@ -38,13 +39,14 @@ import type { ApiTaskListItem } from '../dto.js';
 import { escalationCauseSchema, taskClassifierSchema, taskRoutingSchema } from '../../domain/task-routing.js';
 import { attemptTimelineResponseSchema, errorResponse, idParamsSchema, costSchema, attemptUsageSchema, okResponseSchema } from '../schemas.js';
 import { listResponse, paginate, paginationQuerySchema } from '../pagination.js';
-import { diffFilesResponseSchema } from './diff.js';
+import { attemptDiffFilesResponseSchema, repoDiffsSchema } from './diff.js';
 import { deleteTaskKeepingArchive, operatorReasonSchema, recordOperatorActionBestEffort, recordOperatorActionsBestEffort, requestActor } from '../operator-inputs.js';
 import { WorkflowStepRunStore } from '../../domain/workflow-step-runs.js';
 import { resolveTaskWorkflow, resolveWorkflow } from '../../domain/workflow-assignment.js';
 import { resolveVarSources, validateVarOverrides, varOverridesSchema, varValueSchema, workspaceVarsFor } from '../../domain/workflow-vars.js';
 import { parseWorkflowRef } from '../../execution/workflow-engine.js';
 import { pinnedWorkflow, workflowStepsResponse, workflowStepsResponseSchema } from '../workflow-steps-response.js';
+import { attemptRepoDiffFiles, attemptRepoStats, type RepoDiffFile } from '../../execution/repo-diffs.js';
 import { attemptDiffFiles, attemptDiffStat } from '../../execution/worktree-diff.js';
 
 const workflowVarsResponseSchema = z.object({
@@ -280,6 +282,7 @@ const taskSchema = taskWithDepsSchema
     /** The latest Attempt's `git diff --numstat` (additions⇥deletions⇥path per line),
      * snapshotted at merging; null before then or in direct mode. */
     stat: z.string().nullable().meta({ example: '96\t0\tsrc/server/rate-limit.ts' }),
+    repoDiffs: repoDiffsSchema,
     /** The running Attempt's `startedAt`; null unless the Task is running (issue #100). */
     runStartedAt: z.number().nullable().meta({ example: 1784032020000 }),
     /** Total tool-call count of the running attempt; null unless the Task is running. */
@@ -429,6 +432,7 @@ const diffResponseSchema = z.object({
   stat: z.string().nullable().meta({
     example: '96\t0\tsrc/server/rate-limit.ts\n5\t3\tsrc/server/app.ts',
   }),
+  repos: repoDiffsSchema,
 });
 
 const filterEmpty = (value: string | readonly unknown[] | undefined): boolean =>
@@ -1427,15 +1431,17 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
       schema: {
         tags: ['Attempts'],
         description:
-          'Branch and diffstat for the review inbox (worktree-mode attempts only; other fields are null).',
+          'Branch and diffstat for the review inbox (worktree-mode attempts only; other fields are null). `repos` holds one diffstat per repo when the Task spans Child Repos.',
         params: idParamsSchema,
-        response: { 200: diffResponseSchema.describe('The attempt\'s branch and its diffstat against the base; nulls outside worktree mode.') },
+        response: { 200: diffResponseSchema.describe('The attempt\'s branch and its diffstat against the base; nulls outside worktree mode, except `repos`.') },
       },
     },
     async (req) => {
       const run = await ctx.attempts.get(req.params.id);
-      if (!isTaskAttempt(run) || !run.branch || !run.baseBranch) return { branch: null, baseBranch: null, stat: null };
+      if (!isTaskAttempt(run)) return { branch: null, baseBranch: null, stat: null, repos: null };
       const task = await ctx.tasks.get(run.taskId);
+      const repos = await attemptRepoStats(task, run);
+      if (!run.branch || !run.baseBranch) return { branch: null, baseBranch: null, stat: null, repos };
       const stat = await orFallback(
         () => attemptDiffStat(task.workingDir, run),
         {
@@ -1446,7 +1452,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
         },
         null,
       );
-      return { branch: run.branch, baseBranch: run.baseBranch, stat };
+      return { branch: run.branch, baseBranch: run.baseBranch, stat, repos };
     },
   );
 
@@ -1456,10 +1462,10 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
       schema: {
         tags: ['Attempts'],
         description:
-          'Per-file unified-diff hunks for the review pane (worktree-mode attempts only). Empty `files` outside worktree mode or when the branch/worktree is gone.',
+          'Per-file unified-diff hunks for the review pane, each with the repo that owns it. Covers worktree-mode attempts and Tasks that span Child Repos; otherwise, or when the branch/worktree is gone, `files` is empty.',
         params: idParamsSchema,
         querystring: paginationQuerySchema,
-        response: { 200: diffFilesResponseSchema.describe("The attempt's changed files with parsed +/- hunks; empty outside worktree mode.") },
+        response: { 200: attemptDiffFilesResponseSchema.describe("The attempt's changed files with parsed +/- hunks.") },
       },
     },
     async (req) => {
@@ -1468,14 +1474,14 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
       const task = await ctx.tasks.get(run.taskId);
       const { limit, offset } = req.query;
       const files = await orFallback(
-        () => attemptDiffFiles(task.workingDir, run),
+        async () => (await attemptRepoDiffFiles(task, run)) ?? (await attemptDiffFiles(task.workingDir, run)).map((file) => ({ ...file, repo: HOME_REPO_PATH })),
         {
           op: 'attempts.diffFiles',
           level: 'warn',
           notFoundIf: worktreeGone,
           context: { attemptId: run.id, taskId: run.taskId, workingDir: task.workingDir, branch: run.branch ?? undefined },
         },
-        [] as Awaited<ReturnType<typeof attemptDiffFiles>>,
+        [] as RepoDiffFile[],
       );
       const { items, total } = paginate(files, { limit, offset });
       return { files: items, total };

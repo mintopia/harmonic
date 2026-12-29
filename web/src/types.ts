@@ -765,6 +765,7 @@ export interface Task {
   branch: string | null;
   /** The latest run's `git diff --stat`, snapshotted at merging; null until then or in direct mode. */
   stat: string | null;
+  repoDiffs: RepoDiff[] | null;
   /** The running run's `startedAt`; null unless the Task is working. */
   runStartedAt: number | null;
   /** Total tool-call count of the running run; null unless the Task is working. */
@@ -932,12 +933,22 @@ export interface DiffLine {
   text: string;
 }
 
+export interface RepoDiff {
+  path: string;
+  baseBranch: string | null;
+  stat: string | null;
+}
+
 export interface DiffFile {
   path: string;
   status: 'M' | 'A' | 'D';
   additions: number;
   deletions: number;
   lines: DiffLine[];
+}
+
+export interface RepoDiffFile extends DiffFile {
+  repo: string;
 }
 
 export interface AttemptEvent {

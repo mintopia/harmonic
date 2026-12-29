@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { baselineConfig, verificationCommandSchema } from '../src/config.js';
@@ -198,6 +198,111 @@ describe('direct-mode Tasks count work in Child Repos (#1048)', () => {
       expect(prompt).not.toContain('Commit your work in every repository you change');
       expect(criticPrompts.join('\n')).toContain('JUDGE REPOS\n- `.` (the Home Repo): base branch `main`, unchanged');
     });
+
+    describe('changed files by repo (#1049)', () => {
+      const commitInBoth = {
+        writeFiles: { 'README.md': 'home\n', 'services/api/README.md': 'api one\napi two\n' },
+        commit: false,
+        gitExec: ['.', 'services/api'].flatMap((path) => [['-C', path, 'add', 'README.md'], ['-C', path, '-c', 'user.name=Agent', '-c', 'user.email=agent@example.com', 'commit', '-q', '-m', 'work']]),
+      };
+      const bothChanged = [
+        { path: '.', baseBranch: 'main', stat: '1\t0\tREADME.md' },
+        { path: 'services/api', baseBranch: 'trunk', stat: '2\t0\tREADME.md' },
+        { path: 'services/cache', baseBranch: 'cache-main', stat: '' },
+        { path: 'services/web', baseBranch: 'stable', stat: '' },
+      ];
+      const diffOf = async (id: number) => {
+        const attempt = (await server.api('GET', `/api/tasks/${id}/attempts/current`)).body;
+        const [summary, files] = await Promise.all([server.api('GET', `/api/attempts/${attempt.id}/diff`), server.api('GET', `/api/attempts/${attempt.id}/diff/files`)]);
+        return { attempt, repos: summary.body.repos, files: files.body.files as { repo: string; path: string; additions: number; lines: { text: string }[] }[] };
+      };
+
+      it('reports each repo with paths relative to it, and keeps same-path files apart', async () => {
+        const id = await run(commitInBoth);
+        const task = await waitState(server, id, 'done');
+        expect(task.repoDiffs).toEqual(bothChanged);
+
+        const { repos, files } = await diffOf(id);
+        expect(repos).toEqual(bothChanged);
+        expect(files.map(({ repo, path, additions }) => ({ repo, path, additions }))).toEqual([
+          { repo: '.', path: 'README.md', additions: 1 },
+          { repo: 'services/api', path: 'README.md', additions: 2 },
+        ]);
+        expect(files[1]!.lines.map((line) => line.text)).toContain('api two');
+      });
+
+      it('keeps a finished Task\'s diff when the live checkouts move on', async () => {
+        const id = await run(commitInBoth);
+        await waitState(server, id, 'done');
+        writeFileSync(join(fixture.children.api, 'README.md'), 'someone else\n');
+        git(fixture.children.api, 'commit', '-qam', 'later work');
+
+        const { repos, files } = await diffOf(id);
+        expect(repos).toEqual(bothChanged);
+        expect(files[1]!.additions).toBe(2);
+      });
+
+      it('shows uncommitted work in a Child Repo while the Task runs', async () => {
+        writeFileSync(join(fixture.children.api, 'tracked.txt'), 'before\n');
+        git(fixture.children.api, 'add', '-A');
+        git(fixture.children.api, 'commit', '-qm', 'tracked');
+        const id = await run({ exit: 'hang' });
+        await waitState(server, id, 'working');
+        writeFileSync(join(fixture.children.api, 'tracked.txt'), 'before\nafter\n');
+
+        const { repos, files } = await diffOf(id);
+        expect(repos[1]).toEqual({ path: 'services/api', baseBranch: 'trunk', stat: '1\t0\ttracked.txt' });
+        expect(files.map(({ repo, path }) => ({ repo, path }))).toEqual([{ repo: 'services/api', path: 'tracked.txt' }]);
+      });
+
+      it('reports a Child Repo that went missing as unreadable and still shows the others', async () => {
+        const id = await run({ exit: 'hang' });
+        await waitState(server, id, 'working');
+        rmSync(fixture.children.web, { recursive: true, force: true });
+
+        const { repos } = await diffOf(id);
+        expect(repos.map(({ path, stat }: { path: string; stat: string | null }) => [path, stat])).toEqual([['.', ''], ['services/api', ''], ['services/cache', ''], ['services/web', null]]);
+      });
+
+      it('counts the first commits of a Child Repo that had none when the Task started', async () => {
+        const fresh = fixture.children.cache;
+        rmSync(fresh, { recursive: true, force: true });
+        mkdirSync(fresh, { recursive: true });
+        git(fresh, 'init', '-q', '-b', 'cache-main');
+        const id = await run(childCommit('services/cache', 'first.txt'));
+        const task = await waitState(server, id, 'done');
+        expect(task.repoDiffs[2]).toEqual({ path: 'services/cache', baseBranch: 'cache-main', stat: '1\t0\tfirst.txt' });
+        expect((await diffOf(id)).files.map((file) => file.path)).toEqual(['first.txt']);
+      });
+
+      it('archives each repo\'s revisions and diff, and exports them', async () => {
+        git(fixture.children.api, 'remote', 'add', 'origin', 'https://user:secret@example.com/team/api.git');
+        const apiBase = git(fixture.children.api, 'rev-parse', 'HEAD');
+        const id = await run(commitInBoth);
+        await waitState(server, id, 'done');
+
+        const task = (await server.app.ctx.tasks.get(id))!;
+        const attemptDir = join((await server.app.ctx.archive.existingDir(task))!, 'attempts', '1');
+        const recorded = JSON.parse(readFileSync(join(attemptDir, 'repos.json'), 'utf8'));
+        const apiHead = git(fixture.children.api, 'rev-parse', 'HEAD');
+        expect(recorded[1]).toEqual({ path: 'services/api', baseBranch: 'trunk', baseOid: apiBase, headOid: apiHead, stat: '2\t0\tREADME.md', diff: expect.any(String) });
+        expect(recorded[2]).toMatchObject({ path: 'services/cache', stat: '', diff: null });
+        expect(readFileSync(join(attemptDir, recorded[0].diff), 'utf8')).toContain('+home');
+        expect(readFileSync(join(attemptDir, recorded[1].diff), 'utf8')).toContain('+api two');
+
+        const exports = mkdtempSync(join(tmpdir(), 'harmonic-child-export-'));
+        try {
+          await server.app.ctx.settingsStore.updateGlobal({ export: { enabled: true, directory: { path: exports } } });
+          const outcomes = await server.app.ctx.exporter.run(task, 'done');
+          const tarball = outcomes![0]!.file!;
+          const entry = (name: string) => execFileSync('tar', ['-xzOf', tarball, name], { encoding: 'utf8' });
+          expect(entry(`attempts/1/${recorded[1].diff}`)).toContain('+api two');
+          expect(JSON.parse(entry('manifest.json')).git.repos[1]).toEqual({ path: 'services/api', remoteUrl: 'https://example.com/team/api.git', baseBranch: 'trunk', startCommit: apiBase, endCommit: apiHead });
+        } finally {
+          rmSync(exports, { recursive: true, force: true });
+        }
+      });
+    });
   });
 
   describe('without Child Repos', () => {
@@ -212,6 +317,9 @@ describe('direct-mode Tasks count work in Child Repos (#1048)', () => {
       const attempt = (await server.api('GET', `/api/tasks/${id}/attempts/current`)).body;
       expect(attempt.verifiedHeadOid).toBe(git(fixture.home, 'rev-parse', 'HEAD'));
       expect(attempt.verifiedHeadOid).not.toBe(base);
+      expect((await server.api('GET', `/api/tasks/${id}`)).body).toMatchObject({ stat: null, repoDiffs: null });
+      expect((await server.api('GET', `/api/attempts/${attempt.id}/diff`)).body).toEqual({ branch: null, baseBranch: null, stat: null, repos: null });
+      expect((await server.api('GET', `/api/attempts/${attempt.id}/diff/files`)).body.files).toEqual([]);
       const prompt = criticPrompts.join('\n');
       expect(prompt).not.toMatch(/Child Repo/i);
       expect(prompt).not.toContain('separate git repositor');

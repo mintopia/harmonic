@@ -3522,6 +3522,55 @@
             ],
             "example": "96\t0\tsrc/server/rate-limit.ts"
           },
+          "repoDiffs": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "example": "services/api",
+                      "description": "The repo's path in the Working Directory; `.` is the Home Repo."
+                    },
+                    "baseBranch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "main"
+                    },
+                    "stat": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "96\t0\tsrc/server/rate-limit.ts",
+                      "description": "`git diff --numstat` of the repo: empty when unchanged, null when it could not be read."
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "baseBranch",
+                    "stat"
+                  ]
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One entry per repo when the Task spans Child Repos; null otherwise."
+          },
           "runStartedAt": {
             "anyOf": [
               {
@@ -3752,6 +3801,7 @@
           "trackerLabel",
           "branch",
           "stat",
+          "repoDiffs",
           "runStartedAt",
           "toolCount",
           "attemptId",
@@ -4552,6 +4602,55 @@
             ],
             "example": "96\t0\tsrc/server/rate-limit.ts"
           },
+          "repoDiffs": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "example": "services/api",
+                      "description": "The repo's path in the Working Directory; `.` is the Home Repo."
+                    },
+                    "baseBranch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "main"
+                    },
+                    "stat": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "96\t0\tsrc/server/rate-limit.ts",
+                      "description": "`git diff --numstat` of the repo: empty when unchanged, null when it could not be read."
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "baseBranch",
+                    "stat"
+                  ]
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One entry per repo when the Task spans Child Repos; null otherwise."
+          },
           "runStartedAt": {
             "anyOf": [
               {
@@ -4781,6 +4880,7 @@
           "trackerLabel",
           "branch",
           "stat",
+          "repoDiffs",
           "runStartedAt",
           "toolCount",
           "attemptId",
@@ -5566,6 +5666,55 @@
             ],
             "example": "96\t0\tsrc/server/rate-limit.ts"
           },
+          "repoDiffs": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "example": "services/api",
+                      "description": "The repo's path in the Working Directory; `.` is the Home Repo."
+                    },
+                    "baseBranch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "main"
+                    },
+                    "stat": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "96\t0\tsrc/server/rate-limit.ts",
+                      "description": "`git diff --numstat` of the repo: empty when unchanged, null when it could not be read."
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "baseBranch",
+                    "stat"
+                  ]
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One entry per repo when the Task spans Child Repos; null otherwise."
+          },
           "runStartedAt": {
             "anyOf": [
               {
@@ -5797,6 +5946,7 @@
           "trackerLabel",
           "branch",
           "stat",
+          "repoDiffs",
           "runStartedAt",
           "toolCount",
           "attemptId",
@@ -15062,6 +15212,56 @@
             ],
             "example": "96\t0\tsrc/server/rate-limit.ts"
           },
+          "repoDiffs": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "example": "services/api",
+                      "description": "The repo's path in the Working Directory; `.` is the Home Repo."
+                    },
+                    "baseBranch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "main"
+                    },
+                    "stat": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "96\t0\tsrc/server/rate-limit.ts",
+                      "description": "`git diff --numstat` of the repo: empty when unchanged, null when it could not be read."
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "baseBranch",
+                    "stat"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One entry per repo when the Task spans Child Repos; null otherwise."
+          },
           "runStartedAt": {
             "anyOf": [
               {
@@ -15294,6 +15494,7 @@
           "trackerLabel",
           "branch",
           "stat",
+          "repoDiffs",
           "runStartedAt",
           "toolCount",
           "attemptId",
@@ -16103,6 +16304,56 @@
             ],
             "example": "96\t0\tsrc/server/rate-limit.ts"
           },
+          "repoDiffs": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "example": "services/api",
+                      "description": "The repo's path in the Working Directory; `.` is the Home Repo."
+                    },
+                    "baseBranch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "main"
+                    },
+                    "stat": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "96\t0\tsrc/server/rate-limit.ts",
+                      "description": "`git diff --numstat` of the repo: empty when unchanged, null when it could not be read."
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "baseBranch",
+                    "stat"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One entry per repo when the Task spans Child Repos; null otherwise."
+          },
           "runStartedAt": {
             "anyOf": [
               {
@@ -16334,6 +16585,7 @@
           "trackerLabel",
           "branch",
           "stat",
+          "repoDiffs",
           "runStartedAt",
           "toolCount",
           "attemptId",
@@ -17128,6 +17380,56 @@
             ],
             "example": "96\t0\tsrc/server/rate-limit.ts"
           },
+          "repoDiffs": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "example": "services/api",
+                      "description": "The repo's path in the Working Directory; `.` is the Home Repo."
+                    },
+                    "baseBranch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "main"
+                    },
+                    "stat": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "96\t0\tsrc/server/rate-limit.ts",
+                      "description": "`git diff --numstat` of the repo: empty when unchanged, null when it could not be read."
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "baseBranch",
+                    "stat"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One entry per repo when the Task spans Child Repos; null otherwise."
+          },
           "runStartedAt": {
             "anyOf": [
               {
@@ -17361,6 +17663,7 @@
           "trackerLabel",
           "branch",
           "stat",
+          "repoDiffs",
           "runStartedAt",
           "toolCount",
           "attemptId",
@@ -26923,7 +27226,7 @@
         "tags": [
           "Attempts"
         ],
-        "description": "Branch and diffstat for the review inbox (worktree-mode attempts only; other fields are null). Key scopes: full, attempt, read.",
+        "description": "Branch and diffstat for the review inbox (worktree-mode attempts only; other fields are null). `repos` holds one diffstat per repo when the Task spans Child Repos. Key scopes: full, attempt, read.",
         "parameters": [
           {
             "schema": {
@@ -26939,7 +27242,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The attempt's branch and its diffstat against the base; nulls outside worktree mode.",
+            "description": "The attempt's branch and its diffstat against the base; nulls outside worktree mode, except `repos`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -26977,15 +27280,66 @@
                         }
                       ],
                       "example": "96\t0\tsrc/server/rate-limit.ts\n5\t3\tsrc/server/app.ts"
+                    },
+                    "repos": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "example": "services/api",
+                                "description": "The repo's path in the Working Directory; `.` is the Home Repo."
+                              },
+                              "baseBranch": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "example": "main"
+                              },
+                              "stat": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "example": "96\t0\tsrc/server/rate-limit.ts",
+                                "description": "`git diff --numstat` of the repo: empty when unchanged, null when it could not be read."
+                              }
+                            },
+                            "required": [
+                              "path",
+                              "baseBranch",
+                              "stat"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "One entry per repo when the Task spans Child Repos; null otherwise."
                     }
                   },
                   "required": [
                     "branch",
                     "baseBranch",
-                    "stat"
+                    "stat",
+                    "repos"
                   ],
                   "additionalProperties": false,
-                  "description": "The attempt's branch and its diffstat against the base; nulls outside worktree mode."
+                  "description": "The attempt's branch and its diffstat against the base; nulls outside worktree mode, except `repos`."
                 }
               }
             }
@@ -26998,7 +27352,7 @@
         "tags": [
           "Attempts"
         ],
-        "description": "Per-file unified-diff hunks for the review pane (worktree-mode attempts only). Empty `files` outside worktree mode or when the branch/worktree is gone. Key scopes: full, attempt, read.",
+        "description": "Per-file unified-diff hunks for the review pane, each with the repo that owns it. Covers worktree-mode attempts and Tasks that span Child Repos; otherwise, or when the branch/worktree is gone, `files` is empty. Key scopes: full, attempt, read.",
         "parameters": [
           {
             "schema": {
@@ -27036,7 +27390,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The attempt's changed files with parsed +/- hunks; empty outside worktree mode.",
+            "description": "The attempt's changed files with parsed +/- hunks.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27113,6 +27467,11 @@
                               ],
                               "additionalProperties": false
                             }
+                          },
+                          "repo": {
+                            "type": "string",
+                            "example": "services/api",
+                            "description": "The repo's path in the Working Directory; `.` is the Home Repo."
                           }
                         },
                         "required": [
@@ -27120,7 +27479,8 @@
                           "status",
                           "additions",
                           "deletions",
-                          "lines"
+                          "lines",
+                          "repo"
                         ],
                         "additionalProperties": false
                       }
@@ -27137,7 +27497,7 @@
                     "total"
                   ],
                   "additionalProperties": false,
-                  "description": "The attempt's changed files with parsed +/- hunks; empty outside worktree mode."
+                  "description": "The attempt's changed files with parsed +/- hunks."
                 }
               }
             }

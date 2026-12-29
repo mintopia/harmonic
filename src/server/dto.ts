@@ -9,6 +9,7 @@ import type {
   TaskRow,
   NotificationRow,
   MergeStatus,
+  AttemptRepoDiff,
 } from '../db/schema.js';
 import type { TaskWithDeps } from '../domain/tasks.js';
 import { classifierRouteOf, type AttemptClassifier, type TaskClassifier, type TaskRouting } from '../domain/task-routing.js';
@@ -429,6 +430,12 @@ export interface ApiCurrentStep {
   kind: StepRunKind;
 }
 
+export type ApiRepoDiff = Pick<AttemptRepoDiff, 'path' | 'baseBranch' | 'stat'>;
+
+export function repoDiffsToApi(repoDiffs: readonly AttemptRepoDiff[] | null | undefined): ApiRepoDiff[] | null {
+  return repoDiffs?.map(({ path, baseBranch, stat }) => ({ path, baseBranch, stat })) ?? null;
+}
+
 export type ApiTask = Omit<TaskWithDeps, 'workspaceId' | 'modelOptionOverrides' | 'isolationMode' | 'priority' | 'overrides' | 'archiveId' | 'repos' | 'workflowRequested' | 'classifierEnabled' | 'workflowRoutingUsage' | 'workflowRoutingCost' | TrackerFactColumns> & {
   workspaceId: number;
   /** Ticket-scoped Model Option overrides; empty when none. */
@@ -462,6 +469,7 @@ export type ApiTask = Omit<TaskWithDeps, 'workspaceId' | 'modelOptionOverrides' 
   branch: string | null;
   /** The latest attempt's `git diff --stat`, snapshotted at settle; null until then or in direct mode. */
   stat: string | null;
+  repoDiffs: ApiRepoDiff[] | null;
   /** The running attempt's `startedAt`; null unless the Task is running. */
   runStartedAt: number | null;
   /** Total tool-call count of the running attempt; null unless the Task is running. */
@@ -563,6 +571,7 @@ export function epicToListRow(ticket: Ticket, workspaceId: number): ApiEpicListR
     trackerLabel: null,
     branch: null,
     stat: null,
+    repoDiffs: null,
     runStartedAt: null,
     toolCount: null,
     attemptId: null,
@@ -655,6 +664,7 @@ export function taskToApiDto(
     trackerLabel: resolved.trackerLabel,
     branch: runs.at(-1)?.branch ?? null,
     stat: runs.at(-1)?.stat ?? null,
+    repoDiffs: repoDiffsToApi(runs.at(-1)?.repoDiffs),
     runStartedAt: running?.startedAt ?? null,
     toolCount: resolved.toolCount,
     attemptId: running?.id ?? null,

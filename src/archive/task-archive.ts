@@ -3,7 +3,7 @@ import { createWriteStream, type WriteStream } from 'node:fs';
 import { access, appendFile, copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
 import { basename, dirname, join, resolve, sep } from 'node:path';
-import type { TaskRow } from '../db/schema.js';
+import { HOME_REPO_PATH, type AttemptRepoDiff, type TaskRow } from '../db/schema.js';
 import { logger } from '../logger.js';
 import { yieldToEventLoop } from '../reliability/yield.js';
 import { PROMPT_INDEX_FILE, PROMPT_SEPARATOR, parsePromptSpans, promptSpanLine, readPromptSegments, type PromptSpan } from './prompt-spans.js';
@@ -193,6 +193,29 @@ export class TaskArchive {
         await appendFile(join(dir, 'operator-inputs.jsonl'), `${line}\n`);
       } catch (err) {
         warn('archive: operator input record failed', err, { taskId: task.id, action: input.action });
+      }
+    });
+  }
+
+  recordRepoDiffs(task: TaskRow, attemptNumber: number, repos: readonly AttemptRepoDiff[], diffOf: (repo: AttemptRepoDiff) => Promise<string>): Promise<void> {
+    return this.enqueue(task.id, async () => {
+      try {
+        const dir = join(await this.ensure(task), 'attempts', String(attemptNumber));
+        await rm(join(dir, 'repos'), { recursive: true, force: true });
+        await mkdir(join(dir, 'repos'), { recursive: true });
+        const recorded: (AttemptRepoDiff & { diff: string | null })[] = [];
+        for (const [index, repo] of repos.entries()) {
+          const text = await diffOf(repo).catch((err: unknown) => {
+            warn('archive: repo diff read failed', err, { taskId: task.id, repo: repo.path });
+            return '';
+          });
+          const diff = text === '' ? null : `repos/${index}-${repo.path === HOME_REPO_PATH ? 'home-repo' : safeSegment(repo.path)}.diff`;
+          if (diff) await writeFile(join(dir, diff), `${text}\n`);
+          recorded.push({ ...repo, diff });
+        }
+        await writeFile(join(dir, 'repos.json'), `${JSON.stringify(recorded, null, 2)}\n`);
+      } catch (err) {
+        warn('archive: repo diffs record failed', err, { taskId: task.id, attemptNumber });
       }
     });
   }

@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { formatCost } from '../../cost';
 import type { Attempt, AttemptSummary, AttemptUsageEvent, Task, WorkflowChosen } from '../../types';
-import { changedFilesFromNumstat } from '../../attempt-rail-model';
+import { changeSetOf, changeTotals } from '../../attempt-rail-model';
 import { sumCosts } from '../../activity-model';
 import { codeChip } from '../../ui';
 import { Icon } from '../Icon';
@@ -45,9 +45,7 @@ export function Metrics({
           : 0),
     0,
   );
-  const files = changedFilesFromNumstat(task.stat);
-  const add = files.reduce((s, f) => s + f.additions, 0);
-  const del = files.reduce((s, f) => s + f.deletions, 0);
+  const { additions: add, deletions: del } = changeTotals(changeSetOf(task.repoDiffs, task.stat));
   const diff =
     add === 0 && del === 0 ? (
       <span className="text-faint">—</span>

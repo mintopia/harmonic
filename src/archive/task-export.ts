@@ -277,6 +277,7 @@ function readme(args: {
     '| `agent-messages.json` | Agent Messages the Task sent or received, with recipients and receipts |',
     '| `archive.json` | The Archive identity and its Export history |',
     '| `attempts/<n>/steps/<pass>-<stepId>-<stepRunId>/` | Prompt, ACP updates, native transcripts and `run:` output of one step run of Attempt n |',
+    '| `attempts/<n>/repos.json`, `attempts/<n>/repos/` | Base and head revision of each repo and the diff of each changed one (Home Repo Tasks only) |',
     '',
   ].join('\n');
 }
