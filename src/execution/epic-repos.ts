@@ -9,12 +9,10 @@ import { Git } from './git.js';
 import { withRepoLock } from './repo-lock.js';
 import { childRepoPaths, childWorktree, type RecordedChildWorktree } from './task-worktree.js';
 
-/** The integration branch Harmonic cuts for an Epic, keyed by its tracker ref. */
 export function integrationBranchName(epicRef: TrackerRef): string {
   return `epic/${epicRef}`;
 }
 
-/** The inverse of {@link integrationBranchName}, or `null` for a non-Epic branch. */
 export function parseIntegrationBranch(name: string | null | undefined): TrackerRef | null {
   if (!name) return null;
   const match = /^epic\/([A-Za-z0-9._-]+)$/.exec(name);
@@ -25,11 +23,11 @@ export function parseIntegrationBranch(name: string | null | undefined): Tracker
 export interface EpicRepo {
   path: string;
   dir: string;
-  /** The branch checked out there, which the Epic branch is cut from and merges into; null on a detached HEAD. */
+  /** Null on a detached HEAD. */
   baseBranch: string | null;
 }
 
-/** Child Repos the Epic reaches. The branch itself is the record, so one switched off since it was cut still counts. */
+/** The branch is the record, so a Child Repo switched off since the cut still counts. */
 export async function epicChildRepos(homeDir: string, epicRef: TrackerRef, childPaths?: readonly string[]): Promise<EpicRepo[]> {
   const branch = integrationBranchName(epicRef);
   const repos: EpicRepo[] = [];
@@ -87,7 +85,7 @@ export async function retireChildEpicBranches(homeDir: string, epicRef: TrackerR
   });
 }
 
-/** The repo set a workflow run spans, or null when the Epic is in the Home Repo alone. */
+/** Null when the Epic is in the Home Repo alone. */
 export async function epicTaskRepos(homeDir: string, homeBase: string, children: readonly EpicRepo[]): Promise<TaskRepo[] | null> {
   if (children.length === 0) return null;
   const repos: TaskRepo[] = [];

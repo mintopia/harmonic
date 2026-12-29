@@ -142,7 +142,6 @@ async function withGitOperation<T>(
 // git refuses to commit without user.name/user.email configured.
 const IDENTITY = ['-c', 'user.name=Harmonic', '-c', 'user.email=harmonic@localhost'];
 
-/** Diff options that show a Child Repo's files at their path in the Home Repo. */
 const pathsUnder = (childPath: string | undefined): string[] => (childPath === undefined ? [] : [`--src-prefix=a/${childPath}/`, `--dst-prefix=b/${childPath}/`]);
 
 function literalPaths(paths: string[]): string[] {

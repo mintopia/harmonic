@@ -1,6 +1,6 @@
 import { repoName } from './attempt-rail-model.js';
 
-/** Mirrors `MergeStepEvent` in `src/execution/merge-policy.ts`; one observable step of a single merge.
+/** Mirrors `MergeStepEvent` in `src/execution/merge-policy.ts`.
  * `repo` ('.' for the Home Repo, else a Child Repo path) is present only on a merge across Child Repos. */
 export type MergeStepEvent = MergeStepKind & { repo?: string };
 
@@ -35,7 +35,6 @@ export interface MergeStepRow {
   label: string;
   /** Short one-line detail shown beside the label (a SHA, a count). */
   detail: string | null;
-  /** Display name of the repo this step ran in; absent unless the merge spans Child Repos. */
   repo?: string;
   /** Longer text revealed when the row is expanded — conflict paths, the full
    * escalation reason. `null` when the row has nothing more to show. */

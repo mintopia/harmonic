@@ -99,7 +99,7 @@ export type EpicRunWorkflow = (args: {
   defaultBranch: string;
   integrationBranch: string;
   verifiedHeadOid: string;
-  /** Every repo the Epic reaches with the base it merges into; null when that is the Home Repo alone. */
+  /** Null when the Epic is in the Home Repo alone. */
   repos: TaskRepo[] | null;
   guidance?: string | undefined;
   continuation?: 'continue' | 'fresh' | undefined;
@@ -544,12 +544,11 @@ export class EpicCoordinator {
   }
 }
 
-/** One repo's live integration branch, which must follow an advance of the branch checked out there. */
+/** Must follow an advance of the branch checked out in the repo. */
 export interface EpicRefreshTarget {
   ref: TrackerRef;
   workspaceId?: number | undefined;
   repoDir: string;
-  /** Set when `repoDir` is a Child Repo. */
   childPath?: string;
   defaultBranch: string;
 }
@@ -691,7 +690,6 @@ export interface RetiredEpicBranch {
   epicRef: TrackerRef;
   branch: string;
   baseBranch: string;
-  /** Set for a Child Repo. */
   repo?: string;
 }
 
