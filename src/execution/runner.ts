@@ -782,12 +782,15 @@ export class Runner {
   }
 
   private async syncEpicBranches(task: TaskRow): Promise<void> {
+    const { workspaceId } = task;
+    const epicRef = parseIntegrationBranch(task.baseBranch);
+    if (epicRef === null || workspaceId === null) return;
+    // A person may name their own branch `epic/<x>`, and that one is not Harmonic's to push.
+    if (task.origin !== 'mirrored' && (await this.taskService.epicState(workspaceId, epicRef)) === null) return;
     const events = new EpicMergeEventStore(this.asyncDb);
     await syncMemberEpicBranches(task, (await this.runsOnKubernetes(task)) ? 'publish' : 'published-only', async (step) => {
-      const epicRef = parseIntegrationBranch(step.branch);
-      if (epicRef === null || task.workspaceId === null) return;
-      await events.append(task.workspaceId, epicRef, step);
-      this.events.onEpicMergeStep?.({ workspaceId: task.workspaceId, epicRef });
+      await events.append(workspaceId, epicRef, step);
+      this.events.onEpicMergeStep?.({ workspaceId, epicRef });
     });
   }
 

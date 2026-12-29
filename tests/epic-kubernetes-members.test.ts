@@ -124,9 +124,10 @@ describe.each([
     const saved = await server.api('PUT', `/api/workflows/${name}`, { text });
     expect(saved.status, JSON.stringify(saved.body)).toBe(200);
   };
+  const memberId = async (title: string): Promise<number> => (await server.app.ctx.tasks.list({ workspaceId })).find(({ trackerTitle }) => trackerTitle === title)!.id;
   const runMember = async (title: string, workflow: string): Promise<number> => {
     await save('member', workflow);
-    const id = (await server.app.ctx.tasks.list({ workspaceId })).find(({ trackerTitle }) => trackerTitle === title)!.id;
+    const id = await memberId(title);
     const started = await server.api('POST', `/api/tasks/${id}/run`);
     expect(started.status, JSON.stringify(started.body)).toBe(201);
     return id;
@@ -290,5 +291,63 @@ describe.each([
     for (const path of repoPaths) expect(git(live(path), 'show', `${baseOf(path)}:two.txt`)).toBe('two.txt');
     expect(repoPaths.map((path) => originTip(path))).toEqual(pushed);
     expect(await branchSteps()).toEqual([]);
+  });
+
+  it('leaves the Epic unpublished when origin refuses the push, and publishes it on a later run', async () => {
+    const refusing = repoPaths.map((path) => join(upstream(path), 'hooks', 'pre-receive'));
+    for (const hook of refusing) writeFileSync(hook, '#!/bin/sh\necho "epic branches are protected" >&2\nexit 1\n', { mode: 0o755 });
+    await save('member', podMember(workIn('one.txt')));
+    const id = await memberId('First member');
+    const refused = await server.api('POST', `/api/tasks/${id}/run`);
+    expect(refused.status, JSON.stringify(refused.body)).toBeLessThan(500);
+    const task = await waitFor(async () => {
+      const current = await server.app.ctx.tasks.get(id);
+      return current.state === 'working' ? undefined : current;
+    });
+    expect(task.state).toBe('ready');
+    expect(await branchSteps()).toEqual([]);
+
+    for (const hook of refusing) rmSync(hook);
+    await done(await runMember('First member', podMember(workIn('one.txt'))));
+    expect((await branchSteps()).sort()).toEqual(repoPaths.map((path) => `branch-published ${path}`).sort());
+  });
+
+  it('escalates rather than adopting an origin branch with commits Harmonic never published', async () => {
+    const path = repoPaths.at(-1)!;
+    const theirs = join(root, 'colleague');
+    git(root, 'clone', '-q', upstream(path), theirs);
+    git(theirs, 'switch', '-q', '-c', EPIC);
+    const tip = commitFile(theirs, 'theirs.txt');
+    git(theirs, 'push', '-q', 'origin', EPIC);
+
+    const id = await memberId('First member');
+    await save('member', podMember(workIn('one.txt')));
+    await server.api('POST', `/api/tasks/${id}/run`);
+    const task = await waitFor(async () => {
+      const current = await server.app.ctx.tasks.get(id);
+      return current.state === 'escalated' ? current : undefined;
+    });
+    expect(task.escalationReason).toContain(`${EPIC}${path === '.' ? '' : ` in Child Repo ${path}`} already exists on origin`);
+    expect(originTip(path)).toBe(tip);
+    expect(git(live(path), 'ls-tree', '--name-only', EPIC)).not.toContain('theirs.txt');
+  });
+
+  it('does not publish a branch for a Task that is not an Epic Member', async () => {
+    for (const path of repoPaths) {
+      git(live(path), 'branch', 'epic/mine', baseOf(path));
+      git(live(path), 'push', '-q', 'origin', 'epic/mine');
+    }
+    const pushed = originTip('.', 'epic/mine');
+    git(home, 'switch', '-q', 'epic/mine');
+    commitFile(home, 'unpushed.txt');
+    git(home, 'switch', '-q', 'main');
+
+    await save('member', podMember('true'));
+    const created = await server.api('POST', '/api/tasks', { prompt: 'p', state: 'ready', isolationMode: 'worktree', workflow: 'member', baseBranch: 'epic/mine' });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    expect((await server.api('POST', `/api/tasks/${created.body.id}/run`)).status).toBe(201);
+    await done(created.body.id);
+    expect(git(upstream('.'), 'ls-tree', '--name-only', 'epic/mine')).not.toContain('unpushed.txt');
+    expect(git(upstream('.'), 'merge-base', '--is-ancestor', pushed, 'epic/mine')).toBe('');
   });
 });

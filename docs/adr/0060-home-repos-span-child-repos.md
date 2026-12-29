@@ -85,7 +85,9 @@ nested variant fails in three ways:
   brings the local and `origin` copies to the same commit in every repo before
   the pod starts, before a rebase step, before and after its merge, and before
   the Epic is verified and integrated. Retiring the branch deletes the `origin`
-  copy too, unless it holds commits Harmonic never merged. An Epic whose
+  copy too, unless it holds commits Harmonic never merged. If `origin` already
+  has the branch with commits Harmonic did not put there, the Member escalates
+  rather than adopting them. An Epic whose
   Members never run in Kubernetes is never pushed and its `origin` is never
   contacted. The timeline records `branch-published` and `branch-unpublished`.
 

@@ -203,7 +203,6 @@ export class EpicCoordinator {
     repoDir: string;
     git?: Pick<EpicGit, 'branchExists' | 'revParse' | 'symbolicBranch' | 'isAncestor' | 'isContentContained'>;
     runWorkflow: EpicRunWorkflow;
-    /** Pick up Member work merged on the remote copy of the integration branch. */
     syncPublished?: (epicRef: TrackerRef) => Promise<void>;
     /** Retire the integration branch after a successful integrate. */
     retire: (epicRef: TrackerRef) => Promise<void>;
@@ -321,7 +320,7 @@ export class EpicCoordinator {
       return { status: 'waiting', reason: 'default branch is detached; deferring the integrate' };
     }
 
-    const blocked = await this.syncBlock(target.ref, branch);
+    const blocked = await this.syncOrBlock(target.ref, branch);
     if (blocked) return blocked;
 
     const children = await epicChildRepos(this.repoDir, target.ref);
@@ -338,14 +337,7 @@ export class EpicCoordinator {
       return { status: 'escalated', reason: STICKY_ESCALATION_HOLD_REASON };
     }
 
-    {
-      const at = this.now();
-      const last = this.lastVerifyAttemptAt.get(target.ref);
-      if (last !== undefined && at - last < this.verifyBackoffMs) {
-        return { status: 'waiting', reason: 'whole-Epic verify+integrate backoff active; deferring this poll' };
-      }
-      this.lastVerifyAttemptAt.set(target.ref, at);
-    }
+    if (this.backingOff(target.ref)) return { status: 'waiting', reason: 'whole-Epic verify+integrate backoff active; deferring this poll' };
 
     if (await this.addNothing(unmerged, branch)) return await this.retireContained(target, branch);
 
@@ -405,7 +397,15 @@ export class EpicCoordinator {
     return { status: 'integrated', oid };
   }
 
-  private async syncBlock(epicRef: TrackerRef, branch: string): Promise<EpicIntegrateOutcome | null> {
+  private backingOff(epicRef: TrackerRef): boolean {
+    const at = this.now();
+    const last = this.lastVerifyAttemptAt.get(epicRef);
+    if (last !== undefined && at - last < this.verifyBackoffMs) return true;
+    this.lastVerifyAttemptAt.set(epicRef, at);
+    return false;
+  }
+
+  private async syncOrBlock(epicRef: TrackerRef, branch: string): Promise<EpicIntegrateOutcome | null> {
     try {
       await this.syncPublished?.(epicRef);
       return null;

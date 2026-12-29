@@ -1,6 +1,7 @@
 import { join } from 'node:path';
 import { HOME_REPO_PATH, type TaskRepo } from '../db/schema.js';
 import type { EpicBranchStep } from '../domain/epic-merge-events.js';
+import { GitError } from '../domain/errors.js';
 import { errorMessage } from '../error-handling.js';
 import { logger } from '../logger.js';
 import { forEachYielding } from '../reliability/yield.js';
@@ -16,7 +17,7 @@ const MAX_PUSH_ATTEMPTS = 5;
 
 type RecordBranchStep = (step: EpicBranchStep) => Promise<void> | void;
 
-/** `publish` also pushes an Epic branch `origin` has never had; `published-only` never contacts `origin` for one. */
+/** `publish` also pushes an integration branch `origin` has never had; `published-only` never contacts `origin` for one. */
 export type EpicSyncScope = 'publish' | 'published-only';
 
 interface EpicRepoDir {
@@ -24,10 +25,9 @@ interface EpicRepoDir {
   dir: string;
 }
 
-/** The local and `origin` copies of an Epic branch conflict, so neither can be brought up to the other. */
 export class EpicBranchDiverged extends Error {
-  constructor(branch: string, path: string, detail: string) {
-    super(`${branch}${path === HOME_REPO_PATH ? '' : ` in Child Repo ${path}`} conflicts with its copy on ${REMOTE}; merge ${REMOTE}/${branch} into ${branch} by hand, then retry.\n${detail}`);
+  constructor(message: string) {
+    super(message);
     this.name = 'EpicBranchDiverged';
   }
 }
@@ -35,41 +35,50 @@ export class EpicBranchDiverged extends Error {
 /** Kept in the repo, so it survives a restart and an `origin` branch someone else pushed is never touched. */
 const publishedRef = (branch: string): string => `refs/harmonic/published/${branch}`;
 
+const inRepo = (branch: string, path: string): string => (path === HOME_REPO_PATH ? branch : `${branch} in Child Repo ${path}`);
+
 const repoField = (path: string): { repo?: string } => (path === HOME_REPO_PATH ? {} : { repo: path });
 
-async function mergeFromOrigin({ path, dir }: EpicRepoDir, branch: string): Promise<string | null> {
+async function mergeFromOrigin({ path, dir }: EpicRepoDir, branch: string, published: boolean): Promise<string | null> {
   if ((await Git.remoteBranchTip(dir, REMOTE, branch)) === null) return null;
   const tip = await Git.fetchRemoteBranch(dir, REMOTE, branch);
   if (await Git.isAncestor(dir, branch, tip)) return tip;
+  if (!published) {
+    throw new EpicBranchDiverged(`${inRepo(branch, path)} already exists on ${REMOTE} with commits Harmonic did not put there. Merge ${REMOTE}/${branch} into ${branch}, or delete it from ${REMOTE}, then retry.`);
+  }
   const merged = await mergeIntoBase({ repoDir: dir, baseBranch: branch, branch: remoteTrackingRef(REMOTE, branch), expectedOid: tip, mode: 'merge', mutexHeld: true });
   if (merged.ok) return tip;
-  if (merged.reason === 'conflict') throw new EpicBranchDiverged(branch, path, merged.detail);
-  throw new Error(`could not bring ${branch} up to date with ${REMOTE}: ${merged.detail}`);
+  if (merged.reason === 'conflict') throw new EpicBranchDiverged(`${inRepo(branch, path)} conflicts with its copy on ${REMOTE}. Merge ${REMOTE}/${branch} into ${branch}, then retry.\n${merged.detail}`);
+  throw new GitError(`could not bring ${inRepo(branch, path)} up to date with ${REMOTE}: ${merged.detail}`, merged.detail);
 }
 
 async function syncRepo(repo: EpicRepoDir, branch: string, scope: EpicSyncScope, record: RecordBranchStep): Promise<void> {
   const { path, dir } = repo;
   const marker = publishedRef(branch);
-  const published = await Git.refExists(dir, marker);
-  if (!published && scope === 'published-only') return;
+  if (scope === 'published-only' && !(await Git.refExists(dir, marker))) return;
   if (!(await Git.branchExists(dir, branch)) || (await Git.originUrl(dir)) === null) return;
-  await withBaseCheckoutLock(dir, async () => {
+  const firstPublished = await withBaseCheckoutLock(dir, async (): Promise<string | null> => {
+    const published = await Git.refExists(dir, marker);
     for (let attempt = 1; ; attempt++) {
-      const originTip = await mergeFromOrigin(repo, branch);
+      const originTip = await mergeFromOrigin(repo, branch, published);
       const tip = await Git.revParse(dir, `refs/heads/${branch}`);
       // Recorded first, so a crash after the push still leaves the origin branch to be synced and deleted.
       await Git.setRef(dir, marker, tip);
-      if (originTip === tip) return;
+      const synced = published ? null : tip;
+      if (originTip === tip) return synced;
       const pushed = await Git.pushToRemoteBranch(dir, REMOTE, tip, branch);
-      if (pushed.ok) return;
-      const moved = (await Git.remoteBranchTip(dir, REMOTE, branch)) !== originTip;
-      if (!moved || attempt === MAX_PUSH_ATTEMPTS) throw new Error(`could not push ${branch}${path === HOME_REPO_PATH ? '' : ` in Child Repo ${path}`} to ${REMOTE}: ${pushed.detail}`);
+      if (pushed.ok) return synced;
+      const tipAfter = await Git.remoteBranchTip(dir, REMOTE, branch);
+      if (tipAfter === tip) return synced;
+      if (published && tipAfter !== originTip && attempt < MAX_PUSH_ATTEMPTS) continue;
+      if (!published) await Git.deleteRef(dir, marker);
+      throw new GitError(`could not push ${inRepo(branch, path)} to ${REMOTE}: ${pushed.detail}`, pushed.detail);
     }
   });
-  if (!published) await record({ step: 'branch-published', branch, remote: REMOTE, oid: await Git.revParse(dir, marker), ...repoField(path) });
+  if (firstPublished !== null) await record({ step: 'branch-published', branch, remote: REMOTE, oid: firstPublished, ...repoField(path) });
 }
 
-/** Brings the local and `origin` copies of the Epic branch a Member is based on to the same commit, in every repo it spans. */
+/** Brings the local and `origin` copies of the integration branch a Member is based on to the same commit, in every repo it spans. */
 export async function syncMemberEpicBranches(
   task: { workingDir: string; baseBranch: string | null; repos?: readonly TaskRepo[] | null },
   scope: EpicSyncScope,
@@ -88,7 +97,7 @@ export async function syncPublishedEpic(homeDir: string, epicRef: TrackerRef, re
 }
 
 /**
- * Deletes the `origin` copy of an Epic branch Harmonic published. Best effort: a refusal, or commits only `origin` has,
+ * Deletes the `origin` copy of an integration branch Harmonic published. Best effort: a refusal, or commits only `origin` has,
  * leaves that branch behind and never holds up retiring the local one.
  */
 export async function unpublishEpicBranch({ path, dir }: EpicRepoDir, branch: string, record: RecordBranchStep): Promise<void> {
@@ -102,7 +111,7 @@ export async function unpublishEpicBranch({ path, dir }: EpicRepoDir, branch: st
       await record({ step: 'branch-unpublished', branch, remote: REMOTE, ...repoField(path) });
     }
   } catch (error) {
-    logger.error(`could not delete ${branch}${path === HOME_REPO_PATH ? '' : ` in Child Repo ${path}`} from ${REMOTE}: ${errorMessage(error)}`);
+    logger.error(`could not delete ${inRepo(branch, path)} from ${REMOTE}: ${errorMessage(error)}`);
   }
   await Git.deleteRef(dir, marker);
 }
