@@ -34,8 +34,7 @@ interface AgentScan {
   lastTool: string | null;
   /** True once the last row is a response that called no tool: nothing is left to run until a message arrives. */
   idle: boolean;
-  /** The spawning call's `localId`, by Subagent id. */
-  spawns: Map<string, string>;
+  spawnCallByAgentId: Map<string, string>;
 }
 
 interface Descriptor {
@@ -96,7 +95,7 @@ function responseOf(row: Record<string, unknown> | null): PlannerResponse | null
 
 class AgentAcc implements LineAccumulator {
   private lastLine: string | null = null;
-  readonly scan: AgentScan = { models: {}, turns: [], contextTokens: null, lastTool: null, idle: false, spawns: new Map() };
+  readonly scan: AgentScan = { models: {}, turns: [], contextTokens: null, lastTool: null, idle: false, spawnCallByAgentId: new Map() };
   private readonly spawnCalls = new Map<number, string>();
 
   fold(line: string): void {
@@ -124,7 +123,7 @@ class AgentAcc implements LineAccumulator {
   private recordSpawn(row: Record<string, unknown>): void {
     const localId = this.spawnCalls.get(num(row.step_index));
     const agentId = localId && typeof row.content === 'string' ? /"conversationId":\s*"([^"]+)"/.exec(row.content)?.[1] : undefined;
-    if (localId && agentId) this.scan.spawns.set(agentId, localId);
+    if (localId && agentId) this.scan.spawnCallByAgentId.set(agentId, localId);
   }
 }
 
@@ -205,20 +204,19 @@ class SessionCursor {
 const callId = (lane: string, localId: string): string => `${lane}/${localId}`;
 const ROOT_LANE = 'agy';
 
-/** The tool call that spawned each Subagent, by Subagent id; its own id until the log names the call. */
-function spawnCallIds(agents: ScannedAgent[]): Map<string, string> {
+function laneByAgentId(agents: ScannedAgent[]): Map<string, string> {
   const scans = new Map(agents.map((agent) => [agent.id, agent.scan]));
   const lanes = new Map<string, string>();
   for (const { id, parentId } of agents) {
     if (parentId === null) continue;
-    const localId = scans.get(parentId)?.spawns.get(id);
+    const localId = scans.get(parentId)?.spawnCallByAgentId.get(id);
     lanes.set(id, localId ? callId(lanes.get(parentId) ?? ROOT_LANE, localId) : id);
   }
   return lanes;
 }
 
 function buildSession(rootId: string, agents: ScannedAgent[]): ParsedSession {
-  const calls = spawnCallIds(agents);
+  const lanes = laneByAgentId(agents);
   const node = ({ id, descriptor, scan }: ScannedAgent, depth: number): ProcessNode => {
     const children = agents.filter((agent) => agent.parentId === id).map((child) => node(child, depth + 1));
     const working = descriptor === null || (descriptor.alive && !scan.idle) || children.some((child) => child.status === 'active');
@@ -231,7 +229,7 @@ function buildSession(rootId: string, agents: ScannedAgent[]): ParsedSession {
       lastTool: scan.lastTool,
       status: working ? 'active' : 'inactive',
       depth,
-      toolUseId: calls.get(id) ?? null,
+      toolUseId: lanes.get(id) ?? null,
       children,
     };
   };
@@ -315,8 +313,8 @@ export const antigravityTranscript: TranscriptCollector = {
   events: transcriptEvents,
   async subagents(transcriptPath) {
     const { brain, id } = sessionOfLog(transcriptPath);
-    const calls = spawnCallIds(await new SessionCursor(brain, id).advance());
-    return [...calls].map(([agentId, parentToolUseId]) => ({ path: logFile(brain, agentId), parentToolUseId }));
+    const lanes = laneByAgentId(await new SessionCursor(brain, id).advance());
+    return [...lanes].map(([agentId, parentToolUseId]) => ({ path: logFile(brain, agentId), parentToolUseId }));
   },
   archive: {
     root: (transcriptPath) => sessionOfLog(transcriptPath).brain,
