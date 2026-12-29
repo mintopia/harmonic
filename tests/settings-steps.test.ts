@@ -207,6 +207,7 @@ describe('Integrations Work step', () => {
   const mountWork = async (resolvedSource: 'configured' | 'detected' | 'code-repository') => {
     vi.spyOn(api, 'trackerKinds').mockResolvedValue({ kinds: [] });
     vi.spyOn(api, 'trackerDetection').mockResolvedValue({ detectedTracker: null, detectedCodeRepository: null, repoDocTriageLabels: {} });
+    vi.spyOn(api, 'childRepos').mockResolvedValue({ childRepos: [] });
     const config = makeConfig();
     const workspace = makeWorkspace({
       trackerEnabled: true,

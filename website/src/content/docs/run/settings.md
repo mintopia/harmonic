@@ -187,6 +187,24 @@ have unsaved edits.
 The Code Repository can differ from the tracker, for example Jira issues with
 code on GitHub.
 
+#### Child Repos
+
+When the Workspace's Working Directory holds other git repositories in
+folders below it, the section ends with a **Child Repos** list. Each row has
+a switch, the folder path and the branch checked out there. Every Child Repo
+is on by default; switch one off and save to leave it out. Submodules, linked
+worktrees and `node_modules` are not listed. The list is hidden when there are
+none.
+
+A Child Repo that can't be used shows an **Unusable** chip, a switch that is
+off and can't be changed, and the reason:
+
+- **Not gitignored**: the Home Repo doesn't ignore the folder. Add the line
+  shown (copy it with the button) to the Working Directory's `.gitignore`;
+  Harmonic doesn't edit it for you.
+- **Detached HEAD**: the repository has no branch checked out. Check out a
+  branch in that folder.
+
 ### Triage Labels
 
 The label names your tracker uses for each role Harmonic acts on: **Ready for

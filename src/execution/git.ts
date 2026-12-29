@@ -52,6 +52,33 @@ async function git(cwd: string, ...args: string[]): Promise<string> {
   return gitEnv(cwd, {}, ...args);
 }
 
+/** Runs git and reports a non-zero exit as a result instead of an error; only failing to run git at all throws. */
+async function gitExit(cwd: string, args: string[], input?: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  const child = execFile('git', ['-C', cwd, ...args], {
+    maxBuffer: 10 * 1024 * 1024,
+    env: { ...process.env, ...NO_OPTIONAL_LOCKS },
+    timeout: GIT_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
+  });
+  return new Promise((resolve, reject) => {
+    let stdout = '';
+    let stderr = '';
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
+    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
+    child.on('error', (err) => reject(new GitError(`git ${args.join(' ')} failed: ${err.message}`, '')));
+    child.on('close', (code, signal) => {
+      if (code === null) reject(new GitError(`git ${args.join(' ')} failed: killed by ${signal}`, ''));
+      else resolve({ code, stdout, stderr });
+    });
+    child.stdin?.on('error', () => undefined);
+    child.stdin?.end(input);
+  });
+}
+
+export type ChildRepoHead = { kind: 'branch'; name: string } | { kind: 'detached' } | { kind: 'invalid' };
+
+const splitNul = (output: string): string[] => output.split('\0').filter((record) => record.length > 0);
+
 function gitRefWrite(cwd: string, ...args: string[]): Promise<string> {
   return git(cwd, ...WAIT_FOR_REF_LOCK, ...args);
 }
@@ -179,6 +206,32 @@ async function assertNoUnsavedClones(worktreePath: string): Promise<void> {
 }
 
 export const Git = {
+  /** HEAD of the repository whose git dir is `<childDir>/.git`, resolved explicitly so a broken clone never reports the enclosing repo's branch. */
+  async childRepoHead(childDir: string): Promise<ChildRepoHead> {
+    const { code, stdout } = await gitExit(childDir, [`--git-dir=${join(childDir, '.git')}`, 'symbolic-ref', '--short', '-q', 'HEAD']);
+    if (code === 0) return { kind: 'branch', name: stdout.trim() };
+    return code === 1 ? { kind: 'detached' } : { kind: 'invalid' };
+  },
+
+  /** The subset of `paths` (relative to `dir`) that `dir`'s ignore rules ignore. Exit 1 means none; any other failure throws. */
+  async ignoredPaths(dir: string, paths: readonly string[]): Promise<Set<string>> {
+    if (paths.length === 0) return new Set();
+    // The `./` stops git reading a leading `:` as pathspec magic.
+    const { code, stdout, stderr } = await gitExit(dir, ['check-ignore', '-z', '--stdin'], paths.map((path) => `./${path}\0`).join(''));
+    if (code === 1) return new Set();
+    if (code !== 0) throw new GitError(`git check-ignore failed: ${stderr.trim() || `exit code ${code}`}`, stderr);
+    return new Set(splitNul(stdout).map((path) => path.slice(2)));
+  },
+
+  /** The subset of `paths` (relative to `dir`) that `dir`'s index records as gitlinks (mode 160000). */
+  async gitlinkPaths(dir: string, paths: readonly string[]): Promise<Set<string>> {
+    if (paths.length === 0) return new Set();
+    const { code, stdout, stderr } = await gitExit(dir, ['ls-files', '--stage', '-z', '--', ...literalPaths([...paths])]);
+    if (code !== 0) throw new GitError(`git ls-files failed: ${stderr.trim() || `exit code ${code}`}`, stderr);
+    const links = splitNul(stdout).filter((record) => record.startsWith('160000 ')).map((record) => record.slice(record.indexOf('\t') + 1));
+    return new Set(links);
+  },
+
   currentBranch: (dir: string) => git(dir, 'rev-parse', '--abbrev-ref', 'HEAD'),
 
   /** Resolve a revision to its object id (e.g. a branch tip, `HEAD`). */

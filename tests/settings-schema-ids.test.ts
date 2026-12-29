@@ -95,6 +95,7 @@ function makeWorkspace(): Workspace {
     exportIncludeStates: null,
     configuredTracker: null,
     codeRepository: null,
+    disabledChildRepos: null,
     triageLabels: null,
     archiveRetentionDays: null,
     archiveRetentionMaxTotalMB: null,
