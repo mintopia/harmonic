@@ -1,7 +1,6 @@
 import { repoName } from './attempt-rail-model.js';
 
-/** Mirrors `MergeStepEvent` in `src/execution/merge-policy.ts`.
- * `repo` ('.' for the Home Repo, else a Child Repo path) is present only on a merge across Child Repos. */
+/** Mirrors `EpicMergeStep` in `src/domain/epic-merge-events.ts`. An absent `repo` means the Home Repo. */
 export type MergeStepEvent = MergeStepKind & { repo?: string };
 
 type MergeStepKind =

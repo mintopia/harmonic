@@ -85,7 +85,6 @@ export async function retireChildEpicBranches(homeDir: string, epicRef: TrackerR
   });
 }
 
-/** Null when the Epic is in the Home Repo alone. */
 export async function epicTaskRepos(homeDir: string, homeBase: string, children: readonly EpicRepo[]): Promise<TaskRepo[] | null> {
   if (children.length === 0) return null;
   const repos: TaskRepo[] = [];

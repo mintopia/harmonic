@@ -544,7 +544,6 @@ export class EpicCoordinator {
   }
 }
 
-/** Must follow an advance of the branch checked out in the repo. */
 export interface EpicRefreshTarget {
   ref: TrackerRef;
   workspaceId?: number | undefined;
@@ -987,7 +986,7 @@ export class EpicLifecycle {
     return this.leafEpicRefs.has(epicRef);
   }
 
-  /** A Child Repo can be switched on while no Member is waiting to start. */
+  /** Covers a Child Repo switched on mid-Epic when no ready Member would cut its branch. */
   private async cutLateChildBranches(epicRef: TrackerRef, branch: string): Promise<void> {
     try {
       // The Home Repo's lock keeps this from bringing back a branch that is being retired.

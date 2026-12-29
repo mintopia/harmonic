@@ -4,7 +4,7 @@ import type { MergeStepEvent } from './merge-progress-model.js';
 import type { EpicWorkflowRef, Task , TrackerRef } from './types.js';
 
 /** Mirrors `EpicBranchStep` in `src/domain/epic-merge-events.ts`; an
- * integration-branch cut observed outside a merge. `repo` is set for a Child Repo's branch only. */
+ * integration-branch cut observed outside a merge. */
 export type EpicBranchStep =
   | { step: 'branch-created'; branch: string; fromBranch: string; oid: string; repo?: string }
   | { step: 'branch-create-failed'; branch: string; fromBranch: string; error: string; repo?: string };

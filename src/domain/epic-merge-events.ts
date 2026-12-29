@@ -4,7 +4,7 @@ import type { AsyncDbHandle } from '../db/async.js';
 import { epicMergeEvents, type EpicMergeEventRow } from '../db/schema.js';
 import type { MergeStepEvent } from '../execution/merge-policy.js';
 
-/** Which repo a step ran in; absent on a Home Repo step of an Epic with no Child Repos. */
+/** An absent `repo` means the Home Repo. */
 export interface EpicStepRepo {
   repo?: string;
 }

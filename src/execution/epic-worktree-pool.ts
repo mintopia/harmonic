@@ -11,8 +11,8 @@ import { WorktreeKeptError } from './unsaved-clones.js';
 
 /**
  * Owns the deterministic `epic-<workspace>-<ref>` worktree checkouts of an
- * integration branch, with every Child Repo the Epic reaches at its usual
- * path, used by whole-Epic verification and post-merge checks.
+ * integration branch, each with a worktree of every Child Repo that has the
+ * branch, used by whole-Epic verification and post-merge checks.
  * One instance per workspace; the path is deterministic and solely owned by
  * the Epic, so a crash can leave either Git's worktree registration or its
  * directory behind — {@link acquire} reclaims either before retrying.

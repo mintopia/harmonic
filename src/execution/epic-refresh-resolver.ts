@@ -45,7 +45,7 @@ export class EpicRefreshResolver {
    * harness/model, else the Workspace/global default. Every pre-turn
    * failure returns `escalated` synchronously; the agent turn itself is
    * fire-and-forget (it must NOT hold the caller's repo lock), after which
-   * `retry` re-runs the refresh. Each repo of an Epic gets its own turn.
+   * `retry` re-runs the refresh.
    *
    * Known limitation (#382): while the turn holds `epic/<ref>` checked out, a
    * member of the same Epic merging concurrently fails git's second checkout of

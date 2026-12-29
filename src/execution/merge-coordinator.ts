@@ -126,8 +126,8 @@ export class MergeCoordinator {
   }
 
   /**
-   * Integrate an Epic's `epic/<ref>` branch into the default branch under the
-   * one merge policy. The conflict turn's harness/model is the Epic's own
+   * Integrate an Epic's `epic/<ref>` branch into the default branch, or into each
+   * repo's own base when `input.repos` is set. The conflict turn's harness/model is the Epic's own
    * Routing Label, else the Workspace/global default. Escalation is returned to the caller, which owns
    * the Epic-level escalation surface, rather than settled here.
    */
