@@ -50,11 +50,11 @@ describe('harness-adapter', () => {
       expect(adapterFor('codex').sessionModelId).toBeUndefined();
     });
 
-    it('Antigravity pins its model on new and loaded Sessions, advertises no permission mode and has no Usage Collector', () => {
+    it('Antigravity pins its model on new and loaded Sessions and advertises no permission mode', () => {
       const adapter = adapterFor('antigravity');
       expect(adapter.sessionModelId?.('gemini-4-neon-high')).toBe('gemini-4-neon-high');
       expect(adapter.sessionModelId?.('claude-opus-5-5-low')).toBe('claude-opus-5-5-low');
-      expect(adapter).toMatchObject({ commandPrefix: '/', transcript: null, usage: null, requiresUnattendedPermissionMode: false });
+      expect(adapter).toMatchObject({ commandPrefix: '/', requiresUnattendedPermissionMode: false });
       expect(adapter.permissionModes).toBeUndefined();
       expect(adapter.defaultPermissionMode).toBeUndefined();
       expect(adapter.unattendedPermissionMode(['default', 'auto'], 'auto')).toBeUndefined();

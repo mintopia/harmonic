@@ -19,18 +19,12 @@ interface ToolCall {
   args: Record<string, unknown>;
 }
 
-/** One `PLANNER_RESPONSE` row: a single model response. */
-interface Response {
+interface PlannerResponse {
   model: string;
   usage: ModelUsage;
   thinking: string | null;
   content: string | null;
   toolCalls: ToolCall[];
-}
-
-interface Spawn {
-  localId: string;
-  role: string | null;
 }
 
 interface AgentScan {
@@ -40,16 +34,15 @@ interface AgentScan {
   lastTool: string | null;
   /** True once the last row is a response that called no tool: nothing is left to run until a message arrives. */
   idle: boolean;
-  spawns: Spawn[];
+  /** The spawning call's `localId`, by Subagent id. */
+  spawns: Map<string, string>;
 }
 
 interface Descriptor {
   name: string;
-  role: string | null;
   alive: boolean;
 }
 
-/** One agent of a Session: the root (no descriptor) or a Subagent at any depth. */
 interface Agent {
   id: string;
   parentId: string | null;
@@ -85,7 +78,7 @@ function toolCallsOf(row: Record<string, unknown>): ToolCall[] {
   });
 }
 
-function responseOf(row: Record<string, unknown> | null): Response | null {
+function responseOf(row: Record<string, unknown> | null): PlannerResponse | null {
   if (row?.type !== 'PLANNER_RESPONSE') return null;
   return {
     model: text(row.model) ?? 'unknown',
@@ -103,7 +96,8 @@ function responseOf(row: Record<string, unknown> | null): Response | null {
 
 class AgentAcc implements LineAccumulator {
   private lastLine: string | null = null;
-  readonly scan: AgentScan = { models: {}, turns: [], contextTokens: null, lastTool: null, idle: false, spawns: [] };
+  readonly scan: AgentScan = { models: {}, turns: [], contextTokens: null, lastTool: null, idle: false, spawns: new Map() };
+  private readonly spawnCalls = new Map<number, string>();
 
   fold(line: string): void {
     // LineCursor folds a complete last row again once its newline arrives.
@@ -113,16 +107,24 @@ class AgentAcc implements LineAccumulator {
     this.lastLine = line;
     const response = responseOf(row);
     this.scan.idle = response !== null && response.toolCalls.length === 0;
-    if (response) this.record(response);
+    if (response) this.record(response, num(row.step_index));
+    else this.recordSpawn(row);
   }
 
-  private record({ model, usage, toolCalls }: Response): void {
+  private record({ model, usage, toolCalls }: PlannerResponse, step: number): void {
     const { scan } = this;
     addTokenCounts(scan.models, model, usage);
     scan.turns.push({ model, usage, tools: toolCalls.map((call) => call.name) });
     scan.contextTokens = usage.inputTokens + usage.cacheReadTokens;
     scan.lastTool = toolCalls.at(-1)?.name ?? scan.lastTool;
-    for (const { localId, name, args } of toolCalls) if (name === SPAWN_TOOL) scan.spawns.push({ localId, role: text(args.Role) });
+    // Results follow their response in call order, one step each.
+    for (const [index, { localId, name }] of toolCalls.entries()) if (name === SPAWN_TOOL) this.spawnCalls.set(step + 1 + index, localId);
+  }
+
+  private recordSpawn(row: Record<string, unknown>): void {
+    const localId = this.spawnCalls.get(num(row.step_index));
+    const agentId = localId && typeof row.content === 'string' ? /"conversationId":\s*"([^"]+)"/.exec(row.content)?.[1] : undefined;
+    if (localId && agentId) this.scan.spawns.set(agentId, localId);
   }
 }
 
@@ -135,8 +137,7 @@ const logFile = (brain: string, id: string): string => join(brain, id, '.system_
 const descriptorDir = (brain: string, id: string): string => join(brain, id, '.system_generated', 'subagents');
 const descriptorFile = (brain: string, agent: { id: string; parentId: string }): string => join(descriptorDir(brain, agent.parentId), `${agent.id}.json`);
 
-/** The brain directory and Session id a log path belongs to; the inverse of {@link logFile}. */
-function locate(transcriptPath: string): { brain: string; id: string } {
+function sessionOfLog(transcriptPath: string): { brain: string; id: string } {
   const session = dirname(dirname(dirname(transcriptPath)));
   return { brain: dirname(session), id: basename(session) };
 }
@@ -148,14 +149,13 @@ function parseDescriptor(raw: string): Descriptor {
   const { role, typeName } = asRecord(record?.subagentDescriptor) ?? {};
   return {
     name: text(role) ?? text(typeName) ?? 'subagent',
-    role: text(role),
     alive: record?.state !== 'SUBAGENT_STATE_KILLED',
   };
 }
 
 const rootAgent = (id: string): Agent => ({ id, parentId: null, descriptor: null });
 
-/** Every agent of a Session, parents first. `agents` grows while it is walked, and ids are unique, so a descriptor loop ends. */
+// Both walks visit agents added to the map mid-loop, so parents come first and a descriptor loop ends.
 function findAgentsSync(brain: string, rootId: string): Agent[] {
   const agents = new Map([[rootId, rootAgent(rootId)]]);
   for (const { id: parentId } of agents.values()) {
@@ -182,7 +182,6 @@ async function findAgents(brain: string, rootId: string): Promise<Agent[]> {
   return [...agents.values()];
 }
 
-/** Reads a Session's logs incrementally: each `advance` folds only the bytes added since the last. */
 class SessionCursor {
   private readonly cursors = new Map<string, LineCursor<AgentAcc>>();
 
@@ -206,20 +205,14 @@ class SessionCursor {
 const callId = (lane: string, localId: string): string => `${lane}/${localId}`;
 const ROOT_LANE = 'agy';
 
-/**
- * The tool call that spawned each Subagent, by Subagent id. The descriptor's
- * `spawnStepIndex` is the same for every Subagent spawned in parallel, so the
- * role joins them; one that matches no call keeps its own id.
- */
+/** The tool call that spawned each Subagent, by Subagent id; its own id until the log names the call. */
 function spawnCallIds(agents: ScannedAgent[]): Map<string, string> {
-  const unclaimed = new Map(agents.map((agent) => [agent.id, [...agent.scan.spawns]]));
+  const scans = new Map(agents.map((agent) => [agent.id, agent.scan]));
   const lanes = new Map<string, string>();
-  for (const { id, parentId, descriptor } of agents) {
+  for (const { id, parentId } of agents) {
     if (parentId === null) continue;
-    const spawns = unclaimed.get(parentId) ?? [];
-    const match = descriptor?.role ? spawns.findIndex((spawn) => spawn.role === descriptor.role) : -1;
-    const [spawn] = match >= 0 ? spawns.splice(match, 1) : [];
-    lanes.set(id, spawn ? callId(lanes.get(parentId) ?? ROOT_LANE, spawn.localId) : id);
+    const localId = scans.get(parentId)?.spawns.get(id);
+    lanes.set(id, localId ? callId(lanes.get(parentId) ?? ROOT_LANE, localId) : id);
   }
   return lanes;
 }
@@ -321,14 +314,14 @@ function transcriptEvents(entry: unknown, firstId: number, parentToolUseId?: str
 export const antigravityTranscript: TranscriptCollector = {
   events: transcriptEvents,
   async subagents(transcriptPath) {
-    const { brain, id } = locate(transcriptPath);
+    const { brain, id } = sessionOfLog(transcriptPath);
     const calls = spawnCallIds(await new SessionCursor(brain, id).advance());
     return [...calls].map(([agentId, parentToolUseId]) => ({ path: logFile(brain, agentId), parentToolUseId }));
   },
   archive: {
-    root: (transcriptPath) => locate(transcriptPath).brain,
+    root: (transcriptPath) => sessionOfLog(transcriptPath).brain,
     async files(transcriptPath) {
-      const { brain, id } = locate(transcriptPath);
+      const { brain, id } = sessionOfLog(transcriptPath);
       const agents = await findAgents(brain, id);
       return agents.flatMap((agent) => [
         ...(agent.parentId === null ? [] : [descriptorFile(brain, { id: agent.id, parentId: agent.parentId })]),

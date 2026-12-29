@@ -18,15 +18,17 @@ function parentToolUseId(event: AttemptLogEvent): string | undefined {
   return typeof id === 'string' ? id : undefined;
 }
 
+const SPAWN_TOOLS = ['Agent', 'Task', 'invoke_subagent'];
+
 function spawnLabel(event: AttemptLogEvent): string | undefined {
   const payload = event.payload;
   if (payload.sessionUpdate !== 'tool_call' || typeof payload.toolCallId !== 'string') return undefined;
 
   const metadata = record(record(payload._meta)?.claudeCode);
   const type = metadata?.toolName ?? payload.kind;
-  if (type !== 'Agent' && type !== 'Task' && type !== 'invoke_subagent') return undefined;
+  if (typeof type !== 'string' || !SPAWN_TOOLS.includes(type)) return undefined;
   // The title is `<tool> <target>`; the target alone names the spawn.
-  const name = typeof payload.title === 'string' ? payload.title.replace(/^(Agent|Task|invoke_subagent)\b\s*/, '').trim() : '';
+  const name = typeof payload.title === 'string' ? payload.title.replace(new RegExp(`^(${SPAWN_TOOLS.join('|')})\\b\\s*`), '').trim() : '';
   return name || type;
 }
 

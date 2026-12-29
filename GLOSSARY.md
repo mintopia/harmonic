@@ -954,8 +954,8 @@ _Avoid_: root process (fine inside Process-Tree internals; the UI term is Agent)
 **Subagent**:
 A nested agent a Harness spawns within an Attempt or Conversation — itself a
 token-spending session with its own model and Usage. Discovered from the
-Harness's native logs; its Usage rolls up into the parent's. Claude and
-Copilot spawn them; Codex does not.
+Harness's native logs; its Usage rolls up into the parent's. Claude,
+Codex, Copilot and Antigravity spawn them.
 _Avoid_: helper, child task
 
 **Process Tree**:

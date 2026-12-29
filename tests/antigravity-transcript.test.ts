@@ -10,11 +10,9 @@ import { baselineConfig } from '../src/config.js';
 
 // Recorded from `agy` 1.6.5 over ACP, with paths and hook output replaced.
 const BRAIN = fileURLToPath(new URL('fixtures/antigravity-brain', import.meta.url));
-/** root -> Outer Helper -> Inner Helper, then a second turn on the warm Session. */
 const NESTED = '26f90767-4f68-48e8-a118-c2c6b08fc0ec';
 const OUTER = 'e48df0e7-be4c-4077-a7bc-da575702c6a3';
 const INNER = 'a01a6fa0-de71-4183-85cb-e4a48b26eaf8';
-/** root -> Line Checker, with a write, a command and truncated arguments. */
 const TOOLS = '0020bc21-878f-4c7f-82a7-638d0d897f74';
 const CHECKER = '50bb47f1-f4a2-414c-a902-13b8e6f93d5b';
 
@@ -174,6 +172,27 @@ describe('Antigravity transcript', () => {
     expect(lane(spawn('Inner Helper').toolCallId).map((payload) => payload.title ?? payload.content.text.trim())).toEqual([`send_message ok`, 'ok']);
     const [outer] = parse(BRAIN, NESTED)!.tree.children;
     expect(outer!.toolUseId).toBe(spawn('Outer Helper').toolCallId);
+  });
+
+  it('keeps Subagents that share a role under their own calls', async () => {
+    const brain = emptyBrain();
+    const row = (id: string, entry: Record<string, unknown>) => {
+      mkdirSync(join(logOf(brain, id), '..'), { recursive: true });
+      appendFileSync(logOf(brain, id), `${JSON.stringify(entry)}\n`);
+    };
+    const spawn = { name: 'invoke_subagent', args: { Role: '"Helper"' } };
+    row('main', { step_index: 0, type: 'PLANNER_RESPONSE', model: 'm', tool_calls: [spawn, spawn] });
+    for (const [index, id] of ['z', 'a'].entries()) {
+      row('main', { step_index: index + 1, type: 'GENERIC', content: `Created the following subagent:\n{\n  "conversationId":  "${id}"\n}` });
+      mkdirSync(join(descriptorOf(brain, 'main', id), '..'), { recursive: true });
+      writeFileSync(descriptorOf(brain, 'main', id), JSON.stringify({ subagentDescriptor: { role: 'Helper' } }));
+      row(id, { step_index: 0, type: 'PLANNER_RESPONSE', model: 'm', content: `from ${id}` });
+    }
+    const log = await read(logOf(brain, 'main'));
+    const events = log.status === 'available' ? log.events.map((event) => event.payload as Record<string, any>) : [];
+    const [first, second] = events.filter((payload) => payload.sessionUpdate === 'tool_call').map((payload) => payload.toolCallId);
+    const lane = (id: string) => events.find((payload) => payload._meta?.claudeCode?.parentToolUseId === id)?.content.text.trim();
+    expect([lane(first), lane(second)]).toEqual(['from z', 'from a']);
   });
 
   it('lists every file the Archive needs', async () => {

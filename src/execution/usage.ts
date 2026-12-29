@@ -138,13 +138,15 @@ export interface CollectUsageInput {
  * "unavailable", never a fake zero.
  */
 export function collectUsage(input: CollectUsageInput): AttemptUsage | null {
+  return usageFromSession(
+    input,
+    adapterFor(input.harnessId).usage?.parse?.({ sessionLogDir: input.harness.sessionLogDir, cwd: input.cwd, sessionId: input.sessionId }) ?? null,
+  );
+}
+
+function usageFromSession(input: CollectUsageInput, parsed: ParsedSession | null): AttemptUsage | null {
   const collector = adapterFor(input.harnessId).usage;
   const acpTotals = totalsFromAcp(input.promptResult?.usage);
-  const parsed = collector?.parse?.({
-    sessionLogDir: input.harness.sessionLogDir,
-    cwd: input.cwd,
-    sessionId: input.sessionId,
-  });
 
   const hasSubagents = (parsed?.tree.children.length ?? 0) > 0;
   const models = selectModels(input, parsed, hasSubagents);
@@ -423,8 +425,11 @@ export async function collectUsageWithRetry(
   retry: { timeoutMs: number; intervalMs: number } = { timeoutMs: 2000, intervalMs: 100 },
 ): Promise<AttemptUsage | null> {
   const deadline = Date.now() + retry.timeoutMs;
+  const { sessionId, cwd } = input;
+  // A fresh tail reader reads the whole Session but yields between files, unlike `parse`.
+  const reader = sessionId ? adapterFor(input.harnessId).usage?.createTailReader?.({ sessionLogDir: input.harness.sessionLogDir, cwd, sessionId }) : undefined;
   for (;;) {
-    const usage = collectUsage(input);
+    const usage = reader ? usageFromSession(input, await reader.sample()) : collectUsage(input);
     if (usage && Object.keys(usage.models).length > 0) return usage;
     const file = sessionLogFile(input);
     if (!file || !existsSync(file) || Date.now() >= deadline) return usage;

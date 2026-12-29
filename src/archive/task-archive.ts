@@ -156,7 +156,6 @@ class AppendFile {
   }
 }
 
-/** Where a native transcript sits under an Archive's `native` directory. */
 function archivedName(harness: string, transcriptPath: string): string {
   const layout = adapterFor(harness).transcript?.archive;
   return layout ? relative(layout.root(transcriptPath), transcriptPath) : basename(transcriptPath);
