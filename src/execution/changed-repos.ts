@@ -1,10 +1,10 @@
-import { Git } from './git.js';
+import { Git, remoteTrackingRef } from './git.js';
 
 export const changedReposEnv = (paths: readonly string[]): Record<string, string> => ({ HARMONIC_CHANGED_REPOS: paths.join(' ') });
 
 /** A pod's work forks from the remote base, which the local one may lag behind. */
 export async function baseRefs(dir: string, baseBranch: string, ranInPod: boolean): Promise<string[]> {
-  const remote = `refs/remotes/origin/${baseBranch}`;
+  const remote = remoteTrackingRef('origin', baseBranch);
   return ranInPod && (await Git.refExists(dir, remote)) ? [baseBranch, remote] : [baseBranch];
 }
 

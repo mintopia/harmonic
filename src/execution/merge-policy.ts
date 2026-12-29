@@ -1,4 +1,4 @@
-import { Git } from './git.js';
+import { Git, remoteTrackingRef } from './git.js';
 import { withEphemeralMergeWorktree } from './ephemeral-merge-worktree.js';
 import { inLockOrder, withBaseCheckoutLock } from './repo-lock.js';
 import { captureDirtyPaths, syncBaseCheckout } from './base-checkout-sync.js';
@@ -194,7 +194,7 @@ const readBaseTip = ({ baseDir, baseBranch, remote }: MergePolicyInput): Promise
   remote === undefined ? Git.revParse(baseDir, baseBranch) : Git.fetchRemoteBranch(baseDir, remote, baseBranch);
 
 async function criticalSection(input: MergePolicyInput, deps: MergeBuildDeps): Promise<{ kind: 'checked'; mergeOid: string } | MergeBuildFailure> {
-  const merge = await Git.mergeNoFf(input.baseDir, input.remote === undefined ? input.taskBranch : `refs/remotes/${input.remote}/${input.taskBranch}`);
+  const merge = await Git.mergeNoFf(input.baseDir, input.remote === undefined ? input.taskBranch : remoteTrackingRef(input.remote, input.taskBranch));
   if (!merge.ok && !merge.conflict) throw new MergeRefused(merge.detail);
   const started: { mergeOid: string } | { conflict: true; paths: string[]; rawOutput: string } = merge.ok
     ? { mergeOid: merge.mergeOid }
@@ -264,9 +264,9 @@ async function pushToRemote(merge: BuiltMerge, remote: string, deps: MergeBuildD
     const pushed = await Git.pushToRemoteBranch(input.baseDir, remote, mergeOid, input.baseBranch);
     if (!pushed.ok) {
       const tipAfter = await readBaseTip(input).catch(() => tip);
-      const landedAnyway = await Git.isAncestor(input.baseDir, tipAfter, mergeOid);
-      if (!landedAnyway && tipAfter === tip) return { kind: 'write-failed', detail: pushed.detail };
-      if (!landedAnyway) {
+      const alreadyPushed = await Git.isAncestor(input.baseDir, tipAfter, mergeOid);
+      if (!alreadyPushed && tipAfter === tip) return { kind: 'write-failed', detail: pushed.detail };
+      if (!alreadyPushed) {
         logger.warn('merge: remote base moved before the push; reconciling onto it', { 'merge.repo': input.baseDir, 'merge.base_branch': input.baseBranch, 'merge.attempt': attempt });
         continue;
       }

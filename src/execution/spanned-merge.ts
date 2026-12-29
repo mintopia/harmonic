@@ -4,7 +4,7 @@ import { errorMessage } from '../error-handling.js';
 import { forEachYielding } from '../reliability/yield.js';
 import { finishInterruptedSync } from './base-checkout-sync.js';
 import type { MergeIntoBaseOutcome } from './branch-merge.js';
-import { Git } from './git.js';
+import { Git, remoteTrackingRef } from './git.js';
 import {
   buildMerge,
   MergeRefused,
@@ -130,7 +130,7 @@ class SpannedMerge {
     return {
       ok: true,
       mode: 'cas',
-      oid: await Git.revParse(homeDir, remote === undefined ? homeBase : `refs/remotes/${remote}/${homeBase}`),
+      oid: await Git.revParse(homeDir, remote === undefined ? homeBase : remoteTrackingRef(remote, homeBase)),
       baseBranch: homeBase,
       branch,
       repos: [...this.mergedEarlier, ...this.mergedNow].map(({ path, baseBranch }) => ({ path, baseBranch })),

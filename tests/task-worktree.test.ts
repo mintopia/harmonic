@@ -334,7 +334,7 @@ describe('a Task worktree of a Home Repo (#1050)', () => {
     expect(failures.join()).toContain(`these Child Repos have commits that are not on ${branch}: services/api`);
   });
 
-  it('refuses to merge Child Repo commits when the workflow also uses a pod', async () => {
+  it('pushes local Child Repo commits before the merge when the workflow also uses a pod', async () => {
     await provision();
     for (const [name, repo, base] of [['home', home, 'main'], ['api', api, 'trunk'], ['web', web, 'stable']] as const) {
       const origin = join(dir, `${name}-origin.git`);
@@ -342,12 +342,13 @@ describe('a Task worktree of a Home Repo (#1050)', () => {
       git(repo, 'remote', 'add', 'origin', origin);
       git(repo, 'push', '-q', 'origin', base);
     }
-    commitFile(join(path, API), 'feature.txt', 'work\n');
+    const tip = commitFile(join(path, API), 'feature.txt', 'work\n');
     const merged: string[] = [];
     const failures: string[] = [];
     await engine('  - id: remote\n    if: "false"\n    run: "true"\n    runs_on: cluster\n  - id: publish\n    uses: merge\n', merged, failures).run(task, await attempts.get(run.id));
-    expect(merged).toEqual([]);
-    expect(failures.join()).toContain('services/api (1 commit)');
+    expect(failures).toEqual([]);
+    expect(merged).toEqual(['home']);
+    expect(git(join(dir, 'api-origin.git'), 'rev-parse', branch)).toBe(tip);
   });
 
   it('publishes when no Child Repo has commits, even after its base moved', async () => {

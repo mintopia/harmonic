@@ -221,6 +221,8 @@ async function deregisterWorktree(dir: string, worktreePath: string): Promise<vo
   await git(dir, 'worktree', 'remove', '--force', '--force', worktreePath);
 }
 
+export const remoteTrackingRef = (remote: string, branch: string): string => `refs/remotes/${remote}/${branch}`;
+
 export const Git = {
   /** HEAD of the repository whose git dir is `<childDir>/.git`, resolved explicitly so a broken clone never reports the enclosing repo's branch. */
   async childRepoHead(childDir: string): Promise<ChildRepoHead> {
@@ -334,7 +336,7 @@ export const Git = {
 
   /** Fetch `branch` from `remote` into `refs/remotes/<remote>/<branch>` and return its tip oid. */
   async fetchRemoteBranch(dir: string, remote: string, branch: string): Promise<string> {
-    const tracking = `refs/remotes/${remote}/${branch}`;
+    const tracking = remoteTrackingRef(remote, branch);
     await git(dir, 'fetch', '--no-tags', remote, `+refs/heads/${branch}:${tracking}`);
     return Git.revParse(dir, tracking);
   },
