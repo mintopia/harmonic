@@ -81,7 +81,8 @@ can't be changed. The row says why, and how to fix it:
 - **Changed files.** The Ticket page groups the changed files by repo.
 - **Merging.** Every changed repo merges, or none does. Unchanged repos are
   skipped. If one merge can't be built, nothing is published, and the ticket
-  escalates and names the repo. See
+  escalates and names the repo. An interruption while publishing is the one
+  exception, covered in [Limits](#limits). See
   [Review & merge](/work/reviewing-and-merging/#completion-and-merging).
 - **Direct mode.** The agent works in the live checkouts of the Home Repo and
   each Child Repo. Its commits go straight onto each checked-out branch. See
@@ -98,7 +99,9 @@ you.
 
 An Epic creates an `epic/<ref>` branch in every switched-on repo. Members merge
 into it. The whole Epic is verified with every repo present, then merged into
-every repo it changed, or into none. See [Epics](/work/epics/).
+every repo it changed, or into none, with the same exception as a ticket. A
+Child Repo you switch on while the Epic is running gets its branch on the next
+tracker poll. See [Epics](/work/epics/).
 
 ## Run a command in each changed repo
 
@@ -138,8 +141,8 @@ these scripts go.
 - **Nested layout only.** Clones must sit inside the Working directory. A clone
   next to the Home Repo, outside its folder, is not picked up.
 - **Kubernetes execution.** Each Child Repo needs an `origin` on the same host
-  as the Home Repo's. Otherwise the ticket doesn't start, and it names the Child
-  Repo.
+  as the Home Repo's. Otherwise the ticket escalates before the agent runs, and
+  the reason names the Child Repo. Move its remote, or switch it off.
 - **Publishing is not one step.** Harmonic builds every merge before it moves
   any base branch. Git can't update several repos at once, though. If publishing
   is interrupted, some repos can be merged and others not until a retry finishes
