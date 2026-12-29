@@ -14,11 +14,11 @@ export const gitStatusEntrySchema = z.object({
 });
 export type GitStatusEntry = z.infer<typeof gitStatusEntrySchema>;
 
-export const gitStatusSchema = z.object({
-  entries: z.array(gitStatusEntrySchema),
-});
-
-export type GitStatus = z.infer<typeof gitStatusSchema>;
+export interface GitStatus {
+  /** Null when HEAD is detached. */
+  branch: string | null;
+  entries: GitStatusEntry[];
+}
 type GitStatusCode = z.infer<typeof gitStatusCodeSchema>;
 
 function statusCode(value: string | undefined): GitStatusCode {
@@ -35,12 +35,20 @@ function pathAfterFields(record: string, fields: number): string {
   return record.slice(offset);
 }
 
+const BRANCH_HEADER = '# branch.head ';
+
 export function parseGitStatus(output: string): GitStatus {
-  const entries: GitStatus['entries'] = [];
+  let branch: string | null = null;
+  const entries: GitStatusEntry[] = [];
   const records = output.split('\0');
   for (let index = 0; index < records.length; index += 1) {
     const record = records[index];
     if (!record) continue;
+    if (record.startsWith(BRANCH_HEADER)) {
+      const head = record.slice(BRANCH_HEADER.length);
+      branch = head === '(detached)' ? null : head;
+      continue;
+    }
     if (record.startsWith('1 ')) {
       entries.push({ path: pathAfterFields(record, 8), indexStatus: statusCode(record[2]), worktreeStatus: statusCode(record[3]) });
       continue;
@@ -56,12 +64,12 @@ export function parseGitStatus(output: string): GitStatus {
     }
     if (record.startsWith('? ')) entries.push({ path: record.slice(2), indexStatus: '?', worktreeStatus: '?' });
   }
-  return { entries };
+  return { branch, entries };
 }
 
 export async function readGitStatus(root: string): Promise<GitStatus> {
   try {
-    const { stdout } = await execFileAsync('git', ['-C', root, 'status', '--porcelain=v2', '-z'], {
+    const { stdout } = await execFileAsync('git', ['-C', root, 'status', '--porcelain=v2', '--branch', '-z'], {
       maxBuffer: 10 * 1024 * 1024,
       timeout: 120_000,
       killSignal: 'SIGKILL',

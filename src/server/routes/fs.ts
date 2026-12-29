@@ -3,10 +3,11 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import { Git } from '../../execution/git.js';
 import { browseDirectory, fsListingSchema } from '../../domain/fs-browse.js';
-import { gitStatusSchema, readGitStatus } from '../../domain/git-status.js';
 import { createWorkspaceEntry, deleteWorkspaceEntry, listWorkspaceFiles, moveWorkspaceEntry, readWorkspaceFile, resolveWorkspacePath, streamWorkspaceFile, workspaceFileEntrySchema, workspaceFileListingSchema, workspaceFileSchema, workspaceFileWriteSchema, writeWorkspaceFile } from '../../domain/workspace-files.js';
 import { diffFileSchema, parseUnifiedDiff } from '../../domain/unified-diff.js';
 import { logger } from '../../logger.js';
+import { WORKING_DIRECTORY } from '../../repository/child-repos.js';
+import { applyToOwningRepos, commitInRepo, readWorkspaceGitStatus, repoPathSchema, workspaceFileDiff, workspaceGitStatusSchema } from '../../repository/workspace-git.js';
 import type { TrackingContext } from '../app.js';
 import { errorResponse } from '../schemas.js';
 
@@ -35,6 +36,7 @@ const gitPathsBodySchema = z.object({
 const gitCommitBodySchema = z.object({
   workspaceId: z.number().int().positive(),
   message: z.string().trim().min(1).max(10_000),
+  repo: repoPathSchema.default(WORKING_DIRECTORY),
 });
 
 const gitMutationResponseSchema = z.object({ ok: z.literal(true) });
@@ -194,78 +196,78 @@ export async function fsRoutes(fastify: FastifyInstance, ctx: Pick<TrackingConte
   app.get('/git/status', {
     schema: {
       tags: ['Filesystem'],
-      description: 'Read the Workspace Git status without changing its working directory or index.',
+      description: 'Read the Git status of the Workspace repo and every usable Child Repo, switched on for Tasks or not, without changing a working directory or index.',
       querystring: z.object({ workspaceId: z.coerce.number().int().positive() }),
-      response: { 200: gitStatusSchema.describe('Git status entries from porcelain v2 output.') },
+      response: { 200: workspaceGitStatusSchema.describe('The repos and their changed paths.') },
     },
   }, async (req) => {
     const workspace = await ctx.workspaces.get(req.query.workspaceId);
-    return readGitStatus(workspace.workingDir);
+    return readWorkspaceGitStatus(workspace.workingDir);
   });
 
   app.get('/git/diff', {
     schema: {
       tags: ['Filesystem'],
-      description: 'Unified diff of one working-directory path (staged + unstaged vs HEAD; an untracked file reads as all-added).',
+      description: 'Unified diff of one working-directory path (staged + unstaged vs the HEAD of the repo that owns it; an untracked file reads as all-added).',
       querystring: z.object({ workspaceId: z.coerce.number().int().positive(), path: relativePath }),
       response: { 200: z.object({ file: diffFileSchema.nullable() }).describe('The parsed per-file diff, or null when there is no textual diff.'), 400: errorResponse('Invalid path.'), 404: errorResponse('Workspace or path not found.') },
     },
   }, async (req) => {
     const workspace = await ctx.workspaces.get(req.query.workspaceId);
     const relPath = await resolveWorkspacePath(workspace.workingDir, req.query.path);
-    const raw = await Git.workspaceDiff(workspace.workingDir, relPath);
+    const raw = await workspaceFileDiff(workspace.workingDir, relPath);
     return { file: parseUnifiedDiff(raw)[0] ?? null };
   });
 
   app.post('/git/stage', {
     schema: {
       tags: ['Filesystem'],
-      description: 'Stage selected paths in a Workspace Git repository.',
+      description: 'Stage selected paths, each in the Git repository that owns it.',
       body: gitPathsBodySchema,
       response: { 200: gitMutationResponseSchema.describe('The selected paths are staged.') },
     },
   }, async (req) => {
     const workspace = await ctx.workspaces.get(req.body.workspaceId);
-    await Git.stage(workspace.workingDir, req.body.paths);
+    await applyToOwningRepos(workspace.workingDir, req.body.paths, Git.stage);
     return gitMutationResponse;
   });
 
   app.post('/git/unstage', {
     schema: {
       tags: ['Filesystem'],
-      description: 'Unstage selected paths in a Workspace Git repository.',
+      description: 'Unstage selected paths, each in the Git repository that owns it.',
       body: gitPathsBodySchema,
       response: { 200: gitMutationResponseSchema.describe('The selected paths are unstaged.') },
     },
   }, async (req) => {
     const workspace = await ctx.workspaces.get(req.body.workspaceId);
-    await Git.unstage(workspace.workingDir, req.body.paths);
+    await applyToOwningRepos(workspace.workingDir, req.body.paths, Git.unstage);
     return gitMutationResponse;
   });
 
   app.post('/git/discard', {
     schema: {
       tags: ['Filesystem'],
-      description: 'Discard selected tracked or untracked paths in a Workspace Git repository.',
+      description: 'Discard selected tracked or untracked paths, each in the Git repository that owns it.',
       body: gitPathsBodySchema,
       response: { 200: gitMutationResponseSchema.describe('The selected changes are discarded.') },
     },
   }, async (req) => {
     const workspace = await ctx.workspaces.get(req.body.workspaceId);
-    await Git.discard(workspace.workingDir, req.body.paths);
+    await applyToOwningRepos(workspace.workingDir, req.body.paths, Git.discard);
     return gitMutationResponse;
   });
 
   app.post('/git/commit', {
     schema: {
       tags: ['Filesystem'],
-      description: 'Commit the staged changes in a Workspace Git repository.',
+      description: 'Commit the staged changes of one repo: the Workspace repo by default, or a usable Child Repo.',
       body: gitCommitBodySchema,
-      response: { 200: gitMutationResponseSchema.describe('The staged changes are committed.') },
+      response: { 200: gitMutationResponseSchema.describe('The staged changes are committed.'), 400: errorResponse('`repo` is not a usable Child Repo.') },
     },
   }, async (req) => {
     const workspace = await ctx.workspaces.get(req.body.workspaceId);
-    await Git.commit(workspace.workingDir, req.body.message);
+    await commitInRepo(workspace.workingDir, req.body.repo, req.body.message);
     return gitMutationResponse;
   });
 }

@@ -578,15 +578,15 @@ export const Git = {
     }),
 
   /** Unified diff for one working-directory path: staged + unstaged changes
-   * against HEAD, falling back to an all-added diff for an untracked file. */
+   * against HEAD, falling back to an all-added diff for a file HEAD cannot be
+   * compared with: untracked, or in a repo with no commits. */
   async workspaceDiff(dir: string, relPath: string): Promise<string> {
-    let tracked = '';
     try {
-      tracked = await git(dir, 'diff', 'HEAD', '--', relPath);
-    } catch {
-      tracked = '';
+      const changes = await git(dir, 'diff', 'HEAD', '--', relPath);
+      if (changes || (await git(dir, 'ls-files', '--', ...literalPaths([relPath])))) return changes;
+    } catch (err) {
+      logger.debug('git: no HEAD to diff against', { 'git.dir': dir, 'git.path': relPath, error: err instanceof Error ? err.message : String(err) });
     }
-    if (tracked) return tracked;
     try {
       const { stdout } = await execFileAsync('git', ['-C', dir, 'diff', '--no-index', '--', '/dev/null', relPath], { maxBuffer: 10 * 1024 * 1024, timeout: GIT_TIMEOUT_MS });
       return stdout;

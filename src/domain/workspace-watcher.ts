@@ -1,15 +1,16 @@
-import { lstatSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs';
+import { lstatSync, readFileSync, statSync, watch, type FSWatcher, type WatchEventType } from 'node:fs';
 import { readdir } from 'node:fs/promises';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import type { WorkspaceRow } from '../db/schema.js';
 import { logger } from '../logger.js';
 import { InFlight } from '../reliability/in-flight.js';
 import { forEachYielding } from '../reliability/yield.js';
-import { readGitStatus, type GitStatusEntry } from './git-status.js';
+import { detectChildRepos, type DetectedChildRepo } from '../repository/child-repos.js';
+import { readWorkspaceGitStatus, type WorkspaceGitStatus } from '../repository/workspace-git.js';
 
 export interface WorkspaceWatcherEvents {
   fsChanged(workspaceId: number): void;
-  gitStatus(workspaceId: number, entries: GitStatusEntry[]): void;
+  gitStatus(workspaceId: number, status: WorkspaceGitStatus): void;
 }
 
 type WatchedWorkspace = {
@@ -18,6 +19,10 @@ type WatchedWorkspace = {
   timer: ReturnType<typeof setTimeout> | null;
   fsChanged: boolean;
   gitChanged: boolean;
+  childRepos: DetectedChildRepo[];
+  childReposStale: boolean;
+  refreshing: boolean;
+  refreshQueued: boolean;
   degraded: boolean;
   stopped: boolean;
 };
@@ -32,7 +37,7 @@ function signatureOf(workspace: WorkspaceRow): string {
 }
 
 function newState(signature: string): WatchedWorkspace {
-  return { watchers: new Map(), signature, timer: null, fsChanged: false, gitChanged: false, degraded: false, stopped: false };
+  return { watchers: new Map(), signature, timer: null, fsChanged: false, gitChanged: false, childRepos: [], childReposStale: true, refreshing: false, refreshQueued: false, degraded: false, stopped: false };
 }
 
 function gitMetadataPaths(root: string): string[] {
@@ -174,9 +179,13 @@ export class WorkspaceWatcher {
       const resolved = resolve(path);
       return [...excluded].some((directory) => resolved === directory || resolved.startsWith(`${directory}${sep}`));
     };
+    const isNestedGitDir = (dir: string): boolean => relative(root, dir).split(sep).indexOf('.git') > 0;
     const gitPaths = gitMetadataPaths(root);
+    const gitDirs = new Set(gitPaths.map((path) => dirname(path)));
+    const childGitDirs = new Set<string>();
     const isGitPath = (path: string): boolean => {
       const resolved = resolve(path);
+      if (childGitDirs.has(dirname(resolved))) return ['index', 'HEAD'].includes(basename(resolved));
       return gitPaths.includes(resolved) || ['.git/index', '.git/HEAD'].includes(relative(root, resolved).split(sep).join('/'));
     };
 
@@ -192,7 +201,7 @@ export class WorkspaceWatcher {
       if (state.stopped || state.degraded) return false;
       if (state.watchers.has(dir)) return true;
       try {
-        const watcher = watch(dir, { persistent: true, recursive: false }, (_event, filename) => onEvent(dir, filename === null ? null : String(filename)));
+        const watcher = watch(dir, { persistent: true, recursive: false }, (event, filename) => onEvent(event, dir, filename === null ? null : String(filename)));
         watcher.on('error', (err) => {
           if (state.watchers.get(dir) === watcher) state.watchers.delete(dir);
           watcher.close();
@@ -224,7 +233,7 @@ export class WorkspaceWatcher {
     const walk = async (start: string): Promise<void> => {
       const pending = [start];
       await forEachYielding(pending, async (dir) => {
-        if (state.stopped || state.degraded || isIgnored(dir) || !addWatch(dir)) return;
+        if (state.stopped || state.degraded || isIgnored(dir) || isNestedGitDir(dir) || !addWatch(dir)) return;
         let entries;
         try {
           entries = await readdir(dir, { withFileTypes: true });
@@ -238,7 +247,44 @@ export class WorkspaceWatcher {
       });
     };
 
-    const gitDirs = new Set(gitPaths.map((path) => dirname(path)));
+    const currentChildRepos = async (): Promise<DetectedChildRepo[]> => {
+      if (!state.childReposStale) return state.childRepos;
+      state.childReposStale = false;
+      try {
+        state.childRepos = await detectChildRepos(root);
+      } catch (err) {
+        state.childReposStale = true;
+        throw err;
+      }
+      const found = new Set(state.childRepos.map((repo) => join(root, repo.path, '.git')));
+      for (const dir of childGitDirs) {
+        if (found.has(dir)) continue;
+        childGitDirs.delete(dir);
+        unwatch(dir);
+      }
+      for (const dir of found) {
+        childGitDirs.add(dir);
+        addWatch(dir);
+      }
+      return state.childRepos;
+    };
+
+    const refreshStatus = async (): Promise<void> => {
+      state.refreshQueued = true;
+      if (state.refreshing) return;
+      state.refreshing = true;
+      while (state.refreshQueued && !state.stopped) {
+        state.refreshQueued = false;
+        try {
+          const status = await readWorkspaceGitStatus(root, await currentChildRepos());
+          if (!state.stopped) this.events.gitStatus(workspace.id, status);
+        } catch (err) {
+          logger.warn('workspace git status refresh failed', { workspaceId: workspace.id, error: err instanceof Error ? err.message : String(err) });
+        }
+      }
+      state.refreshing = false;
+    };
+
     const adoptNewChildren = async (dir: string): Promise<void> => {
       let entries;
       try {
@@ -252,7 +298,17 @@ export class WorkspaceWatcher {
       }
     };
 
-    const onEvent = (dir: string, filename: string | null): void => {
+    const recordChange = (event: WatchEventType, dir: string, filename: string | null, path: string): boolean => {
+      const gitChanged = isGitPath(path) || (filename === null && childGitDirs.has(dir));
+      if (gitChanged) state.gitChanged = true;
+      else if (!isIgnored(path) && !isNestedGitDir(dir)) state.fsChanged = true;
+      else return false;
+      // Finding Child Repos walks the whole tree, so a plain content write reuses the last result.
+      if (gitChanged || event === 'rename' || filename === null || filename === '.gitignore') state.childReposStale = true;
+      return true;
+    };
+
+    const onEvent = (event: WatchEventType, dir: string, filename: string | null): void => {
       if (state.stopped) return;
       // The watched directory itself was removed or renamed: release it and its descendants.
       // macOS may report this only as a null-filename event on the directory's own watcher,
@@ -261,18 +317,17 @@ export class WorkspaceWatcher {
         if (!lstatSync(dir).isDirectory()) throw new Error('not a directory');
       } catch {
         state.fsChanged = true;
-        this.schedule(workspace.id, workspace.workingDir, state);
+        state.childReposStale = true;
+        this.schedule(workspace.id, state, refreshStatus);
         unwatch(dir);
         return;
       }
       const path = filename === null ? dir : join(dir, filename);
       if (!isGitPath(path) && relative(root, path).startsWith('..')) return;
-      if (isGitPath(path)) state.gitChanged = true;
-      else if (!isIgnored(path)) state.fsChanged = true;
-      else return;
-      this.schedule(workspace.id, workspace.workingDir, state);
+      if (!recordChange(event, dir, filename, path)) return;
+      this.schedule(workspace.id, state, refreshStatus);
       // Without a filename the new entry is unknown, so look for subdirectories not yet watched.
-      if (filename === null && !gitDirs.has(dir)) this.walks.add(adoptNewChildren(dir), 'workspace watcher rescan');
+      if (filename === null && !gitDirs.has(dir) && !childGitDirs.has(dir)) this.walks.add(adoptNewChildren(dir), 'workspace watcher rescan');
       if (filename === null || isGitPath(path) || isIgnored(path)) return;
       let isDirectory = false;
       try {
@@ -286,11 +341,12 @@ export class WorkspaceWatcher {
       }
     };
 
-    for (const gitDir of new Set(gitPaths.map((path) => dirname(path)))) addWatch(gitDir);
+    for (const gitDir of gitDirs) addWatch(gitDir);
+    await currentChildRepos().catch((err: unknown) => logger.warn('workspace watcher could not find Child Repos', { workspaceId: workspace.id, root, error: err instanceof Error ? err.message : String(err) }));
     await walk(root);
   }
 
-  private schedule(workspaceId: number, root: string, state: WatchedWorkspace): void {
+  private schedule(workspaceId: number, state: WatchedWorkspace, refreshStatus: () => Promise<void>): void {
     if (state.timer !== null) clearTimeout(state.timer);
     state.timer = setTimeout(() => {
       state.timer = null;
@@ -299,7 +355,7 @@ export class WorkspaceWatcher {
       state.fsChanged = false;
       state.gitChanged = false;
       if (fsChanged) this.events.fsChanged(workspaceId);
-      if (gitChanged) void readGitStatus(root).then((status) => this.events.gitStatus(workspaceId, status.entries)).catch((err) => logger.warn('workspace git status refresh failed', { workspaceId, error: err instanceof Error ? err.message : String(err) }));
+      if (gitChanged) this.walks.add(refreshStatus(), 'workspace git status refresh');
     }, this.debounceMs());
   }
 

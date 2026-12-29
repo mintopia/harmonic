@@ -160,10 +160,11 @@ describe('workspace Files API (issue #584)', () => {
     const response = await server.api('GET', '/api/git/status?workspaceId=1');
     expect(response.status).toBe(200);
     expect(response.body).toEqual({
+      repos: [{ path: '', branch: 'main' }],
       entries: expect.arrayContaining([
-        { path: 'README.md', indexStatus: '.', worktreeStatus: 'M' },
-        { path: 'src/staged.ts', indexStatus: 'A', worktreeStatus: '.' },
-        { path: 'untracked.txt', indexStatus: '?', worktreeStatus: '?' },
+        { path: 'README.md', repo: '', indexStatus: '.', worktreeStatus: 'M' },
+        { path: 'src/staged.ts', repo: '', indexStatus: 'A', worktreeStatus: '.' },
+        { path: 'untracked.txt', repo: '', indexStatus: '?', worktreeStatus: '?' },
       ]),
     });
     expect(readFileSync(join(root, '.git', 'index'))).toEqual(indexBefore);
@@ -183,13 +184,13 @@ describe('workspace Files API (issue #584)', () => {
     const stage = await server.api('POST', '/api/git/stage', { workspaceId: 1, paths: ['README.md'] });
     expect(stage.status).toBe(200);
     expect((await server.api('GET', '/api/git/status?workspaceId=1')).body.entries).toEqual(expect.arrayContaining([
-      { path: 'README.md', indexStatus: 'M', worktreeStatus: '.' },
+      { path: 'README.md', repo: '', indexStatus: 'M', worktreeStatus: '.' },
     ]));
 
     const unstage = await server.api('POST', '/api/git/unstage', { workspaceId: 1, paths: ['README.md'] });
     expect(unstage.status).toBe(200);
     expect((await server.api('GET', '/api/git/status?workspaceId=1')).body.entries).toEqual(expect.arrayContaining([
-      { path: 'README.md', indexStatus: '.', worktreeStatus: 'M' },
+      { path: 'README.md', repo: '', indexStatus: '.', worktreeStatus: 'M' },
     ]));
 
     const discard = await server.api('POST', '/api/git/discard', { workspaceId: 1, paths: ['untracked.txt'] });
@@ -202,7 +203,7 @@ describe('workspace Files API (issue #584)', () => {
     writeFileSync(join(root, 'README.md'), '# Changed again\n');
     await server.api('POST', '/api/git/discard', { workspaceId: 1, paths: ['README.md'] });
     expect((await server.api('GET', '/api/git/status?workspaceId=1')).body.entries).toEqual(expect.arrayContaining([
-      { path: 'README.md', indexStatus: 'M', worktreeStatus: '.' },
+      { path: 'README.md', repo: '', indexStatus: 'M', worktreeStatus: '.' },
     ]));
     const commit = await server.api('POST', '/api/git/commit', { workspaceId: 1, message: 'Update readme' });
     expect(commit.status).toBe(200);

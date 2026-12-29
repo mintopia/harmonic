@@ -1,5 +1,5 @@
 import { lstat, readdir, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import { z } from 'zod';
 import { Git } from '../execution/git.js';
 import { forEachYielding, type YieldOptions } from '../reliability/yield.js';
@@ -21,7 +21,8 @@ export interface DetectedChildRepo {
   problems: ChildRepoProblem[];
 }
 
-const WORKING_DIRECTORY = '';
+/** A repo path naming the Working Directory itself. */
+export const WORKING_DIRECTORY = '';
 
 const NEVER_DESCENDED = new Set(['.git', 'node_modules']);
 
@@ -36,6 +37,13 @@ const exists = (path: string): Promise<boolean> => lstat(path).then(() => true, 
 
 const isFile = (path: string): Promise<boolean> => stat(path).then((s) => s.isFile(), () => false);
 
+/** `clone` has its own `.git` directory; `linked` is a submodule or linked worktree, whose `.git` is a file. */
+async function repoKind(dir: string, dotGit: { isDirectory(): boolean } | null | undefined): Promise<'none' | 'clone' | 'linked'> {
+  if (!dotGit) return 'none';
+  if (!dotGit.isDirectory()) return 'linked';
+  return (await isFile(join(dir, '.git', 'HEAD'))) ? 'clone' : 'none';
+}
+
 async function findCandidates(root: string, yieldOptions?: YieldOptions): Promise<string[]> {
   const candidates: string[] = [];
   const pendingRelativeDirs = [WORKING_DIRECTORY];
@@ -46,12 +54,9 @@ async function findCandidates(root: string, yieldOptions?: YieldOptions): Promis
       const entries = await readdir(dir, { withFileTypes: true }).catch(() => null);
       if (!entries) return;
       if (relative !== WORKING_DIRECTORY) {
-        const dotGit = entries.find((entry) => entry.name === '.git');
-        if (dotGit && !dotGit.isDirectory()) return;
-        if (dotGit && (await isFile(join(dir, '.git', 'HEAD')))) {
-          candidates.push(relative);
-          return;
-        }
+        const kind = await repoKind(dir, entries.find((entry) => entry.name === '.git'));
+        if (kind === 'clone') candidates.push(relative);
+        if (kind !== 'none') return;
       }
       for (const entry of entries) {
         if (entry.isDirectory() && !NEVER_DESCENDED.has(entry.name)) pendingRelativeDirs.push(relative === WORKING_DIRECTORY ? entry.name : `${relative}/${entry.name}`);
@@ -87,4 +92,41 @@ export async function detectChildRepos(workingDir: string, yieldOptions?: YieldO
       ],
     }))
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+async function owningRepo(workingDir: string, path: string): Promise<string> {
+  if (!(await exists(join(workingDir, '.git')))) return WORKING_DIRECTORY;
+  const parents = path.split('/').filter(Boolean).slice(0, -1);
+  for (const [index, name] of parents.entries()) {
+    if (NEVER_DESCENDED.has(name)) return WORKING_DIRECTORY;
+    const candidate = parents.slice(0, index + 1).join('/');
+    const dir = join(workingDir, candidate);
+    // lstat, so a symlink can never lead git into a repo outside the Working Directory.
+    if (!(await lstat(dir).then((s) => s.isDirectory(), () => false))) return WORKING_DIRECTORY;
+    const kind = await repoKind(dir, await lstat(join(dir, '.git')).catch(() => null));
+    if (kind === 'none') continue;
+    if (kind === 'linked' || (await Git.gitlinkPaths(workingDir, [candidate])).has(candidate)) return WORKING_DIRECTORY;
+    return (await Git.childRepoHead(dir)).kind === 'invalid' ? WORKING_DIRECTORY : candidate;
+  }
+  return WORKING_DIRECTORY;
+}
+
+export interface OwnedPaths {
+  repoDir: string;
+  /** Relative to `repoDir`. */
+  paths: [string, ...string[]];
+}
+
+/** Groups Working Directory-relative `paths` by the repo that owns each file, usable or not. */
+export async function groupPathsByRepo(workingDir: string, paths: readonly string[]): Promise<OwnedPaths[]> {
+  const groups = new Map<string, OwnedPaths>();
+  await forEachYielding(paths, async (given) => {
+    const path = posix.normalize(given);
+    const repo = await owningRepo(workingDir, path);
+    const relative = repo === WORKING_DIRECTORY ? path : path.slice(repo.length + 1);
+    const group = groups.get(repo);
+    if (group) group.paths.push(relative);
+    else groups.set(repo, { repoDir: join(workingDir, repo), paths: [relative] });
+  });
+  return [...groups.values()];
 }

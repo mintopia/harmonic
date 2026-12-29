@@ -444,10 +444,23 @@ export interface Notification {
 
 export type GitStatusCode = '.' | 'M' | 'T' | 'A' | 'D' | 'R' | 'C' | 'U' | '?';
 
+/** `repo` is '' for the Home Repo, else a Child Repo's path relative to the Working Directory. */
 export interface GitStatusEntry {
+  repo: string;
   path: string;
   indexStatus: GitStatusCode;
   worktreeStatus: GitStatusCode;
+}
+
+export interface GitRepoInfo {
+  path: string;
+  /** null = detached HEAD. */
+  branch: string | null;
+}
+
+export interface GitStatusSnapshot {
+  entries: GitStatusEntry[];
+  repos: GitRepoInfo[];
 }
 
 /**
