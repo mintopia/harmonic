@@ -39,7 +39,7 @@ export interface WorkContextQueueDeps {
   getWorkspaces: () => Promise<WorkspaceRow[]>;
 }
 
-/** Makes direct-mode Tasks take turns when their repo sets share a repo (ADR-0060). */
+/** See ADR-0060. */
 export class WorkContextQueue {
   private readonly detections = new Map<string, { at: number; paths: Promise<string[]> }>();
 
