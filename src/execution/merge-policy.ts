@@ -1,9 +1,10 @@
 import { Git } from './git.js';
 import { withEphemeralMergeWorktree } from './ephemeral-merge-worktree.js';
-import { withBaseCheckoutLock } from './repo-lock.js';
+import { inLockOrder, withBaseCheckoutLock } from './repo-lock.js';
 import { captureDirtyPaths, syncBaseCheckout } from './base-checkout-sync.js';
 import { startActiveChildOperation, type Operation } from '../telemetry/operations.js';
 import { logger } from '../logger.js';
+import { errorMessage } from '../error-handling.js';
 
 function within<T>(operation: Operation | undefined, work: () => Promise<T>): Promise<T> {
   return operation ? operation.run(work) : work();
@@ -224,30 +225,35 @@ async function criticalSection(input: MergePolicyInput, deps: MergeBuildDeps): P
   return { kind: 'checked', mergeOid };
 }
 
-type PublishResult =
-  | { kind: 'published'; mergeOid: string }
-  | { kind: 'reconcile-conflict'; currentTip: string; paths: string[]; unsupported: boolean }
-  | { kind: 'write-failed'; detail: string };
+interface ReconcileConflict {
+  kind: 'reconcile-conflict';
+  currentTip: string;
+  paths: string[];
+  unsupported: boolean;
+}
+
+type PublishResult = { kind: 'published'; mergeOid: string } | ReconcileConflict | { kind: 'write-failed'; detail: string };
+
+async function fitToBase({ input, mergeOid, baseTipOid }: BuiltMerge): Promise<{ kind: 'fits'; tip: string; mergeOid: string } | ReconcileConflict> {
+  const tip = await Git.revParse(input.baseDir, input.baseBranch);
+  if (tip === baseTipOid) return { kind: 'fits', tip, mergeOid };
+  const reconciled = await Git.reconcileMerge(input.baseDir, tip, mergeOid);
+  if (reconciled.ok) return { kind: 'fits', tip, mergeOid: reconciled.mergeOid };
+  return {
+    kind: 'reconcile-conflict',
+    currentTip: tip,
+    paths: 'paths' in reconciled ? reconciled.paths : [],
+    unsupported: 'unsupported' in reconciled,
+  };
+}
 
 /** A lost ref write means a writer outside the lock moved the tip: reconcile the original build again, never reject (ADR-0040). */
-async function publish({ input, mergeOid, baseTipOid }: BuiltMerge, deps: MergeBuildDeps): Promise<PublishResult> {
+async function publish(merge: BuiltMerge, deps: MergeBuildDeps): Promise<PublishResult> {
+  const { input, baseTipOid } = merge;
   for (;;) {
-    const tip = await Git.revParse(input.baseDir, input.baseBranch);
-    let toPublish: string;
-    if (tip === baseTipOid) {
-      toPublish = mergeOid;
-    } else {
-      const reconciled = await Git.reconcileMerge(input.baseDir, tip, mergeOid);
-      if (!reconciled.ok) {
-        return {
-          kind: 'reconcile-conflict',
-          currentTip: tip,
-          paths: 'paths' in reconciled ? reconciled.paths : [],
-          unsupported: 'unsupported' in reconciled,
-        };
-      }
-      toPublish = reconciled.mergeOid;
-    }
+    const fitted = await fitToBase(merge);
+    if (fitted.kind === 'reconcile-conflict') return fitted;
+    const { tip, mergeOid: toPublish } = fitted;
 
     const checkoutDir = await Git.branchCheckedOutAt(input.baseDir, input.baseBranch);
     const dirtyPaths = checkoutDir !== null ? await captureDirtyPaths(checkoutDir) : null;
@@ -318,55 +324,132 @@ export async function buildMerge(input: MergePolicyInput, deps: MergeBuildDeps):
   return buildOnto(input, deps, await Git.revParse(input.baseDir, input.baseBranch));
 }
 
-/** Hold the base-checkout lock only when conflict turns are 0: a conflict with a moved base rebuilds the merge, resolve turns included (ADR-0040). */
-export async function publishMerge(built: BuiltMerge, deps: MergeBuildDeps): Promise<MergePolicyOutcome> {
-  const { input } = built;
-  let merge = built;
-  let reconcileRebuilds = 0;
-  let unsupportedRebuilds = 0;
-
-  for (;;) {
-    const waitOp = startActiveChildOperation('merge.lock-wait', { 'merge.repo': input.baseDir });
-    logger.debug('merge: awaiting base checkout lock', { 'merge.repo': input.baseDir });
-    const published = await withBaseCheckoutLock(input.baseDir, async (): Promise<PublishResult> => {
-      waitOp?.end();
-      logger.debug('merge: base checkout lock acquired', { 'merge.repo': input.baseDir });
-      const holdOp = startActiveChildOperation('merge.lock-hold', { 'merge.repo': input.baseDir });
-      try {
-        return await within(holdOp, () => publish(merge, deps));
-      } finally {
-        holdOp?.end();
-        logger.debug('merge: base checkout lock released', { 'merge.repo': input.baseDir });
-      }
-    });
-    if (published.kind === 'published') return { kind: 'merged', mergeOid: published.mergeOid };
-
-    if (published.kind === 'write-failed') {
-      return { kind: 'escalated', reason: 'write-failed', message: `Couldn't update ${input.baseBranch}: ${published.detail}` };
+async function withPublishLock<T>(repoDir: string, work: () => Promise<T>): Promise<T> {
+  const waitOp = startActiveChildOperation('merge.lock-wait', { 'merge.repo': repoDir });
+  logger.debug('merge: awaiting base checkout lock', { 'merge.repo': repoDir });
+  return withBaseCheckoutLock(repoDir, async () => {
+    waitOp?.end();
+    logger.debug('merge: base checkout lock acquired', { 'merge.repo': repoDir });
+    const holdOp = startActiveChildOperation('merge.lock-hold', { 'merge.repo': repoDir });
+    try {
+      return await within(holdOp, work);
+    } finally {
+      holdOp?.end();
+      logger.debug('merge: base checkout lock released', { 'merge.repo': repoDir });
     }
+  });
+}
 
-    emitStep(deps, { step: 'rebuilding', fromBase: merge.baseTipOid, toBase: published.currentTip, paths: published.paths });
-    logger.warn('merge: reconcile conflict; rebuilding onto the new base tip', {
-      'merge.repo': input.baseDir,
-      'merge.base_branch': input.baseBranch,
-      'merge.unsupported': published.unsupported,
-    });
+function withPublishLocks<T>(repoDirs: readonly string[], work: () => Promise<T>): Promise<T> {
+  return inLockOrder(repoDirs).reduceRight<() => Promise<T>>((inner, dir) => () => withPublishLock(dir, inner), work)();
+}
 
-    if (published.unsupported) {
-      unsupportedRebuilds++;
-      if (unsupportedRebuilds > UNSUPPORTED_GIT_MAX_REBUILDS) {
-        return { kind: 'escalated', reason: 'conflict', message: unsupportedGitMessage(input.taskBranch, input.baseBranch, UNSUPPORTED_GIT_MAX_REBUILDS) };
-      }
-    } else {
-      reconcileRebuilds++;
-      if (reconcileRebuilds > MAX_RECONCILE_REBUILDS) {
-        return { kind: 'escalated', reason: 'conflict', message: reconcileConflictMessage(input.taskBranch, input.baseBranch, MAX_RECONCILE_REBUILDS) };
-      }
-    }
-    const rebuilt = await buildOnto(input, deps, published.currentTip);
-    if (rebuilt.kind === 'escalated') return escalatedOutcome(rebuilt);
-    merge = rebuilt.merge;
+export interface PendingMerge {
+  merge: BuiltMerge;
+  deps: MergeBuildDeps;
+  onMerged?: (mergeOid: string) => void;
+}
+
+type PublishFailure = Omit<Extract<MergePolicyOutcome, { kind: 'escalated' }>, 'kind'>;
+
+export type PublishMergesOutcome =
+  | { kind: 'merged'; mergeOids: string[] }
+  | ({ kind: 'stopped'; index: number; thrown?: unknown } & PublishFailure);
+
+interface PublishSlot extends PendingMerge {
+  mergeOid: string | null;
+  reconcileRebuilds: number;
+  unsupportedRebuilds: number;
+}
+
+type PublishBlock =
+  | { kind: 'conflict'; slot: PublishSlot; conflict: ReconcileConflict }
+  | { kind: 'stopped'; slot: PublishSlot; failure: PublishFailure; thrown?: unknown };
+
+async function guarded(slot: PublishSlot, step: () => Promise<PublishBlock | null>): Promise<PublishBlock | null> {
+  try {
+    return await step();
+  } catch (thrown) {
+    return { kind: 'stopped', slot, failure: { reason: 'write-failed', message: errorMessage(thrown) }, thrown };
   }
+}
+
+async function firstBlock(slots: readonly PublishSlot[], step: (slot: PublishSlot) => Promise<PublishBlock | null>): Promise<PublishBlock | null> {
+  for (const slot of slots) {
+    const block = await guarded(slot, () => step(slot));
+    if (block) return block;
+  }
+  return null;
+}
+
+async function checkFit(slot: PublishSlot): Promise<PublishBlock | null> {
+  const fitted = await fitToBase(slot.merge);
+  return fitted.kind === 'fits' ? null : { kind: 'conflict', slot, conflict: fitted };
+}
+
+async function publishSlot(slot: PublishSlot): Promise<PublishBlock | null> {
+  const published = await publish(slot.merge, slot.deps);
+  if (published.kind === 'reconcile-conflict') return { kind: 'conflict', slot, conflict: published };
+  if (published.kind === 'write-failed') {
+    return { kind: 'stopped', slot, failure: { reason: 'write-failed', message: `Couldn't update ${slot.merge.input.baseBranch}: ${published.detail}` } };
+  }
+  slot.mergeOid = published.mergeOid;
+  slot.onMerged?.(published.mergeOid);
+  return null;
+}
+
+async function rebuildSlot(slot: PublishSlot, { currentTip, paths, unsupported }: ReconcileConflict): Promise<PublishBlock | null> {
+  const { merge, deps } = slot;
+  const { input } = merge;
+  const stopped = (failure: PublishFailure): PublishBlock => ({ kind: 'stopped', slot, failure });
+  emitStep(deps, { step: 'rebuilding', fromBase: merge.baseTipOid, toBase: currentTip, paths });
+  logger.warn('merge: reconcile conflict; rebuilding onto the new base tip', {
+    'merge.repo': input.baseDir,
+    'merge.base_branch': input.baseBranch,
+    'merge.unsupported': unsupported,
+  });
+  if (unsupported) {
+    slot.unsupportedRebuilds++;
+    if (slot.unsupportedRebuilds > UNSUPPORTED_GIT_MAX_REBUILDS) return stopped({ reason: 'conflict', message: unsupportedGitMessage(input.taskBranch, input.baseBranch, UNSUPPORTED_GIT_MAX_REBUILDS) });
+  } else {
+    slot.reconcileRebuilds++;
+    if (slot.reconcileRebuilds > MAX_RECONCILE_REBUILDS) return stopped({ reason: 'conflict', message: reconcileConflictMessage(input.taskBranch, input.baseBranch, MAX_RECONCILE_REBUILDS) });
+  }
+  const rebuilt = await buildOnto(input, deps, currentTip);
+  if (rebuilt.kind === 'escalated') return stopped({ reason: rebuilt.reason, message: rebuilt.message });
+  slot.merge = rebuilt.merge;
+  return null;
+}
+
+/**
+ * Holds every repo's lock and moves no base until every merge fits its own (ADR-0060). Git cannot write several repos
+ * atomically, so a stop can still leave earlier ones published. Call without the locks if a rebuild can run resolve turns.
+ */
+export async function publishMerges(pending: readonly PendingMerge[]): Promise<PublishMergesOutcome> {
+  const slots = pending.map((entry): PublishSlot => ({ ...entry, mergeOid: null, reconcileRebuilds: 0, unsupportedRebuilds: 0 }));
+  for (;;) {
+    const waiting = slots.filter(({ mergeOid }) => mergeOid === null);
+    let block = await withPublishLocks(
+      waiting.map(({ merge }) => merge.input.baseDir),
+      async () => (waiting.length > 1 ? await firstBlock(waiting, checkFit) : null) ?? firstBlock(waiting, publishSlot),
+    );
+    if (block === null) return { kind: 'merged', mergeOids: slots.flatMap(({ mergeOid }) => mergeOid ?? []) };
+    if (block.kind === 'conflict') {
+      const { slot, conflict } = block;
+      block = await guarded(slot, () => rebuildSlot(slot, conflict));
+    }
+    if (block?.kind === 'stopped') {
+      const { slot, failure } = block;
+      return { kind: 'stopped', index: slots.indexOf(slot), ...failure, ...('thrown' in block ? { thrown: block.thrown } : {}) };
+    }
+  }
+}
+
+export async function publishMerge(merge: BuiltMerge, deps: MergeBuildDeps): Promise<MergePolicyOutcome> {
+  const outcome = await publishMerges([{ merge, deps }]);
+  if (outcome.kind === 'merged') return { kind: 'merged', mergeOid: outcome.mergeOids[0]! };
+  if ('thrown' in outcome) throw outcome.thrown;
+  return { kind: 'escalated', reason: outcome.reason, message: outcome.message };
 }
 
 export async function runMergePolicy(input: MergePolicyInput, deps: MergePolicyDeps): Promise<MergePolicyOutcome> {

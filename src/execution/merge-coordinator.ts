@@ -1,16 +1,30 @@
 import type { TrackerRef } from '../tracker/adapter.js';
 import type { RoutingService } from '../domain/routing.js';
+import type { ResolvedRoute } from '../domain/route.js';
 import { Git } from './git.js';
-import { reportFailure } from '../error-handling.js';
+import { bestEffort, reportFailure } from '../error-handling.js';
 import type { AppConfig } from '../config.js';
-import type { TaskRow, AttemptRow } from '../db/schema.js';
+import type { AttemptRow, TaskRepo, TaskRow } from '../db/schema.js';
 import type { AttemptStore } from '../domain/attempts.js';
 import type { EpicMergeEventStore, EpicTimelineStep } from '../domain/epic-merge-events.js';
 import { runTimedCriticDrive } from '../verification/critic.js';
 import { integrationBranchName } from './epic-coordinator.js';
 import { withBaseCheckoutLock } from './repo-lock.js';
 import { logger } from '../logger.js';
-import { buildMerge, MergeRefused, publishMerge, runMergePolicy, type MergeBuildDeps, type MergePolicyDeps, type MergePolicyOutcome, type PostMergeCheckResult } from './merge-policy.js';
+import {
+  buildMerge,
+  MergeRefused,
+  publishMerge,
+  runMergePolicy,
+  type ConflictResolveContext,
+  type MergeBuildDeps,
+  type MergePolicyDeps,
+  type MergePolicyOutcome,
+  type MergeStepEvent,
+  type PostMergeCheckResult,
+} from './merge-policy.js';
+import { branchCandidate, spannedRepos } from './repo-diffs.js';
+import { mergeSpannedRepos } from './spanned-merge.js';
 import type { RunnerOptions } from './runner.js';
 import type { RunnerEvents } from './runner-options.js';
 import type { TaskArchive } from '../archive/task-archive.js';
@@ -81,10 +95,7 @@ export class MergeCoordinator {
    */
   async candidateHead(task: TaskRow, run: AttemptRow): Promise<string | null> {
     if (task.isolationMode === 'worktree') {
-      if (run.branch && run.baseBranch && (await Git.commitsAhead(task.workingDir, run.baseBranch, run.branch)) > 0) {
-        return await Git.revParse(task.workingDir, run.branch);
-      }
-      return null;
+      return run.branch && run.baseBranch ? branchCandidate(task, run.branch, run.baseBranch) : null;
     }
     return run.verifiedHeadOid ?? null;
   }
@@ -133,7 +144,7 @@ export class MergeCoordinator {
           const merge = resolveMergePrompts(await this.deps.getWorkspace?.(input.workspaceId), config);
           const prompt = renderConflictPrompt(merge.epicConflictPrompt, this.deps.prompts(), { ...ctx, repoDir: input.repoDir });
           const archived = await this.deps.archive?.appendResolutionPrompt({ workspaceId: input.workspaceId, epicRef: input.epicRef }, epicAttempt?.number ?? 1, 'epic-conflict', ctx.turn, prompt);
-          if (epicAttempt) await this.recordEpicEvent(epicAttempt.id, { event: 'merge-conflict-resolve', turn: ctx.turn, ...archived });
+          if (epicAttempt) await this.recordAttemptEvent(epicAttempt.id, { event: 'merge-conflict-resolve', turn: ctx.turn, ...archived });
           else if (archived) persistStep({ step: 'resolver-prompt', kind: 'merge-conflict', turn: ctx.turn, attempt: 1, ...archived });
           const request = {
             harness,
@@ -200,6 +211,8 @@ export class MergeCoordinator {
   }
 
   async mergeTicket(task: TaskRow, run: AttemptRow): Promise<MergeIntoBaseOutcome> {
+    const spanned = spannedRepos(task);
+    if (spanned) return this.mergeSpannedRepos(task, run, spanned);
     const repoDir = task.workingDir;
     const baseBranch = run.baseBranch!;
     const branch = run.branch!;
@@ -226,6 +239,58 @@ export class MergeCoordinator {
     return { ok: false, reason: 'target-advanced', detail: outcome.message };
   }
 
+  private async mergeSpannedRepos(task: TaskRow, run: AttemptRow, repos: readonly TaskRepo[]): Promise<MergeIntoBaseOutcome> {
+    const events = this.mergeStepRecorder(run);
+    const route = await this.deps.routing.ticketRoute(task);
+    try {
+      return await mergeSpannedRepos({
+        homeDir: task.workingDir,
+        homeBase: run.baseBranch!,
+        branch: run.branch!,
+        repos,
+        conflictResolveTurns: route.ok ? task.conflictResolveTurns : 0,
+        noConflictTurnsReason: !route.ok && task.conflictResolveTurns > 0 ? route.reason : null,
+        recordedMergeOidByRepoPath: await this.deps.attempts.latestMergeOidByRepoPath(task.id),
+        runConflictTurn: async ({ path, dir }, ctx) => {
+          if (route.ok) await this.runConflictTurn(task, run, route, { ...ctx, repoDir: dir }, path);
+        },
+        onStep: events.record,
+        onPublished: async ({ dir, baseBranch }) => {
+          await bestEffort(() => this.deps.postMerge?.({ repoDir: dir, baseBranch }), { op: 'runner.mergeSpannedRepos.postMerge', level: 'warn', context: { taskId: task.id, repoDir: dir } });
+        },
+      });
+    } finally {
+      await events.settled();
+    }
+  }
+
+  private mergeStepRecorder(run: AttemptRow): { record: (repo: string, step: MergeStepEvent) => void; settled: () => Promise<void> } {
+    let chain: Promise<void> = Promise.resolve();
+    return {
+      record: (repo, step) => {
+        chain = chain.then(() => this.recordAttemptEvent(run.id, { event: 'merge-step', repo, step }));
+      },
+      settled: () => chain,
+    };
+  }
+
+  private async runConflictTurn(task: TaskRow, run: AttemptRow, route: Extract<ResolvedRoute, { ok: true }>, ctx: ConflictResolveContext & { repoDir: string }, repo?: string): Promise<void> {
+    try {
+      const prompt = renderConflictPrompt(this.deps.getConfig().merge.conflictPrompt, this.deps.prompts(), ctx);
+      const archived = await this.deps.archive?.appendResolutionPrompt(task, run.number, 'task-conflict', ctx.turn, prompt);
+      const payload = { event: 'merge-conflict-resolve', turn: ctx.turn, ...(repo === undefined ? {} : { repo }), ...archived };
+      const event = await this.deps.attempts.appendEvent(run.id, { type: 'lifecycle', payload });
+      this.deps.onAttemptEvent?.(event);
+      await runTimedCriticDrive(
+        this.deps.criticDrive,
+        { harness: route.config, harnessId: route.harness, model: route.model, cwd: ctx.baseDir, prompt, timeoutMs: RESOLVE_TURN_TIMEOUT_MS },
+        (ms) => this.deps.attempts.addAgentDuration(run.id, ms),
+      );
+    } catch (err) {
+      reportFailure(err, { op: 'runner.resolveTicketConflict.turn', level: 'warn', context: { taskId: task.id, attemptId: run.id, turn: ctx.turn } });
+    }
+  }
+
   /**
    * Retry a Ticket branch merge that conflicted: up to `task.conflictResolveTurns`
    * agent resolve turns, each followed by a merge re-check. Caller must not hold
@@ -238,25 +303,13 @@ export class MergeCoordinator {
     const branch = run.branch!;
     const route = await this.deps.routing.ticketRoute(task);
     if (!route.ok) return { ok: false, reason: 'conflict', detail: `${route.reason} It cannot run the conflict resolution turn. ${conflictDetail}` };
-    const config = this.deps.getConfig();
     const files = new Set<string>();
     let turnsUsed = 0;
     const deps: MergePolicyDeps = {
       resolveConflictTurn: async (ctx) => {
         turnsUsed = ctx.turn;
         ctx.unmergedPaths.forEach((path) => files.add(path));
-        try {
-          const prompt = renderConflictPrompt(config.merge.conflictPrompt, this.deps.prompts(), { ...ctx, repoDir: task.workingDir });
-          const archived = await this.deps.archive?.appendResolutionPrompt(task, run.number, 'task-conflict', ctx.turn, prompt);
-          this.deps.onAttemptEvent?.(await this.deps.attempts.appendEvent(run.id, { type: 'lifecycle', payload: { event: 'merge-conflict-resolve', turn: ctx.turn, ...archived } }));
-          await runTimedCriticDrive(
-            this.deps.criticDrive,
-            { harness: route.config, harnessId: route.harness, model: route.model, cwd: ctx.baseDir, prompt, timeoutMs: RESOLVE_TURN_TIMEOUT_MS },
-            (ms) => this.deps.attempts.addAgentDuration(run.id, ms),
-          );
-        } catch (err) {
-          reportFailure(err, { op: 'runner.resolveTicketConflict.turn', level: 'warn', context: { taskId: task.id, attemptId: run.id, turn: ctx.turn } });
-        }
+        await this.runConflictTurn(task, run, route, { ...ctx, repoDir: task.workingDir });
       },
       runPostMergeCheck: async () => ({ pass: true, output: '' }),
       escalate: async () => {},
@@ -270,11 +323,12 @@ export class MergeCoordinator {
     return { ok: false, reason: outcome.reason === 'conflict' ? 'conflict' : 'stale-base', detail: outcome.message, conflictedFiles };
   }
 
-  private async recordEpicEvent(attemptId: number, payload: Record<string, unknown>): Promise<void> {
+  private async recordAttemptEvent(attemptId: number, payload: Record<string, unknown>): Promise<void> {
     try {
-      this.deps.onAttemptEvent?.(await this.deps.attempts.appendEvent(attemptId, { type: 'lifecycle', payload }));
+      const event = await this.deps.attempts.appendEvent(attemptId, { type: 'lifecycle', payload });
+      this.deps.onAttemptEvent?.(event);
     } catch (err) {
-      logger.warn('epic attempt event failed', { attemptId, error: err instanceof Error ? err.message : String(err) });
+      logger.warn('merge attempt event failed', { attemptId, error: err instanceof Error ? err.message : String(err) });
     }
   }
 }

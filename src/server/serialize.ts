@@ -12,7 +12,7 @@ import { pinnedWorkflow, stepInfoOf } from './workflow-steps-response.js';
 import { costOfUsages, pricesForHarness, resolveContextWindowForHarness, parseCost, withCriticContribution, withRoutingContribution, type Cost } from '../domain/pricing.js';
 import { DomainError } from '../domain/errors.js';
 import { normalizeStepRunUsage, type AttemptUsage, type AttemptUsageSnapshot } from '../execution/usage.js';
-import { Git } from '../execution/git.js';
+import { branchCandidate } from '../execution/repo-diffs.js';
 import { forEachYielding } from '../reliability/yield.js';
 import { adapterFor } from '../execution/harness/registry.js';
 import { logger } from '../logger.js';
@@ -292,7 +292,7 @@ export async function tasksToApi(ctx: AppContext, tasks: TaskWithDeps[]): Promis
 export async function hasCandidateFor(task: TaskWithDeps, lastRun: AttemptRow | undefined): Promise<boolean> {
   let hasCandidate = latestVerifiedRef(lastRun) !== null || (task.isolationMode !== 'worktree' && !!lastRun?.verifiedHeadOid);
   if (!hasCandidate && task.state === 'escalated' && task.isolationMode === 'worktree' && lastRun?.branch && lastRun?.baseBranch) {
-    hasCandidate = (await Git.commitsAhead(task.workingDir, lastRun.baseBranch, lastRun.branch)) > 0;
+    hasCandidate = (await branchCandidate(task, lastRun.branch, lastRun.baseBranch)) !== null;
   }
   return hasCandidate;
 }

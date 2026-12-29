@@ -2,6 +2,7 @@ import type { TicketTimelineEvent } from './types.js';
 import { exportFactRows } from './task-export-model.js';
 import { formatModelLabel } from './components/TaskIdentity.js';
 import { harnessLabel } from './task-detail-model.js';
+import { repoName } from './attempt-rail-model.js';
 import { mergeStepRow, type MergeStepEvent } from './merge-progress-model.js';
 import { epicLabel, issueRef, taskKey, taskLabel } from './id-format.js';
 
@@ -131,7 +132,10 @@ function lifecycleRow(payload: Record<string, unknown> | null): RowCore {
       const step = payload?.step as MergeStepEvent | undefined;
       if (!step) return { label: 'Merge step', detail: null, tone: 'neutral', tag: 'MERGE' };
       const row = mergeStepRow(step, 0);
-      return { label: row.label, detail: row.detail ?? row.log, tone: row.tone, tag: 'MERGE' };
+      const detail = row.detail ?? row.log;
+      const repo = text(payload?.repo);
+      const named = [repo === null ? null : repoName(repo), detail].filter((part) => part !== null).join(' · ');
+      return { label: row.label, detail: named || null, tone: row.tone, tag: 'MERGE' };
     }
     case 'rebase-conflict':
       return { label: 'Rebase hit a conflict', detail: text(payload?.baseBranch), tone: 'failed', tag: null };
@@ -316,13 +320,13 @@ function agentMessageRow(data: Record<string, unknown> | null): Omit<LifecycleTi
   };
 }
 
-/** A merge sub-step whose terminal outcome the high-level `merged`/`escalated`
- * lifecycle event already renders (and which also fires from non-merge paths):
- * drop the granular twin so the timeline shows the outcome once. */
+/** The high-level `merged`/`escalated` event already shows a single-repo merge's outcome, but not which repo of several it was. */
 function isRedundantMergeStep(event: TicketTimelineEvent): boolean {
   if (event.kind !== 'lifecycle') return false;
-  const payload = (event.data as { payload?: { event?: string; step?: { step?: string } } } | null)?.payload;
-  return payload?.event === 'merge-step' && (payload.step?.step === 'merged' || payload.step?.step === 'escalated');
+  const payload = (event.data as { payload?: { event?: string; repo?: string; step?: { step?: string } } } | null)?.payload;
+  if (payload?.event !== 'merge-step') return false;
+  if (payload.repo !== undefined) return payload.step?.step === 'post-check-skipped';
+  return payload.step?.step === 'merged' || payload.step?.step === 'escalated';
 }
 
 /** Convert the bounded server projection into compact, chronological audit rows. */

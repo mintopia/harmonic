@@ -1,4 +1,5 @@
 import { usageFromAcp } from './usage.js';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AcpInitializeResult } from '../acp/driver.js';
 import type { AppConfig, HarnessConfig, HarnessId, VerificationCommand } from '../config.js';
@@ -247,6 +248,8 @@ async function changedAmong<R extends RepoCheckout>(repos: readonly R[], changed
   });
   return paths;
 }
+
+const strayCommits = (paths: readonly string[], branch: string): string => `these Child Repos have commits that are not on ${branch}: ${paths.join(', ')}. Nothing was published`;
 
 async function repoRevisions(repos: readonly RecordedCheckout[]): Promise<RepoRevision[]> {
   if (repos.length <= 1) return [];
@@ -555,6 +558,9 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
         return this.openPullRequests(ctx);
       case 'post-merge-check':
         return this.postMergeCheck(ctx, resolved, env);
+      case 'merge':
+      case 'artifact':
+        return this.executeBranchAction(ctx, resolved.uses);
       default:
         return this.execute(ctx.task, ctx.run, resolved, env, ctx.secrets, { pass: attempt, stepId: resolved.id, stepRunId }, pod);
     }
@@ -708,6 +714,23 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     return changed;
   }
 
+  private async childReposWithCommitsOffBranch(task: S, branch: string): Promise<string[]> {
+    const cwd = this.deps.cwdFor(task);
+    const stray: string[] = [];
+    if (cwd === task.workingDir) return stray;
+    await forEachYielding(task.repos ?? [], async (repo) => {
+      const { path } = repo;
+      if (path === HOME_REPO_PATH) return;
+      const dir = join(cwd, path);
+      const cloneIsGone = !existsSync(join(task.workingDir, path, '.git'));
+      if (cloneIsGone) return;
+      assertOwnRepo(path, dir);
+      const baseBranch = await this.worktreeBaseBranch(task, repo);
+      if ((await namingChildRepo(path, () => Git.commitCount(dir, 'HEAD', '--not', branch, baseBranch))) > 0) stray.push(path);
+    });
+    return stray;
+  }
+
   private async stepRoute(ctx: RunContext<S>, step: WorkflowStepDefinition, option: string | undefined, pod: PodSession | undefined, otherwise: () => Promise<ResolvedRoute>): Promise<{ route: OkRoute } | { failure: StepResult }> {
     const mask = maskerFor(ctx.secrets);
     let route: ResolvedRoute;
@@ -839,7 +862,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     return { outcome: verdict.verdict, summary: mask(verdict.summary), stdout: mask(result.stdout), exitCode: result.code, output: mask(output) };
   }
 
-  private async executeBranchAction(task: S, run: AttemptRow, action: 'merge' | 'artifact'): Promise<StepResult> {
+  private async executeBranchAction({ task, run, usesPods }: RunContext<S>, action: 'merge' | 'artifact'): Promise<StepResult> {
     const done = (outcome: WorkflowStepOutcome, summary: string, outputs?: Partial<WorkflowStepOutputs>): StepResult => ({
       outcome,
       summary,
@@ -853,17 +876,21 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       return inPlace ? done('pass', 'the Ticket works in place') : done('inconclusive', 'the Ticket has no branch');
     }
     if (action === 'artifact') return done('pass', `kept branch ${run.branch} as an artifact`, { branch: run.branch });
-    const unmergeable = await this.changedChildRepos(task, run.branch);
+    const stray = await this.childReposWithCommitsOffBranch(task, run.branch);
+    if (stray.length > 0) return done('fail', strayCommits(stray, run.branch));
+    const unmergeable = usesPods ? await this.changedChildRepos(task, run.branch) : [];
     if (unmergeable.length > 0) {
       const named = unmergeable.map(({ path, commits }) => `${path} (${commits} ${commits === 1 ? 'commit' : 'commits'})`).join(', ');
-      return done('fail', `merge publishes only the Home Repo, but these Child Repos have commits on ${run.branch}: ${named}. Nothing was published`);
+      return done('fail', `with a Kubernetes step, merge publishes only the Home Repo, but these Child Repos have commits on ${run.branch}: ${named}. Nothing was published`);
     }
     if (!this.deps.mergeBranch) return done('inconclusive', 'merge is not available');
     const merged = await this.deps.mergeBranch(task, run);
     if (merged.ok) {
       const { resolved } = merged;
       const via = resolved ? ` after ${resolved.turns} conflict resolve ${resolved.turns === 1 ? 'turn' : 'turns'}` : '';
-      return done('pass', `merged ${run.branch} into ${run.baseBranch}${via}`, { branch: run.branch, ...(resolved ? { conflictedFiles: resolved.files } : {}) });
+      const into = merged.repos ? merged.repos.map(({ path, baseBranch }) => `${baseBranch} in ${path === HOME_REPO_PATH ? 'the Home Repo' : path}`).join(', ') : run.baseBranch;
+      if (into === '') return done('pass', `no repo has commits on ${run.branch} to merge`, { branch: run.branch });
+      return done('pass', `merged ${run.branch} into ${into}${via}`, { branch: run.branch, ...(resolved ? { conflictedFiles: resolved.files } : {}) });
     }
     return done(merged.reason === 'conflict' ? 'conflict' : 'fail', merged.detail, merged.conflictedFiles ? { conflictedFiles: merged.conflictedFiles } : undefined);
   }
@@ -876,10 +903,9 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       if (branch == null || baseBranch == null) return inconclusiveStep('the Ticket has no branch', mask);
       if (!this.deps.openPullRequests) return inconclusiveStep('open-pr is not available', mask);
       const cwd = this.deps.cwdFor(task);
+      const stray = await this.childReposWithCommitsOffBranch(task, branch);
+      if (stray.length > 0) return { ...inconclusiveStep(strayCommits(stray, branch), mask), outcome: 'fail' };
       const children = await this.changedChildRepos(task, branch);
-      const stray: string[] = [];
-      for (const { path } of children) if ((await Git.commitCount(join(cwd, path), 'HEAD', '--not', branch)) > 0) stray.push(path);
-      if (stray.length > 0) return { ...inconclusiveStep(`these Child Repos have commits that are not on ${branch}: ${stray.join(', ')}. Nothing was published`, mask), outcome: 'fail' };
       const pushed = ctx.mixed || ctx.location !== LOCAL_TARGET;
       const homeChanged = pushed || children.length === 0 || (await Git.commitCount(cwd, branch, '--not', baseBranch)) > 0;
       const repos = [...(homeChanged ? [{ path: HOME_REPO_PATH, baseBranch, pushed }] : []), ...children.map((child) => ({ path: child.path, baseBranch: child.baseBranch, pushed: false }))];
@@ -1081,7 +1107,6 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       if (step.uses === 'verify') return { outcome: 'pass', summary: 'no verification commands configured', stdout: '', exitCode: null, output: '' };
       if (step.uses === 'cleanup') return await this.cleanup(task, run);
       if (step.uses === 'comment' || step.uses === 'close-ticket') return await this.trackerAction(task, step);
-      if (step.uses === 'merge' || step.uses === 'artifact') return await this.executeBranchAction(task, run, step.uses);
       if (step.run === undefined) {
         return { outcome: 'inconclusive', summary: 'action not yet supported', stdout: '', exitCode: null, output: '' };
       }
