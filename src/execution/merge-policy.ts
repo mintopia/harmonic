@@ -254,7 +254,6 @@ async function fitToBase({ input, mergeOid, baseTipOid }: BuiltMerge): Promise<{
   };
 }
 
-/** A failed push that left the base where it was is final; if the base moved, reconcile the original build again (ADR-0040). */
 async function pushToRemote(merge: BuiltMerge, remote: string, deps: MergeBuildDeps): Promise<PublishResult> {
   const { input, baseTipOid } = merge;
   for (let attempt = 1; attempt <= MAX_PUSH_ATTEMPTS; attempt++) {
@@ -263,6 +262,7 @@ async function pushToRemote(merge: BuiltMerge, remote: string, deps: MergeBuildD
     const { tip, mergeOid } = fitted;
     const pushed = await Git.pushToRemoteBranch(input.baseDir, remote, mergeOid, input.baseBranch);
     if (!pushed.ok) {
+      // The remote can accept a push whose response never arrives.
       const tipAfter = await readBaseTip(input).catch(() => tip);
       const alreadyPushed = await Git.isAncestor(input.baseDir, tipAfter, mergeOid);
       if (!alreadyPushed && tipAfter === tip) return { kind: 'write-failed', detail: pushed.detail };
