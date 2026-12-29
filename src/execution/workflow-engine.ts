@@ -678,7 +678,6 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     return { path: repo.path, baseBranch, baseOid: await Git.mergeBase(dir, baseBranch, 'HEAD') };
   }
 
-  /** The Child Repos whose Task branch has commits its base branch lacks, each with how many. */
   private async childRepoCommits(task: S, branch: string): Promise<string[]> {
     const cwd = this.deps.cwdFor(task);
     const changed: string[] = [];

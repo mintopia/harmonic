@@ -10,7 +10,7 @@ import { forEachYielding } from '../reliability/yield.js';
 import { logger } from '../logger.js';
 import { GitError } from '../domain/errors.js';
 import { errorMessage } from '../error-handling.js';
-import { findUnsavedClones, WorktreeKeptError } from './unsaved-clones.js';
+import { findUnsavedClones, lockedReason, WorktreeKeptError } from './unsaved-clones.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -210,7 +210,7 @@ async function registeredWorktree(dir: string, worktreePath: string): Promise<Li
 /** Rejects with {@link WorktreeKeptError} when removing `worktreePath` would lose work or override an operator's lock. */
 async function assertRemovable(dir: string, worktreePath: string): Promise<void> {
   const lock = (await registeredWorktree(dir, worktreePath))?.lockedByOperator;
-  const kept = [...(lock === undefined ? [] : [{ path: '.', reason: lock === '' ? 'locked' : `locked: ${lock}` }]), ...(await findUnsavedClones(worktreePath, git))];
+  const kept = [...(lock === undefined ? [] : [{ path: '.', reason: lockedReason(lock) }]), ...(await findUnsavedClones(worktreePath, git))];
   if (kept.length > 0) throw new WorktreeKeptError(worktreePath, kept);
 }
 
@@ -424,7 +424,7 @@ export const Git = {
 
   unsavedClones: (worktreePath: string) => findUnsavedClones(worktreePath, git),
 
-  /** Rejects with {@link WorktreeKeptError} when a clone inside holds unsaved work, unless `discardClones`. */
+  /** Rejects with {@link WorktreeKeptError} on unsaved work or an operator's lock, unless `discardClones`. */
   removeWorktree: (dir: string, worktreePath: string, { discardClones = false }: RemoveWorktreeOptions = {}): Promise<void> =>
     withRepoLock(dir, async () => {
       if (!discardClones) await assertRemovable(dir, worktreePath);
@@ -464,7 +464,10 @@ export const Git = {
     return registered.some((w) => existsSync(w.path) && realpathSync(w.path) === target);
   },
 
-  /** Leave `worktreePath` a usable worktree of `dir`, or free for a fresh {@link addWorktree}. Rejects with {@link WorktreeKeptError} when a clone inside holds unsaved work. */
+  /**
+   * Clears `worktreePath` for a fresh {@link addWorktree} unless it is already usable; `discarded` means a stale directory was deleted.
+   * Rejects with {@link WorktreeKeptError} on unsaved work or an operator's lock.
+   */
   clearUnusableWorktree: (dir: string, worktreePath: string): Promise<'usable' | 'free' | 'discarded'> =>
     withRepoLock(dir, async () => {
       const onDisk = existsSync(worktreePath);
@@ -476,7 +479,7 @@ export const Git = {
       return onDisk ? 'discarded' : 'free';
     }),
 
-  /** Does not look for clones inside. */
+  /** Deletes unsaved work and overrides locks: callers check {@link assertRemovable} first. */
   removeRegisteredWorktree: (dir: string, worktreePath: string): Promise<void> =>
     withRepoLock(dir, async () => {
       if (await registeredWorktree(dir, worktreePath)) await deregisterWorktree(dir, worktreePath);
@@ -490,8 +493,8 @@ export const Git = {
    * Remove an orphaned worktree and the branch that was checked out there as
    * one repository-locked operation. `worktree remove` must happen first:
    * Git refuses to delete a branch while a worktree still checks it out.
-   * Rejects with {@link WorktreeKeptError} when a clone inside holds unsaved
-   * work, unless `discardClones`.
+   * Rejects with {@link WorktreeKeptError} on unsaved work or an operator's
+   * lock, unless `discardClones`.
    */
   removeWorktreeAndDeleteBranch: (
     dir: string,

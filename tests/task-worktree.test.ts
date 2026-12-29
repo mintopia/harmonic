@@ -418,12 +418,25 @@ describe('a Task worktree of a Home Repo (#1050)', () => {
       });
     }
 
-    it('leaves a worktree an operator locked untouched', async () => {
+    for (const [name, child] of [['the Home Repo', ''], ['a Child Repo', API]] as const) {
+      it(`leaves the worktree untouched when an operator locked the one of ${name}`, async () => {
+        await provision();
+        const tree = join(path, child);
+        git(tree, 'worktree', 'lock', '--reason', 'mine', tree);
+        await expect(removeTaskWorktree(home, path)).rejects.toThrow(`${child || '.'} (locked: mine)`);
+        await expect(retireTaskWorktree(home, path, branch, async () => true)).rejects.toThrow('locked: mine');
+        git(tree, 'worktree', 'unlock', tree);
+        expectWhole();
+      });
+    }
+
+    it('keeps the worktree when a Child Repo worktree has a damaged .git file', async () => {
       await provision();
-      git(home, 'worktree', 'lock', '--reason', 'mine', path);
-      await expect(removeTaskWorktree(home, path)).rejects.toThrow('mine');
-      expect(existsSync(join(path, 'shared.txt'))).toBe(true);
-      git(home, 'worktree', 'unlock', path);
+      writeFileSync(join(path, API, 'left.txt'), 'x\n');
+      writeFileSync(join(path, API, '.git'), 'gitdir: junk');
+      await expect(removeTaskWorktree(home, path)).rejects.toThrow('services/api (git could not read it)');
+      await expect(provision(true)).rejects.toThrow('git could not read it');
+      expect(existsSync(join(path, API, 'left.txt'))).toBe(true);
     });
 
     it('finishes when the Home Repo worktree has a damaged .git file', async () => {

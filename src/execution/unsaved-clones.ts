@@ -9,14 +9,12 @@ const execFileAsync = promisify(execFile);
 
 const FIND_TIMEOUT_MS = 60_000;
 
-/** A repository inside a worktree whose work would be lost with it. */
 export interface UnsavedClone {
-  /** Relative to the worktree; `.` when the worktree itself could not be searched. */
+  /** Relative to the worktree; `.` is the worktree itself. */
   path: string;
   reason: string;
 }
 
-/** Thrown instead of removing a worktree that holds an {@link UnsavedClone}. */
 export class WorktreeKeptError extends Error {
   constructor(
     worktreePath: string,
@@ -38,9 +36,10 @@ const lines = (output: string): string[] => output.split('\n').filter((line) => 
 const counted = (count: number, singular: string, plural: string): string[] =>
   count === 0 ? [] : [`${count} ${count === 1 ? singular : plural}`];
 
+const UNREADABLE = 'git could not read it';
 const ORPHANED = 'the repository it is a worktree of has moved, been replaced or been deleted';
 
-/** Includes worktrees whose commits or edits the repository they belong to would not keep. */
+/** Reports clones with unsaved work, and linked worktrees that are locked, unreadable, orphaned or hold commits on no branch. */
 export async function findUnsavedClones(worktreePath: string, runGit: RunGit): Promise<UnsavedClone[]> {
   if (!existsSync(worktreePath)) return [];
   let clones: FoundClone[];
@@ -51,26 +50,37 @@ export async function findUnsavedClones(worktreePath: string, runGit: RunGit): P
   }
   const unsaved: UnsavedClone[] = [];
   await forEachYielding(clones, async (clone) => {
-    const reason = await unsavedReasonOf(clone, runGit);
+    const reason = await unsavedReasonOf(clone, worktreePath, runGit);
     if (reason !== null) unsaved.push({ path: relative(worktreePath, clone.dir) || '.', reason });
   });
   return unsaved;
 }
 
-interface FoundClone {
-  dir: string;
-  kind: 'clone' | 'worktree' | 'orphaned-worktree';
+type LinkedWorktree = { kind: 'worktree'; gitDir: string } | { kind: 'orphaned-worktree' } | { kind: 'damaged-worktree' };
+type FoundClone = { dir: string } & ({ kind: 'clone' } | LinkedWorktree);
+
+async function unsavedReasonOf(clone: FoundClone, worktreePath: string, runGit: RunGit): Promise<string | null> {
+  switch (clone.kind) {
+    case 'clone':
+      return unsavedReason(clone.dir, runGit).catch(() => UNREADABLE);
+    case 'worktree':
+      return worktreeReason(clone.dir, clone.gitDir, clone.dir !== worktreePath, runGit).catch(() => UNREADABLE);
+    case 'orphaned-worktree':
+      return ORPHANED;
+    case 'damaged-worktree':
+      return UNREADABLE;
+  }
 }
 
-function unsavedReasonOf({ dir, kind }: FoundClone, runGit: RunGit): Promise<string | null> {
-  switch (kind) {
-    case 'clone':
-      return unsavedReason(dir, runGit).catch(() => 'git could not read it');
-    case 'worktree':
-      return detachedCommits(dir, runGit).catch(() => null);
-    case 'orphaned-worktree':
-      return Promise.resolve(ORPHANED);
-  }
+export const lockedReason = (lock: string): string => (lock === '' ? 'locked' : `locked: ${lock}`);
+
+async function worktreeReason(dir: string, gitDir: string, nested: boolean, runGit: RunGit): Promise<string | null> {
+  const lockFile = join(gitDir, 'locked');
+  const lock = existsSync(lockFile) ? (await readFile(lockFile, 'utf8')).trim() : null;
+  // Git holds this lock until `worktree add` finishes, so a killed one can have an unreadable HEAD but never any work.
+  if (lock === 'initializing') return detachedCommits(dir, runGit).catch(() => null);
+  if (lock !== null && nested) return lockedReason(lock);
+  return detachedCommits(dir, runGit);
 }
 
 /** Commits made on a detached HEAD become unreachable once the worktree goes. */
@@ -79,20 +89,26 @@ async function detachedCommits(dir: string, runGit: RunGit): Promise<string | nu
   return count === 0 ? null : `${count} ${count === 1 ? 'commit' : 'commits'} on no branch`;
 }
 
-const WORKTREE_GIT_DIR = /^gitdir: (.+\/worktrees\/[^/]+)$/;
+const WORKTREE_GIT_DIR = /\/worktrees\/[^/]+$/;
 
-/** Null for a submodule or a damaged file. */
-async function worktreeKind(gitFile: string): Promise<'worktree' | 'orphaned-worktree' | null> {
-  const gitDir = WORKTREE_GIT_DIR.exec((await readFile(gitFile, 'utf8')).trim())?.[1];
-  if (gitDir === undefined) return null;
-  return existsSync(resolve(dirname(gitFile), gitDir)) ? 'worktree' : 'orphaned-worktree';
+/** Null when the repository's data lives elsewhere, as a submodule's does, or when a killed `worktree add` left the file empty. */
+async function linkedWorktree(gitFile: string): Promise<LinkedWorktree | null> {
+  const content = (await readFile(gitFile, 'utf8')).trim();
+  if (content === '') return null;
+  const target = /^gitdir: (.+)$/.exec(content)?.[1];
+  if (target === undefined) return { kind: 'damaged-worktree' };
+  const gitDir = resolve(dirname(gitFile), target);
+  if (WORKTREE_GIT_DIR.test(target)) return existsSync(gitDir) ? { kind: 'worktree', gitDir } : { kind: 'orphaned-worktree' };
+  return existsSync(gitDir) ? null : { kind: 'damaged-worktree' };
 }
 
-/** Rejects with {@link WorktreeKeptError} when `dir` is a worktree its repository no longer knows, so its edits cannot be checked. */
-export async function assertNotOrphaned(dir: string): Promise<void> {
+/** Rejects with {@link WorktreeKeptError} when `dir` is a worktree that cannot be traced to its repository, so its edits cannot be checked. */
+export async function assertTraceable(dir: string): Promise<void> {
   const gitFile = join(dir, '.git');
-  const isWorktree = await stat(gitFile).then((s) => s.isFile(), () => false);
-  if (isWorktree && (await worktreeKind(gitFile)) === 'orphaned-worktree') throw new WorktreeKeptError(dir, [{ path: '.', reason: ORPHANED }]);
+  if (!existsSync(gitFile) || !(await stat(gitFile)).isFile()) return;
+  const linked = await linkedWorktree(gitFile);
+  if (linked === null || linked.kind === 'worktree') return;
+  throw new WorktreeKeptError(dir, [{ path: '.', reason: linked.kind === 'orphaned-worktree' ? ORPHANED : UNREADABLE }]);
 }
 
 async function findClones(worktreePath: string): Promise<FoundClone[]> {
@@ -112,8 +128,8 @@ async function findClones(worktreePath: string): Promise<FoundClone[]> {
     const dir = dirname(path);
     if (existsSync(join(path, 'objects'))) found.push({ dir, kind: 'clone' });
     else if ((await stat(path)).isFile()) {
-      const kind = await worktreeKind(path);
-      if (kind === 'worktree' || (kind === 'orphaned-worktree' && dir !== worktreePath)) found.push({ dir, kind });
+      const linked = await linkedWorktree(path);
+      if (linked !== null && (linked.kind === 'worktree' || dir !== worktreePath)) found.push({ dir, ...linked });
     }
   });
   return found;
