@@ -96,12 +96,24 @@ export type MergePolicyOutcome =
 export interface BuiltMerge {
   readonly input: MergePolicyInput;
   readonly mergeOid: string;
-  readonly snapshotOid: string; // base tip the merge was built on
+  readonly baseTipOid: string;
 }
 
-type MergeBuildFailure =
-  | { kind: 'escalated'; reason: 'conflict'; message: string; gitOutput: string }
-  | { kind: 'escalated'; reason: 'post-merge-red'; message: string };
+/** `detail` is the raw git or check output behind `message`. */
+interface MergeBuildFailure {
+  kind: 'escalated';
+  reason: 'conflict' | 'post-merge-red';
+  message: string;
+  detail: string;
+}
+
+/** Git refused the merge for a reason other than a conflict, e.g. unrelated histories. */
+export class MergeRefused extends Error {
+  constructor(detail: string) {
+    super(detail);
+    this.name = 'MergeRefused';
+  }
+}
 
 export type MergeBuildOutcome = { kind: 'built'; merge: BuiltMerge } | MergeBuildFailure;
 
@@ -125,10 +137,10 @@ function unsupportedGitMessage(taskBranch: string, baseBranch: string, rebuilds:
   return `Merging ${taskBranch} into ${baseBranch} could not be reconciled after ${rebuilds} rebuilds because this git is older than 2.38 and has no \`merge-tree --write-tree\` to reconcile a moved base without rebuilding each time; upgrade git to 2.38 or newer.`;
 }
 
-async function escalateConflict(input: MergePolicyInput, gitOutput: string): Promise<MergeBuildFailure> {
+async function escalateConflict(input: MergePolicyInput, detail: string): Promise<MergeBuildFailure> {
   await Git.abortMerge(input.baseDir);
   const message = conflictMessage(input.taskBranch, input.baseBranch, input.conflictResolveTurns);
-  return { kind: 'escalated', reason: 'conflict', message, gitOutput };
+  return { kind: 'escalated', reason: 'conflict', message, detail };
 }
 
 async function resolveConflict(
@@ -180,7 +192,7 @@ async function resolveConflict(
 
 async function criticalSection(input: MergePolicyInput, deps: MergeBuildDeps): Promise<{ kind: 'checked'; mergeOid: string } | MergeBuildFailure> {
   const merge = await Git.mergeNoFf(input.baseDir, input.taskBranch);
-  if (!merge.ok && !merge.conflict) throw new Error(merge.detail);
+  if (!merge.ok && !merge.conflict) throw new MergeRefused(merge.detail);
   const started: { mergeOid: string } | { conflict: true; paths: string[]; gitOutput: string } = merge.ok
     ? { mergeOid: merge.mergeOid }
     : { conflict: true, paths: await Git.unmergedPaths(input.baseDir), gitOutput: merge.detail };
@@ -207,7 +219,7 @@ async function criticalSection(input: MergePolicyInput, deps: MergeBuildDeps): P
     if (!check.pass) {
       logger.warn('merge: post-merge check failed; discarding isolated merge', { 'merge.oid': mergeOid });
       const message = postMergeRedMessage(input.taskBranch, input.baseBranch, check.output);
-      return { kind: 'escalated', reason: 'post-merge-red', message };
+      return { kind: 'escalated', reason: 'post-merge-red', message, detail: check.output };
     }
     emitStep(deps, { step: 'post-check-passed', mergeOid });
   } else {
@@ -231,11 +243,11 @@ type PublishResult =
  * lock — the operator, direct mode) never rejects: it re-reads the tip and
  * reconciles the ORIGINAL build onto it again, unbounded.
  */
-async function publish({ input, mergeOid, snapshotOid }: BuiltMerge, deps: MergeBuildDeps): Promise<PublishResult> {
+async function publish({ input, mergeOid, baseTipOid }: BuiltMerge, deps: MergeBuildDeps): Promise<PublishResult> {
   for (;;) {
     const tip = await Git.revParse(input.baseDir, input.baseBranch);
     let toPublish: string;
-    if (tip === snapshotOid) {
+    if (tip === baseTipOid) {
       toPublish = mergeOid;
     } else {
       const reconciled = await Git.reconcileMerge(input.baseDir, tip, mergeOid);
@@ -265,7 +277,7 @@ async function publish({ input, mergeOid, snapshotOid }: BuiltMerge, deps: Merge
       return { kind: 'write-failed', detail: cas.detail ?? 'update-ref failed' };
     }
 
-    if (tip !== snapshotOid) emitStep(deps, { step: 'reconciled', fromBase: snapshotOid, toBase: tip, mergeOid: toPublish });
+    if (tip !== baseTipOid) emitStep(deps, { step: 'reconciled', fromBase: baseTipOid, toBase: tip, mergeOid: toPublish });
 
     if (checkoutDir !== null) {
       try {
@@ -292,11 +304,15 @@ async function publish({ input, mergeOid, snapshotOid }: BuiltMerge, deps: Merge
   }
 }
 
-async function buildOnto(input: MergePolicyInput, deps: MergeBuildDeps, snapshotOid: string): Promise<MergeBuildOutcome> {
+function escalatedOutcome({ kind, reason, message }: MergeBuildFailure): MergePolicyOutcome {
+  return { kind, reason, message };
+}
+
+async function buildOnto(input: MergePolicyInput, deps: MergeBuildDeps, baseTipOid: string): Promise<MergeBuildOutcome> {
   const checked = await withEphemeralMergeWorktree(
     {
       repoDir: input.baseDir,
-      baseTipOid: snapshotOid,
+      baseTipOid,
       onRemoveError: ({ error, worktreeDir: adminPath }) => {
         logger.warn('merge: removing the isolated worktree failed', {
           'merge.repo': input.baseDir,
@@ -307,7 +323,7 @@ async function buildOnto(input: MergePolicyInput, deps: MergeBuildDeps, snapshot
     },
     (adminPath) => criticalSection({ ...input, baseDir: adminPath }, deps),
   );
-  return checked.kind === 'checked' ? { kind: 'built', merge: { input, mergeOid: checked.mergeOid, snapshotOid } } : checked;
+  return checked.kind === 'checked' ? { kind: 'built', merge: { input, mergeOid: checked.mergeOid, baseTipOid } } : checked;
 }
 
 /**
@@ -350,7 +366,7 @@ export async function publishMerge(built: BuiltMerge, deps: MergeBuildDeps): Pro
       return { kind: 'escalated', reason: 'write-failed', message: `Couldn't update ${input.baseBranch}: ${published.detail}` };
     }
 
-    emitStep(deps, { step: 'rebuilding', fromBase: merge.snapshotOid, toBase: published.currentTip, paths: published.paths });
+    emitStep(deps, { step: 'rebuilding', fromBase: merge.baseTipOid, toBase: published.currentTip, paths: published.paths });
     logger.warn('merge: reconcile conflict; rebuilding onto the new base tip', {
       'merge.repo': input.baseDir,
       'merge.base_branch': input.baseBranch,
@@ -369,7 +385,7 @@ export async function publishMerge(built: BuiltMerge, deps: MergeBuildDeps): Pro
       }
     }
     const rebuilt = await buildOnto(input, deps, published.currentTip);
-    if (rebuilt.kind === 'escalated') return { kind: 'escalated', reason: rebuilt.reason, message: rebuilt.message };
+    if (rebuilt.kind === 'escalated') return escalatedOutcome(rebuilt);
     merge = rebuilt.merge;
   }
 }
@@ -392,8 +408,7 @@ export async function runMergePolicy(input: MergePolicyInput, deps: MergePolicyD
       emitStep(deps, { step: 'started', baseBranch: input.baseBranch, taskBranch: input.taskBranch });
 
       const built = await buildMerge(input, deps);
-      const outcome: MergePolicyOutcome =
-        built.kind === 'built' ? await publishMerge(built.merge, deps) : { kind: 'escalated', reason: built.reason, message: built.message };
+      const outcome = built.kind === 'built' ? await publishMerge(built.merge, deps) : escalatedOutcome(built);
 
       if (outcome.kind === 'escalated') {
         logger.warn('merge: escalating', { 'merge.reason': outcome.reason });

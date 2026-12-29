@@ -10,7 +10,7 @@ import { runTimedCriticDrive } from '../verification/critic.js';
 import { integrationBranchName } from './epic-coordinator.js';
 import { withBaseCheckoutLock } from './repo-lock.js';
 import { logger } from '../logger.js';
-import { buildMerge, publishMerge, runMergePolicy, type MergeBuildDeps, type MergePolicyDeps, type MergePolicyOutcome, type PostMergeCheckResult } from './merge-policy.js';
+import { buildMerge, MergeRefused, publishMerge, runMergePolicy, type MergeBuildDeps, type MergePolicyDeps, type MergePolicyOutcome, type PostMergeCheckResult } from './merge-policy.js';
 import type { RunnerOptions } from './runner.js';
 import type { RunnerEvents } from './runner-options.js';
 import type { TaskArchive } from '../archive/task-archive.js';
@@ -213,10 +213,11 @@ export class MergeCoordinator {
       runPostMergeCheck: async () => ({ pass: true, output: '' }),
     };
     const branchTip = await Git.revParse(repoDir, branch);
-    const built = await buildMerge({ baseDir: repoDir, baseBranch, taskBranch: branchTip, conflictResolveTurns: 0, postMergeCheck: false }, deps);
-    if (built.kind === 'escalated') {
-      return this.resolveTicketConflict(task, run, built.reason === 'conflict' ? built.gitOutput : built.message);
-    }
+    const built = await buildMerge({ baseDir: repoDir, baseBranch, taskBranch: branchTip, conflictResolveTurns: 0, postMergeCheck: false }, deps).catch((err: unknown) => {
+      if (err instanceof MergeRefused) return { kind: 'refused' as const, detail: err.message };
+      throw err;
+    });
+    if (built.kind !== 'built') return this.resolveTicketConflict(task, run, built.detail);
     const outcome = await withBaseCheckoutLock(repoDir, async (): Promise<MergePolicyOutcome | { kind: 'dirty-checkout' }> => {
       const checkoutDir = await Git.branchCheckedOutAt(repoDir, baseBranch);
       if (checkoutDir !== null && (await Git.isDirty(checkoutDir))) return { kind: 'dirty-checkout' };

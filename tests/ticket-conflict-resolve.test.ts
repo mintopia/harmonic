@@ -138,4 +138,15 @@ describe('Ticket merge', () => {
     expect(outcome).toMatchObject({ ok: false, reason: 'conflict', detail: expect.stringContaining('Merge conflict in base.txt') });
     expect(git(repo, 'show', 'main:base.txt')).toBe('main version');
   });
+
+  it('fails the merge without throwing when git refuses it for a reason other than a conflict', async () => {
+    const repo = await ticketRepo('feature.txt');
+    const baseTip = git(repo, 'rev-parse', 'main');
+    const unrelated = git(repo, 'commit-tree', '-m', 'unrelated root', 'ticket/1^{tree}');
+    git(repo, 'update-ref', 'refs/heads/ticket/1', unrelated);
+
+    expect(await setup(repo, 0, 1).merge()).toMatchObject({ ok: false, reason: 'conflict', detail: expect.stringContaining('unrelated histories') });
+
+    expect(git(repo, 'rev-parse', 'main')).toBe(baseTip);
+  });
 });
