@@ -37,7 +37,7 @@ const lines = (output: string): string[] => output.split('\n').filter((line) => 
 const counted = (count: number, singular: string, plural: string): string[] =>
   count === 0 ? [] : [`${count} ${count === 1 ? singular : plural}`];
 
-/** Only a `.git` directory marks a clone: Harmonic's own worktrees and submodules have a `.git` file. Unreadable ones are reported, not skipped. */
+/** Only a `.git` directory marks a clone: Harmonic's own worktrees and submodules have a `.git` file. */
 export async function findUnsavedClones(worktreePath: string, runGit: RunGit): Promise<UnsavedClone[]> {
   if (!existsSync(worktreePath)) return [];
   let clones: string[];

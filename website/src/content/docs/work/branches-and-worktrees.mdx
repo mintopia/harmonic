@@ -53,9 +53,10 @@ What happens across Attempts:
 - The worktree is removed when the task finishes, unless the agent cloned
   another repository inside it and that clone has commits on no remote,
   stashes or uncommitted files. Harmonic then keeps the worktree, and
-  **Operations** shows the clone's folder and what is unsaved. Push or commit
-  the work and the worktree is removed automatically. To throw the work away,
-  choose **Force cleanup** and confirm.
+  **Operations** shows the clone's folder and what is unsaved. The
+  worktree is removed automatically once every commit in the clone is pushed
+  and it has no stashes or uncommitted files; committing without pushing is
+  not enough. To throw the work away, choose **Force cleanup** and confirm.
 
 Pick worktree mode when you want the agent working somewhere separate from
 what's currently checked out, or when a ticket needs multiple Attempts and

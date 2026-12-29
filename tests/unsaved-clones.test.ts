@@ -31,7 +31,6 @@ interface Fixture {
   clone: string;
 }
 
-/** A Task worktree whose gitignored `vendor/lib` the agent cloned from `upstream`. */
 function fixture(...cloneArgs: string[]): Fixture {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'harmonic-unsaved-clones-')));
   roots.push(root);
