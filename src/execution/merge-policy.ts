@@ -14,6 +14,8 @@ const MAX_RECONCILE_REBUILDS = 2;
 
 const UNSUPPORTED_GIT_MAX_REBUILDS = 8;
 
+const MAX_PUSH_ATTEMPTS = 5;
+
 export interface ConflictResolveContext {
   baseDir: string;
   baseBranch: string;
@@ -80,6 +82,8 @@ export interface MergePolicyInput {
   baseDir: string; // persistent repository checkout: its repo identity is the mutex key and it owns baseBranch
   baseBranch: string;
   taskBranch: string;
+  /** Merge this remote's branches and push the result there; local branches stay put. The caller fetches `taskBranch`. */
+  remote?: string;
   conflictResolveTurns: number; // bounded agentic resolve turns; 0 => escalate on first conflict
   postMergeCheck: boolean; // run the post-merge deterministic check in the isolated worktree
   spanAttributes?: Record<string, string | number | boolean>; // extra attributes for the merge span (e.g. run.id)
@@ -186,8 +190,11 @@ async function resolveConflict(
   return { escalated: true };
 }
 
+const readBaseTip = ({ baseDir, baseBranch, remote }: MergePolicyInput): Promise<string> =>
+  remote === undefined ? Git.revParse(baseDir, baseBranch) : Git.fetchRemoteBranch(baseDir, remote, baseBranch);
+
 async function criticalSection(input: MergePolicyInput, deps: MergeBuildDeps): Promise<{ kind: 'checked'; mergeOid: string } | MergeBuildFailure> {
-  const merge = await Git.mergeNoFf(input.baseDir, input.taskBranch);
+  const merge = await Git.mergeNoFf(input.baseDir, input.remote === undefined ? input.taskBranch : `refs/remotes/${input.remote}/${input.taskBranch}`);
   if (!merge.ok && !merge.conflict) throw new MergeRefused(merge.detail);
   const started: { mergeOid: string } | { conflict: true; paths: string[]; rawOutput: string } = merge.ok
     ? { mergeOid: merge.mergeOid }
@@ -235,7 +242,7 @@ interface ReconcileConflict {
 type PublishResult = { kind: 'published'; mergeOid: string } | ReconcileConflict | { kind: 'write-failed'; detail: string };
 
 async function fitToBase({ input, mergeOid, baseTipOid }: BuiltMerge): Promise<{ kind: 'fits'; tip: string; mergeOid: string } | ReconcileConflict> {
-  const tip = await Git.revParse(input.baseDir, input.baseBranch);
+  const tip = await readBaseTip(input);
   if (tip === baseTipOid) return { kind: 'fits', tip, mergeOid };
   const reconciled = await Git.reconcileMerge(input.baseDir, tip, mergeOid);
   if (reconciled.ok) return { kind: 'fits', tip, mergeOid: reconciled.mergeOid };
@@ -247,9 +254,33 @@ async function fitToBase({ input, mergeOid, baseTipOid }: BuiltMerge): Promise<{
   };
 }
 
+/** A failed push that left the base where it was is final; if the base moved, reconcile the original build again (ADR-0040). */
+async function pushToRemote(merge: BuiltMerge, remote: string, deps: MergeBuildDeps): Promise<PublishResult> {
+  const { input, baseTipOid } = merge;
+  for (let attempt = 1; attempt <= MAX_PUSH_ATTEMPTS; attempt++) {
+    const fitted = await fitToBase(merge);
+    if (fitted.kind === 'reconcile-conflict') return fitted;
+    const { tip, mergeOid } = fitted;
+    const pushed = await Git.pushToRemoteBranch(input.baseDir, remote, mergeOid, input.baseBranch);
+    if (!pushed.ok) {
+      const tipAfter = await readBaseTip(input).catch(() => tip);
+      const landedAnyway = await Git.isAncestor(input.baseDir, tipAfter, mergeOid);
+      if (!landedAnyway && tipAfter === tip) return { kind: 'write-failed', detail: pushed.detail };
+      if (!landedAnyway) {
+        logger.warn('merge: remote base moved before the push; reconciling onto it', { 'merge.repo': input.baseDir, 'merge.base_branch': input.baseBranch, 'merge.attempt': attempt });
+        continue;
+      }
+    }
+    if (tip !== baseTipOid) emitStep(deps, { step: 'reconciled', fromBase: baseTipOid, toBase: tip, mergeOid });
+    return { kind: 'published', mergeOid };
+  }
+  return { kind: 'write-failed', detail: `it kept moving; gave up after ${MAX_PUSH_ATTEMPTS} push attempts` };
+}
+
 /** A lost ref write means a writer outside the lock moved the tip: reconcile the original build again, never reject (ADR-0040). */
 async function publish(merge: BuiltMerge, deps: MergeBuildDeps): Promise<PublishResult> {
   const { input, baseTipOid } = merge;
+  if (input.remote !== undefined) return pushToRemote(merge, input.remote, deps);
   for (;;) {
     const fitted = await fitToBase(merge);
     if (fitted.kind === 'reconcile-conflict') return fitted;
@@ -321,7 +352,7 @@ async function buildOnto(input: MergePolicyInput, deps: MergeBuildDeps, baseTipO
 
 /** Call without the base-checkout lock: a resolve turn can take minutes. */
 export async function buildMerge(input: MergePolicyInput, deps: MergeBuildDeps): Promise<MergeBuildOutcome> {
-  return buildOnto(input, deps, await Git.revParse(input.baseDir, input.baseBranch));
+  return buildOnto(input, deps, await readBaseTip(input));
 }
 
 async function withPublishLock<T>(repoDir: string, work: () => Promise<T>): Promise<T> {
@@ -388,10 +419,11 @@ async function checkFit(slot: PublishSlot): Promise<PublishBlock | null> {
 }
 
 async function publishSlot(slot: PublishSlot): Promise<PublishBlock | null> {
+  const { baseBranch, remote } = slot.merge.input;
   const published = await publish(slot.merge, slot.deps);
   if (published.kind === 'reconcile-conflict') return { kind: 'conflict', slot, conflict: published };
   if (published.kind === 'write-failed') {
-    return { kind: 'stopped', slot, failure: { reason: 'write-failed', message: `Couldn't update ${slot.merge.input.baseBranch}: ${published.detail}` } };
+    return { kind: 'stopped', slot, failure: { reason: 'write-failed', message: `Couldn't ${remote === undefined ? `update ${baseBranch}` : `push ${baseBranch} to ${remote}`}: ${published.detail}` } };
   }
   slot.mergeOid = published.mergeOid;
   slot.onMerged?.(published.mergeOid);

@@ -339,19 +339,18 @@ export const Git = {
     return Git.revParse(dir, tracking);
   },
 
-  /** Push `oid` to `refs/heads/<branch>` on `remote` as a plain fast-forward; a moved remote is `rejected`, never forced. */
+  /** Push `oid` to `refs/heads/<branch>` on `remote` as a plain fast-forward, never forced. */
   async pushToRemoteBranch(
     dir: string,
     remote: string,
     oid: string,
     branch: string,
-  ): Promise<{ ok: true } | { ok: false; rejected: boolean; detail: string }> {
+  ): Promise<{ ok: true } | { ok: false; detail: string }> {
     try {
       await git(dir, 'push', remote, `${oid}:refs/heads/${branch}`);
       return { ok: true };
     } catch (err) {
-      const detail = err instanceof GitError ? err.message : String(err);
-      return { ok: false, rejected: /non-fast-forward|fetch first|rejected|stale info/i.test(detail), detail };
+      return { ok: false, detail: errorMessage(err) };
     }
   },
 

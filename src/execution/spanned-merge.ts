@@ -28,6 +28,8 @@ export interface SpannedMergeInput {
   homeDir: string;
   homeBase: string;
   branch: string;
+  /** Merge and push this remote's branches, where a pod's work is, instead of the local ones. */
+  remote?: string | undefined;
   repos: readonly TaskRepo[];
   conflictResolveTurns: number;
   noConflictTurnsReason: string | null;
@@ -78,21 +80,32 @@ class SpannedMerge {
   }
 
   private async readRepo(repo: TaskRepo): Promise<void> {
-    const { homeDir, homeBase, branch, recordedMergeOidByRepoPath } = this.input;
+    const { homeDir, homeBase, remote, recordedMergeOidByRepoPath } = this.input;
     const { path } = repo;
     const dir = join(homeDir, path);
     assertOwnRepo(path, dir);
     const target = { path, dir, baseBranch: repoBaseBranch(repo, homeBase) };
-    if ((await Git.commitCount(dir, branch, '--not', target.baseBranch)) > 0) {
+    const base = remote === undefined ? target.baseBranch : await Git.fetchRemoteBranch(dir, remote, target.baseBranch);
+    const { tip, pushed } = await this.taskTip(dir);
+    if (tip !== null && (await Git.commitCount(dir, tip, '--not', base)) > 0) {
+      if (!pushed) throw new Error(`${this.input.branch} has commits here but is missing on ${remote}. Push it, then retry`);
       this.waiting.push(target);
       return;
     }
     const recorded = recordedMergeOidByRepoPath.get(path);
-    const mergeOid = (await Git.taskMergeCommit(dir, target.baseBranch, branch)) ?? (recorded !== undefined && (await Git.isAncestor(dir, target.baseBranch, recorded)) ? recorded : null);
+    const mergeOid = (tip === null ? null : await Git.taskMergeCommit(dir, base, tip)) ?? (recorded !== undefined && (await Git.isAncestor(dir, base, recorded)) ? recorded : null);
     if (mergeOid === null) return;
     this.mergedEarlier.push(target);
+    if (remote !== undefined) return;
     const syncedBeforeRecording = recorded === mergeOid;
     if (!syncedBeforeRecording) await this.finishSync(target, mergeOid);
+  }
+
+  private async taskTip(dir: string): Promise<{ tip: string | null; pushed: boolean }> {
+    const { branch, remote } = this.input;
+    if (remote === undefined) return { tip: branch, pushed: true };
+    if ((await Git.remoteBranchTip(dir, remote, branch)) !== null) return { tip: await Git.fetchRemoteBranch(dir, remote, branch), pushed: true };
+    return { tip: (await Git.branchExists(dir, branch)) ? branch : null, pushed: false };
   }
 
   private async finishSync({ path, dir, baseBranch }: RepoMergeTarget, mergeOid: string): Promise<void> {
@@ -113,11 +126,11 @@ class SpannedMerge {
     }
     const published = await publishMerges(pending);
     if (published.kind === 'stopped') return this.fail(this.waiting[published.index]!.path, published.reason, published.message);
-    const { homeDir, homeBase, branch } = this.input;
+    const { homeDir, homeBase, branch, remote } = this.input;
     return {
       ok: true,
       mode: 'cas',
-      oid: await Git.revParse(homeDir, homeBase),
+      oid: await Git.revParse(homeDir, remote === undefined ? homeBase : `refs/remotes/${remote}/${homeBase}`),
       baseBranch: homeBase,
       branch,
       repos: [...this.mergedEarlier, ...this.mergedNow].map(({ path, baseBranch }) => ({ path, baseBranch })),
@@ -127,11 +140,11 @@ class SpannedMerge {
 
   private async build(target: RepoMergeTarget): Promise<{ pending: PendingMerge } | { outcome: MergeIntoBaseOutcome }> {
     const { path, dir, baseBranch } = target;
-    const { branch, conflictResolveTurns, onStep } = this.input;
+    const { branch, remote, conflictResolveTurns, onStep } = this.input;
     const deps = this.buildDeps(target);
     onStep(path, { step: 'started', baseBranch, taskBranch: branch });
     try {
-      const built = await buildMerge({ baseDir: dir, baseBranch, taskBranch: branch, conflictResolveTurns, postMergeCheck: false }, deps);
+      const built = await buildMerge({ baseDir: dir, baseBranch, taskBranch: branch, ...(remote === undefined ? {} : { remote }), conflictResolveTurns, postMergeCheck: false }, deps);
       if (built.kind === 'escalated') return { outcome: this.fail(path, built.reason, built.message) };
       const onMerged = (mergeOid: string): void => {
         this.mergedNow.push(target);
@@ -162,8 +175,9 @@ class SpannedMerge {
     this.input.onStep(path, { step: 'escalated', reason, message });
     const merged = [...this.mergedEarlier, ...this.mergedNow];
     const unmerged = this.waiting.filter((target) => !this.mergedNow.includes(target));
-    const rest = unmerged.length === 0 ? '' : ` Not merged: ${listTargets(unmerged)}.`;
-    const progress = merged.length === 0 ? 'Nothing was published.' : `Merged: ${listTargets(merged)}.${rest} Retry merges only the rest.`;
+    const [did, didNot, redo] = this.input.remote === undefined ? ['Merged', 'Not merged', 'merges'] : ['Pushed', 'Not pushed', 'pushes'];
+    const rest = unmerged.length === 0 ? '' : ` ${didNot}: ${listTargets(unmerged)}.`;
+    const progress = merged.length === 0 ? 'Nothing was published.' : `${did}: ${listTargets(merged)}.${rest} Retry ${redo} only the rest.`;
     const unavailable = reason === 'conflict' && this.input.noConflictTurnsReason !== null ? `${this.input.noConflictTurnsReason} It cannot run the conflict resolution turn. ` : '';
     return {
       ok: false,

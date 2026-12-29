@@ -74,7 +74,12 @@ every changed repo before it moves any base branch. If one repo's merge can't
 be built, nothing is published and the Task escalates, naming that repo and
 the reason. Unchanged repos are skipped. A Child Repo that is missing at merge
 time also escalates the Task by name. The Timeline shows the repo beside each
-merge step. Tasks on Kubernetes merge only the Home Repo.
+merge step.
+
+Tasks on Kubernetes follow the same rule on the remotes. Harmonic fetches each
+changed repo's base and Task branch, builds every merge, then pushes each base
+to `origin`. Your local branches don't move. If a base moved on the remote,
+only that repo's merge is updated.
 
 After a successful merge, Harmonic closes the mirrored ticket in the tracker.
 If the close fails, the Task still completes and shows a **ticket close
@@ -97,7 +102,8 @@ says why:
 - **Post-merge check failed.** A post-merge command went red after the merge.
   Harmonic reverts the merge and records the revert on the Timeline.
 - **Base update failed.** Harmonic couldn't write the base branch, for example
-  because another git process held its lock. Nothing in the work conflicted.
+  because another git process held its lock, or couldn't push it because the
+  remote protects the branch. Nothing in the work conflicted.
 - **Partly finished merge.** Publishing stopped partway through several repos.
-  The escalation lists which repos merged and which didn't. A retry skips the
-  merged repos and finishes the rest.
+  The escalation lists which repos merged, or were pushed, and which weren't. A
+  retry skips the finished repos and completes the rest.

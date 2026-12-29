@@ -807,17 +807,17 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     return { path: repo.path, baseBranch, baseOid: await Git.forkPoint(dir, 'HEAD', await baseRefs(dir, baseBranch, usesPods)) };
   }
 
-  private async changedChildRepos(ctx: RunContext<S>, branch: string): Promise<{ path: string; baseBranch: string; commits: number }[]> {
+  private async changedChildRepos(ctx: RunContext<S>, branch: string): Promise<{ path: string; baseBranch: string }[]> {
     const { task } = ctx;
     const cwd = this.deps.cwdFor(task);
-    const changed: { path: string; baseBranch: string; commits: number }[] = [];
+    const changed: { path: string; baseBranch: string }[] = [];
     if (cwd === task.workingDir) return changed;
     for (const repo of task.repos ?? []) {
       if (repo.path === HOME_REPO_PATH) continue;
       const baseBranch = await this.worktreeBaseBranch(task, repo);
       const dir = join(cwd, repo.path);
       const commits = await Git.commitCount(dir, 'HEAD', branch, '--not', ...(await baseRefs(dir, baseBranch, ctx.usesPods)));
-      if (commits > 0) changed.push({ path: repo.path, baseBranch, commits });
+      if (commits > 0) changed.push({ path: repo.path, baseBranch });
     }
     return changed;
   }
@@ -966,11 +966,6 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     if (this.podsHoldWork(ctx)) await this.pullRepos(task);
     const stray = await this.childReposWithCommitsOffBranch(task, run.branch);
     if (stray.length > 0) return done('fail', strayCommits(stray, run.branch));
-    const unmergeable = ctx.usesPods ? await this.changedChildRepos(ctx, run.branch) : [];
-    if (unmergeable.length > 0) {
-      const named = unmergeable.map(({ path, commits }) => `${path} (${commits} ${commits === 1 ? 'commit' : 'commits'})`).join(', ');
-      return done('fail', `with a Kubernetes step, merge publishes only the Home Repo, but these Child Repos have commits on ${run.branch}: ${named}. Nothing was published`);
-    }
     if (!this.deps.mergeBranch) return done('inconclusive', 'merge is not available');
     const merged = await this.deps.mergeBranch(task, run);
     if (merged.ok) {
