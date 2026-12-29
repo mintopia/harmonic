@@ -40,15 +40,14 @@ export class AcpTurnFailedError extends Error {
   }
 }
 
-/** The last agent message of one turn. */
-export interface AcpMessage {
+export interface FinalTurnMessage {
   /** The harness's own id for the message, when it sends one. */
   id: string | null;
   text: string;
 }
 
 /** Returns the reason a turn failed when its last message is the harness's own error report, else null. */
-export type FindTurnError = (turn: { sessionId: string; lastMessage: AcpMessage }) => Promise<string | null>;
+export type FindTurnError = (turn: { sessionId: string; lastMessage: FinalTurnMessage }) => Promise<string | null>;
 
 const ACP_AUTH_REQUIRED = -32000;
 
@@ -189,7 +188,7 @@ export class AcpDriver {
    */
   private loading = false;
   private lastActivityAt = 0;
-  private lastMessage: AcpMessage | null = null;
+  private lastMessage: FinalTurnMessage | null = null;
   private readonly outstandingTools = new Set<string>();
   private completionGraceMs: number | null = null;
 
@@ -202,7 +201,6 @@ export class AcpDriver {
     private readonly handshakeTimeoutMs: number = DEFAULT_HANDSHAKE_TIMEOUT_MS,
     /** ACP login for a harness that needs one; its key is masked in everything the harness sends. */
     private readonly login?: AcpLogin,
-    /** For a harness that reports a failed turn as an ordinary reply. */
     private readonly findTurnError?: FindTurnError,
   ) {
     this.connection = new AcpConnection(child.stdin!, child.stdout!, {

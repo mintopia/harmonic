@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { access, readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import type { AcpMessage, FindTurnError } from '../../acp/driver.js';
+import type { FinalTurnMessage, FindTurnError } from '../../acp/driver.js';
 import { orFallback, reportFailure, type FailureReport } from '../../error-handling.js';
 import { forEachYielding } from '../../reliability/yield.js';
 import { dominantModel, foldModels, usageFromModels, type ParsedSession, type ProcessNode, type UsageTurn } from '../usage.js';
@@ -317,7 +317,7 @@ const REPLY_LOG_TIMEOUT_MS = 2_000;
 const REPLY_LOG_POLL_MS = 100;
 
 /** Real replies are logged under the step their ACP message id names; Antigravity's own error reports are not logged. */
-function isLoggedReply(line: string, message: AcpMessage): boolean {
+function isLoggedReply(line: string, message: FinalTurnMessage): boolean {
   const row = asRecord(parseJson(line));
   const response = responseOf(row);
   if (!row || !response) return false;
@@ -328,15 +328,14 @@ function isLoggedReply(line: string, message: AcpMessage): boolean {
 class LoggedReplySearch implements LineAccumulator {
   found = false;
 
-  constructor(private readonly message: AcpMessage) {}
+  constructor(private readonly message: FinalTurnMessage) {}
 
   fold(line: string): void {
     this.found ||= isLoggedReply(line, this.message);
   }
 }
 
-/** Waits briefly for the log, which may be written just after the turn ends. */
-async function replyWasLogged(file: string, message: AcpMessage): Promise<boolean> {
+async function waitForLoggedReply(file: string, message: FinalTurnMessage): Promise<boolean> {
   const cursor = new LineCursor(file, () => new LoggedReplySearch(message));
   const deadline = Date.now() + REPLY_LOG_TIMEOUT_MS;
   for (;;) {
@@ -351,7 +350,7 @@ export const antigravityTurnErrorFinder = ({ sessionLogDir }: { sessionLogDir?: 
   async ({ sessionId, lastMessage }) => {
     const reason = lastMessage.text.trim();
     if (!reason.startsWith(ERROR_REPLY_PREFIX)) return null;
-    const logged = isTraversalSafeSegment(sessionId) && (await replyWasLogged(logFile(brainDir(sessionLogDir), sessionId), lastMessage));
+    const logged = isTraversalSafeSegment(sessionId) && (await waitForLoggedReply(logFile(brainDir(sessionLogDir), sessionId), lastMessage));
     return logged ? null : reason;
   };
 

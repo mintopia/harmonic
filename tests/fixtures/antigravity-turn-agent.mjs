@@ -1,4 +1,4 @@
-// Replays turns recorded from `agy acp` 1.6.5: each message carries `step-N`, and only real replies reach the transcript as step N.
+// `agy acp` 1.6.5 gives each message the id `step-N`; only real replies reach the transcript, as step N.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
