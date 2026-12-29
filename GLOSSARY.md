@@ -671,7 +671,7 @@ satisfies dependent Tickets.
 
 **Merge**:
 The Ticket-level step after a passing verdict, one policy on every path
-(ADR-0001): under an in-process mutex per Workspace repository, an ordinary merge commit of the ticket
+(ADR-0001): under an in-process mutex per repository, an ordinary merge commit of the ticket
 branch — onto the Integration branch for an Epic Member, onto develop
 otherwise — then the deterministic verify commands once on the merged base
 tip. Green releases the mutex; red discards the merge and escalates. A
@@ -682,7 +682,9 @@ no one's commit is overwritten (ADR-0040). A verdict attaches to the Attempt,
 never to a SHA. When the merged branch is checked out in the base checkout,
 Harmonic brings its files forward path by path. It never switches that
 checkout's branch, overwrites the operator's uncommitted work, or lets a dirty
-checkout block the merge (ADR-0039).
+checkout block the merge (ADR-0039). A Task spanning several repos publishes
+only once every changed repo's merge is built, holding their mutexes in one
+fixed order. A rerun skips repos already merged (ADR-0060).
 _Avoid_: accept, merge gate, land (banned)
 
 ### Pause and Resume

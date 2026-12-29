@@ -52,7 +52,7 @@ determines what happens after verification:
 
 | Step | What happens |
 | --- | --- |
-| `merge` | Merge the branch into its base branch. |
+| `merge` | Merge the branch into its base branch. In a Workspace with Child Repos, every changed repo is merged, or none is. |
 | `open-pr` | Push the branch and open a pull request for your usual PR flow. In a Workspace with Child Repos, it opens one pull request per changed repo. |
 | `artifact` | Leave the branch or output for you or CI to pick up. |
 
@@ -68,6 +68,13 @@ If multiple Attempts open requests, it shows each repo's newest one.
 When a Task changes several repos, one request is opened for each. The Task
 page lists them all by repo, and each request links to the others and to the
 ticket. A retry reuses requests that are still open instead of opening new ones.
+
+A merge across several repos works differently. Harmonic builds the merge in
+every changed repo before it moves any base branch. If one repo's merge can't
+be built, nothing is published and the Task escalates, naming that repo and
+the reason. Unchanged repos are skipped. A Child Repo that is missing at merge
+time also escalates the Task by name. The Timeline shows the repo beside each
+merge step. Tasks on Kubernetes merge only the Home Repo.
 
 After a successful merge, Harmonic closes the mirrored ticket in the tracker.
 If the close fails, the Task still completes and shows a **ticket close
@@ -91,3 +98,6 @@ says why:
   Harmonic reverts the merge and records the revert on the Timeline.
 - **Base update failed.** Harmonic couldn't write the base branch, for example
   because another git process held its lock. Nothing in the work conflicted.
+- **Partly finished merge.** Publishing stopped partway through several repos.
+  The escalation lists which repos merged and which didn't. A retry skips the
+  merged repos and finishes the rest.

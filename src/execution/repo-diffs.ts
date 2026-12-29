@@ -27,6 +27,12 @@ function repoDir(task: DiffTask, path: string): string {
 
 const baseRevision = (dir: string, baseOid: string | null): Promise<string> => (baseOid === null ? Git.emptyTreeOid(dir) : Promise.resolve(baseOid));
 
+/** An earlier Attempt may already have merged the branch, so its fork is read from the base as it was before that merge. */
+async function branchFork(dir: string, baseBranch: string, headOid: string): Promise<string> {
+  const mergeOid = await Git.taskMergeCommit(dir, baseBranch, headOid);
+  return Git.mergeBase(dir, mergeOid === null ? baseBranch : `${mergeOid}^1`, headOid);
+}
+
 async function snapshotRepo(task: DiffTask, branch: string | null, repo: TaskRepo, earlier: AttemptRepoDiff | undefined): Promise<AttemptRepoDiff> {
   const dir = repoDir(task, repo.path);
   const direct = task.isolationMode !== 'worktree';
@@ -34,7 +40,7 @@ async function snapshotRepo(task: DiffTask, branch: string | null, repo: TaskRep
   const unchangedSinceEarlier = earlier !== undefined && earlier.stat !== null && earlier.headOid === headOid;
   // Once merged, the branch no longer shows what it added, so recomputing would lose the diff.
   if (unchangedSinceEarlier) return earlier;
-  const baseOid = direct ? repo.baseOid : await Git.mergeBase(dir, repo.baseBranch!, headOid!);
+  const baseOid = direct ? repo.baseOid : await branchFork(dir, repo.baseBranch!, headOid!);
   const stat = headOid === null || headOid === baseOid ? '' : await Git.numstatRange(dir, await baseRevision(dir, baseOid), headOid);
   return { path: repo.path, baseBranch: repo.baseBranch, baseOid, headOid, stat };
 }

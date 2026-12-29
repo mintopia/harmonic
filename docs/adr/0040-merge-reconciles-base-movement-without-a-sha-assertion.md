@@ -8,7 +8,9 @@ Amended 2026-11-12: the bounded resolve turns apply to Ticket workflow `merge` s
 Current status (2026-12-29): `src/execution/merge-policy.ts` builds the merge
 off-lock (`buildMerge`) and reconciles its result onto a moved base during
 publication (`publishMerge`). A caller can hold a built merge and publish it
-later (ADR-0060); Task and Epic merges both use this pair. The
+later (ADR-0060); Task and Epic merges both use this pair. A Task spanning
+several repos publishes them together (`publishMerges`), checking that every
+merge fits its current base before moving any. The
 CAS write in `publish` guards only the current ref update and retries on a
 miss; it does not invalidate the verdict.
 

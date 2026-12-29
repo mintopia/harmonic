@@ -158,6 +158,28 @@ describe('lifecycleTimelineRows', () => {
     expect(rows[0]).toMatchObject({ label: 'Conflicts in 2 files', detail: 'src/a.ts\nsrc/b.ts', tone: 'awaiting', tag: 'MERGE' });
   });
 
+  it('names the repo on multi-repo merge steps, keeping merged and escalated and dropping post-check-skipped', () => {
+    const rows = lifecycleTimelineRows([
+      lifecycle(10, { event: 'merge-step', repo: 'services/api', step: { step: 'started', baseBranch: 'develop', taskBranch: 'task/1' } }),
+      lifecycle(20, { event: 'merge-step', repo: '.', step: { step: 'post-check-skipped', mergeOid: 'abcdef1234567' } }),
+      lifecycle(30, { event: 'merge-step', repo: '.', step: { step: 'checkout-synced', mergeOid: 'abcdef1234567', mergedPaths: ['a.ts'], keptPaths: ['b.ts'] } }),
+      lifecycle(40, { event: 'merge-step', repo: '.', step: { step: 'merged', mergeOid: 'abcdef1234567' } }),
+      lifecycle(50, { event: 'merge-step', repo: 'services/api', step: { step: 'escalated', reason: 'conflict', message: 'boom' } }),
+    ]);
+
+    expect(rows.map((row) => row.label)).toEqual(['Merge started', 'Checkout synced', 'Merged', 'Escalated — merge conflict']);
+    expect(rows[0]?.detail).toMatch(/^services\/api · /);
+    expect(rows[1]?.detail).toMatch(/^Home Repo · /);
+    expect(rows[1]?.detail).toContain('kept your local version');
+    expect(rows[2]?.detail).toMatch(/^Home Repo/);
+    expect(rows[3]?.detail).toMatch(/^services\/api/);
+  });
+
+  it('keeps post-check-skipped when the merge step has no repo', () => {
+    const rows = lifecycleTimelineRows([lifecycle(10, { event: 'merge-step', step: { step: 'post-check-skipped', mergeOid: 'abcdef1234567' } })]);
+    expect(rows).toHaveLength(1);
+  });
+
   it('humanises an unrecognised lifecycle event rather than dumping the raw token', () => {
     const rows = lifecycleTimelineRows([lifecycle(10, { event: 'some-new-signal' })]);
     expect(rows[0]).toMatchObject({ label: 'Some new signal', tone: 'neutral' });

@@ -150,31 +150,64 @@ describe('worktree-mode Tasks get a worktree of every Child Repo (#1050)', () =>
     await server.legacy.setWorkspace(workspaceId, {
       taskPreMergeCritics: [{ kind: 'local', enabled: true, critic: { id: 'critic-test', name: 'Test critic', issuePrompt: 'Review.', noIssuePrompt: 'Review.', harness: 'claude', model: 'stub-model', timeoutSeconds: 300 } }],
     });
+    const apiBase = git(api, 'rev-parse', 'trunk');
     const id = await run(childCommit(CHILDREN.api, 'feature.txt'));
-    await waitState(id, 'escalated');
+    await waitState(id, 'done');
 
     const { body } = await server.api('GET', `/api/tasks/${id}/workflow-steps`);
     const promptOf = (action: string): string => body.steps.find((step: { action: string }) => step.action === action).resolvedPrompt;
     expect(promptOf('agent')).toContain('- `.` (the Home Repo): base branch `main`\n- `services/api`: base branch `trunk`\n- `services/web`: base branch `stable`');
-    const candidate = git(api, 'rev-parse', `harmonic/task-${id}`);
-    expect(promptOf('critic')).toContain(`- \`services/api\`: base branch \`trunk\`, base revision ${git(api, 'rev-parse', 'trunk')}, candidate revision ${candidate}`);
+    const candidate = git(api, 'rev-parse', 'trunk^2');
+    expect(promptOf('critic')).toContain(`- \`services/api\`: base branch \`trunk\`, base revision ${apiBase}, candidate revision ${candidate}`);
     expect(promptOf('critic')).toContain('- `services/web`: base branch `stable`, unchanged');
   });
 
-  it('escalates at the merge step, naming the Child Repo, and keeps its commit and every base untouched', async () => {
-    const bases = [home, api, web].map((dir) => git(dir, 'rev-parse', 'HEAD'));
-    const id = await run({ ...childCommit(CHILDREN.api, 'feature.txt') });
-    const task = await waitState(id, 'escalated');
+  const bothRepos = () => {
+    const child = childCommit(CHILDREN.api, 'feature.txt');
+    return {
+      ...child,
+      writeFiles: { ...child.writeFiles, 'home.txt': 'work\n' },
+      gitExec: [...child.gitExec, ['add', '-A'], ['-c', 'user.name=Agent', '-c', 'user.email=agent@example.com', 'commit', '-q', '-m', 'home work']],
+    };
+  };
+  const mergeSteps = async (id: number): Promise<{ repo: string; step: string }[]> => {
+    const { body } = await server.api('GET', `/api/tasks/${id}/timeline`);
+    return body.events
+      .filter((event: { kind: string; data: { payload?: { event?: string } } }) => event.kind === 'lifecycle' && event.data.payload?.event === 'merge-step')
+      .map((event: { data: { payload: { repo: string; step: { step: string } } } }) => ({ repo: event.data.payload.repo, step: event.data.payload.step.step }));
+  };
 
-    expect(task.escalationReason).toContain(CHILDREN.api);
-    expect(task.escalationReason).toMatch(/1 commit\b/);
-    expect(task.escalationReason).not.toContain(CHILDREN.web);
-    expect(git(api, 'show', `harmonic/task-${id}:feature.txt`)).toBe('work');
-    expect([home, api, web].map((dir) => git(dir, 'rev-parse', 'HEAD'))).toEqual(bases);
+  it('merges every changed repo, records each step against its repo, and leaves nothing behind (#1053)', async () => {
+    const webBase = git(web, 'rev-parse', 'stable');
+    const id = await run(bothRepos());
+    await waitState(id, 'done');
 
-    const path = treeOf(id);
-    expect((await server.api('POST', `/api/tasks/${id}/close`, {})).status).toBe(200);
-    await waitFor(async () => (existsSync(path) || branches(api).includes(`harmonic/task-${id}`) ? undefined : true));
-    expectNothingLeft(id, path);
+    expect(git(home, 'show', 'main:home.txt')).toBe('work');
+    expect(git(api, 'show', 'trunk:feature.txt')).toBe('work');
+    expect(git(web, 'rev-parse', 'stable')).toBe(webBase);
+    const steps = await mergeSteps(id);
+    expect(steps.filter(({ step }) => step === 'merged').map(({ repo }) => repo)).toEqual(['.', CHILDREN.api]);
+    await waitFor(async () => (branches(home).includes(`harmonic/task-${id}`) ? undefined : true));
+    expectNothingLeft(id);
+  });
+
+  it('escalates listing what merged after an interrupted publish, and a retry finishes the rest (#1053)', async () => {
+    const lock = join(api, '.git/refs/heads/trunk.lock');
+    writeFileSync(lock, '');
+    const id = await run(bothRepos());
+    const { escalationReason } = await waitState(id, 'escalated');
+
+    expect(escalationReason).toContain('Merged: Home Repo (into main). Not merged: Child Repo services/api (into trunk).');
+    const homeMerge = git(home, 'rev-parse', 'main');
+    expect(git(home, 'show', 'main:home.txt')).toBe('work');
+
+    rmSync(lock);
+    expect((await server.api('POST', `/api/tasks/${id}/retry`, { guidance: 'finish the merge', startNow: true })).status).toBe(200);
+    await waitState(id, 'done');
+
+    expect(git(api, 'show', 'trunk:feature.txt')).toBe('work');
+    expect(git(home, 'rev-parse', 'main')).toBe(homeMerge);
+    const { repoDiffs } = (await server.app.ctx.attempts.listForTask(id)).at(-1)!;
+    expect(repoDiffs!.map(({ path, stat }) => [path, stat?.trim()])).toEqual([['.', '1\t0\thome.txt'], [CHILDREN.api, '1\t0\tfeature.txt'], [CHILDREN.web, '']]);
   });
 });
