@@ -23,7 +23,6 @@ export function parseIntegrationBranch(name: string | null | undefined): Tracker
 export interface EpicRepo {
   path: string;
   dir: string;
-  /** Null on a detached HEAD. */
   baseBranch: string | null;
 }
 
@@ -50,7 +49,6 @@ export async function hasUnmergedEpicWork({ dir, baseBranch }: EpicRepo, branch:
 
 type RecordBranchStep = (step: EpicBranchStep) => Promise<void> | void;
 
-/** A no-op on an unborn or detached HEAD, which has no base branch to cut from. */
 export async function ensureChildEpicBranch(homeDir: string, path: string, branch: string, record: RecordBranchStep): Promise<void> {
   const dir = join(homeDir, path);
   const cut = await withRepoLock(dir, async (): Promise<EpicBranchStep | null> => {

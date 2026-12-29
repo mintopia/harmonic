@@ -66,7 +66,7 @@ export type MergeEpicIntegration = (input: {
   epicRef: TrackerRef;
   defaultBranch: string;
   integrationBranch: string;
-  repos: TaskRepo[] | null;
+  spannedRepos: TaskRepo[] | null;
   runPostMergeCheck: (mergeOid: string, baseDir: string) => Promise<PostMergeCheckResult>;
 }) => Promise<EpicIntegrationOutcome>;
 export type { EpicBaseGate, EpicIntegrateOutcome };
@@ -256,13 +256,30 @@ export class TrackerEpicService implements EpicService {
     this.onError(`epic ${epicRef} whole-Epic integrate escalated: ${reason}`);
   }
 
-  private recordEpicIntegration(workspace: WorkspaceRow, { epicRef, mergeCommit, memberRefs }: { epicRef: TrackerRef; mergeCommit: string | null; memberRefs: TrackerRef[] }): Promise<void> {
+  private async recordEpicIntegration(workspace: WorkspaceRow, { epicRef, mergeCommit, memberRefs }: { epicRef: TrackerRef; mergeCommit: string | null; memberRefs: TrackerRef[] }): Promise<void> {
+    const merged = await this.recordInterruptedPublishes(workspace, epicRef);
     return recordAndCloseIntegratedEpic({
       epicRef,
-      settle: () => this.tasks.markEpicIntegrated(workspace.id, epicRef, { mergeCommit, memberRefs }),
+      settle: () => this.tasks.markEpicIntegrated(workspace.id, epicRef, { mergeCommit: mergeCommit ?? merged.get(HOME_REPO_PATH) ?? null, memberRefs }),
       resolveAdapter: () => this.resolveAdapter(workspace.workingDir, (slug) => this.tasks.mdFeatureIndex(workspace.id, slug), workspaceTrackerSettings(workspace)),
       onError: this.onError,
     });
+  }
+
+  /** A crash between a publish and its event leaves only Git knowing the merge commit, and only until the Epic branch is deleted. */
+  private async recordInterruptedPublishes(workspace: WorkspaceRow, epicRef: TrackerRef): Promise<Map<string, string>> {
+    const merged = mergeOidByRepo((await this.epicMergeEvents?.list(workspace.id, epicRef)) ?? [], HOME_REPO_PATH);
+    const branch = integrationBranchName(epicRef);
+    if (!(await Git.branchExists(workspace.workingDir, branch))) return merged;
+    const home = { path: HOME_REPO_PATH, dir: workspace.workingDir, baseBranch: await Git.symbolicBranch(workspace.workingDir) };
+    await forEachYielding([home, ...(await epicChildRepos(workspace.workingDir, epicRef))], async ({ path, dir, baseBranch }) => {
+      if (baseBranch === null || merged.has(path)) return;
+      const mergeOid = await Git.taskMergeCommit(dir, baseBranch, branch);
+      if (mergeOid === null) return;
+      merged.set(path, mergeOid);
+      await this.epicMergeEvents?.append(workspace.id, epicRef, { step: 'merged', mergeOid, ...(path === HOME_REPO_PATH ? {} : { repo: path }) });
+    });
+    return merged;
   }
 
   stopWorkspace(workspaceId: number): void { this.entries.delete(workspaceId); }

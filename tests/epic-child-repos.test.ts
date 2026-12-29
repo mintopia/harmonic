@@ -316,6 +316,26 @@ describe('Epics across Child Repos (#1057)', () => {
     expect(tip(api)).toBe(published);
     expect(existsSync(join(web, 'web.txt'))).toBe(true);
     expect(repos().map(hasEpic)).toEqual([false, false, false, false]);
+    const diff = await server.app.ctx.epicService.epicDiff(workspaceId, EPIC_REF);
+    expect(diff).toContain(`+++ b/${API}/api.txt`);
+    expect(diff).toContain(`+++ b/${WEB}/web.txt`);
+  });
+
+  it('shows every repo in the diff when a crash follows the last publish', async () => {
+    await poll();
+    await runMember('Api member');
+    await runMember('Web member');
+    git(home, 'switch', '-q', EPIC);
+    commitFile(home, 'home.txt', 'home\n');
+    git(home, 'switch', '-q', 'main');
+    for (const dir of [home, api, web]) git(dir, 'merge', '-q', '--no-ff', '-m', 'published before the crash', EPIC);
+
+    await integrate();
+
+    expect((await epic()).state).toBe('integrated');
+    const diff = await server.app.ctx.epicService.epicDiff(workspaceId, EPIC_REF);
+    for (const file of ['home.txt', `${API}/api.txt`, `${WEB}/web.txt`]) expect(diff).toContain(`+++ b/${file}`);
+    expect((await steps('merged')).sort()).toEqual([API, WEB, undefined]);
   });
 
   it('starts the checks from clean worktrees when a crash left dirty ones behind', async () => {

@@ -48,7 +48,7 @@ const ticket = (over: Partial<Ticket>): Ticket => ({
   ...over,
 });
 
-class FakeGit implements Pick<EpicGit, 'symbolicBranch' | 'branchExists' | 'revParse' | 'createBranch' | 'deleteBranch' | 'branchCheckedOutAt' | 'isAncestor'> {
+class FakeGit implements Pick<EpicGit, 'symbolicBranch' | 'branchExists' | 'revParse' | 'createBranch' | 'deleteBranch' | 'branchCheckedOutAt' | 'isAncestor' | 'taskMergeCommit'> {
   readonly branches: Set<string>;
   readonly created: string[] = [];
   readonly deleted: string[] = [];
@@ -73,6 +73,9 @@ class FakeGit implements Pick<EpicGit, 'symbolicBranch' | 'branchExists' | 'revP
   }
   async branchExists(_dir: string, name: string): Promise<boolean> {
     return this.branches.has(name);
+  }
+  async taskMergeCommit(): Promise<string | null> {
+    return null;
   }
   async revParse(): Promise<string> {
     return 'base-oid';

@@ -1,6 +1,6 @@
 import { repoName } from './attempt-rail-model.js';
 
-/** Mirrors `EpicMergeStep` in `src/domain/epic-merge-events.ts`. An absent `repo` means the Home Repo. */
+/** Mirrors `EpicMergeStep` in `src/domain/epic-merge-events.ts`. */
 export type MergeStepEvent = MergeStepKind & { repo?: string };
 
 type MergeStepKind =

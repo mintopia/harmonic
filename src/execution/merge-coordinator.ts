@@ -68,7 +68,7 @@ export interface EpicIntegrationMergeInput {
   epicRef: TrackerRef;
   defaultBranch: string;
   integrationBranch: string;
-  repos: TaskRepo[] | null;
+  spannedRepos: TaskRepo[] | null;
   runPostMergeCheck: (mergeOid: string, baseDir: string) => Promise<PostMergeCheckResult>;
 }
 
@@ -127,7 +127,7 @@ export class MergeCoordinator {
 
   /**
    * Integrate an Epic's `epic/<ref>` branch into the default branch, or into each
-   * repo's own base when `input.repos` is set. The conflict turn's harness/model is the Epic's own
+   * repo's own base when `input.spannedRepos` is set. The conflict turn's harness/model is the Epic's own
    * Routing Label, else the Workspace/global default. Escalation is returned to the caller, which owns
    * the Epic-level escalation surface, rather than settled here.
    */
@@ -195,13 +195,13 @@ export class MergeCoordinator {
         .catch((err) => logger.warn('epic merge step persist failed', { error: err instanceof Error ? err.message : String(err) }));
     };
     const conflictResolveTurns = host?.conflictResolveTurns ?? config.defaults.conflictResolveTurns;
-    if (input.repos) {
+    if (input.spannedRepos) {
       const mergeOids = mergeOidByRepo(await this.deps.epicMergeEvents.list(input.workspaceId, input.epicRef), HOME_REPO_PATH);
       const outcome = await mergeSpannedRepos({
         homeDir: input.repoDir,
         homeBase: input.defaultBranch,
         branch: input.integrationBranch,
-        repos: input.repos,
+        repos: input.spannedRepos,
         conflictResolveTurns: route.ok ? conflictResolveTurns : 0,
         noConflictTurnsReason: !route.ok && conflictResolveTurns > 0 ? route.reason : null,
         recordedMergeOidByRepoPath: new Map(mergeOids),

@@ -1129,7 +1129,7 @@ export class TaskService {
    * Point a not-yet-spawned Task at a base branch. Idempotent: returns the
    * current row without writing when the value is unchanged. State-agnostic —
    * the caller must only retarget pre-spawn Tasks. A worktree Task's recorded
-   * repos are dropped, so its next start records them afresh.
+   * repos pin the old base, so they are dropped.
    */
   async setBaseBranch(id: number, baseBranch: string | null): Promise<TaskRow> {
     const raw = await this.getRaw(id);

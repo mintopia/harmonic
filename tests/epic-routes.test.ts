@@ -200,7 +200,7 @@ describe('epic-routes', () => {
           epicRef: trackerRef(5),
           defaultBranch: 'develop',
           integrationBranch: 'epic/5',
-          repos: null,
+          spannedRepos: null,
           runPostMergeCheck: green,
         });
 
@@ -224,7 +224,7 @@ describe('epic-routes', () => {
           epicRef: trackerRef(5),
           defaultBranch: 'develop',
           integrationBranch: 'epic/5',
-          repos: null,
+          spannedRepos: null,
           runPostMergeCheck: async () => ({ pass: false, output: 'suite failed on the merged tip' }),
         });
 
@@ -260,7 +260,7 @@ describe('epic-routes', () => {
           epicRef: trackerRef(9),
           defaultBranch: 'develop',
           integrationBranch: 'epic/9',
-          repos: null,
+          spannedRepos: null,
           runPostMergeCheck: green,
         });
 

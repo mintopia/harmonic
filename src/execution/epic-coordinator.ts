@@ -54,6 +54,7 @@ export interface EpicGit {
   createBranch(dir: string, name: string, startPoint: string): Promise<unknown>;
   deleteBranch(dir: string, name: string): Promise<unknown>;
   branchCheckedOutAt(dir: string, branch: string): Promise<string | null>;
+  taskMergeCommit(dir: string, baseBranch: string, branch: string): Promise<string | null>;
 }
 
 /** Run a whole-Epic Verification against the integration branch's tip OID and
@@ -99,8 +100,7 @@ export type EpicRunWorkflow = (args: {
   defaultBranch: string;
   integrationBranch: string;
   verifiedHeadOid: string;
-  /** Null when the Epic is in the Home Repo alone. */
-  repos: TaskRepo[] | null;
+  spannedRepos: TaskRepo[] | null;
   guidance?: string | undefined;
   continuation?: 'continue' | 'fresh' | undefined;
   onPhase?: ((phase: 'verifying' | 'merging') => void) | undefined;
@@ -342,7 +342,7 @@ export class EpicCoordinator {
     if (await this.addNothing(unmerged, branch)) return await this.retireContained(target, branch);
 
     const verifiedHeadOid = await this.git.revParse(this.repoDir, branch);
-    const repos = await epicTaskRepos(this.repoDir, defaultBranch, children);
+    const spannedRepos = await epicTaskRepos(this.repoDir, defaultBranch, children);
     await this.markIntegratingFn?.(target.ref);
     this.lastVerification.set(target.ref, 'pending');
     this.phaseInFlight.set(target.ref, { phase: 'verifying', since: this.now() });
@@ -366,7 +366,7 @@ export class EpicCoordinator {
             defaultBranch,
             integrationBranch: branch,
             verifiedHeadOid,
-            repos,
+            spannedRepos,
             guidance: resume?.guidance,
             continuation: resume?.continuation,
             onPhase: (phase) => this.phaseInFlight.set(target.ref, { phase, since: this.now() }),
@@ -707,7 +707,7 @@ export class EpicLifecycle {
     private readonly tasks: TaskService,
     private readonly workingDir: string,
     private readonly fireAndForget: FireAndForget,
-    private readonly git: Pick<EpicGit, 'symbolicBranch' | 'branchExists' | 'revParse' | 'createBranch' | 'deleteBranch' | 'branchCheckedOutAt' | 'isAncestor'> = Git,
+    private readonly git: Pick<EpicGit, 'symbolicBranch' | 'branchExists' | 'revParse' | 'createBranch' | 'deleteBranch' | 'branchCheckedOutAt' | 'isAncestor' | 'taskMergeCommit'> = Git,
     private readonly onError: (msg: string) => void = logger.error,
     private epicIntegrate?: EpicIntegrateTrigger,
     private epicRefresh?: EpicRefreshTrigger,
@@ -767,19 +767,28 @@ export class EpicLifecycle {
     for (const epic of epics) {
       if (this.isInPlace(epic.ref, rows)) continue;
       if (!(await this.git.branchExists(this.workingDir, integrationBranchName(epic.ref)))) continue;
-      await this.refreshIfBehind({ ref: epic.ref, workspaceId: this.workspaceId ?? undefined, repoDir: this.workingDir, defaultBranch });
+      const membersCompleted = this.membersCompleted(epic.ref, rows);
+      await this.refreshIfBehind({ ref: epic.ref, workspaceId: this.workspaceId ?? undefined, repoDir: this.workingDir, defaultBranch }, membersCompleted);
       childPaths ??= await childRepoPaths(this.workingDir);
       await forEachYielding(await epicChildRepos(this.workingDir, epic.ref, childPaths), async ({ path, dir, baseBranch }) => {
-        if (baseBranch !== null) await this.refreshIfBehind({ ref: epic.ref, workspaceId: this.workspaceId ?? undefined, repoDir: dir, childPath: path, defaultBranch: baseBranch });
+        if (baseBranch !== null) await this.refreshIfBehind({ ref: epic.ref, workspaceId: this.workspaceId ?? undefined, repoDir: dir, childPath: path, defaultBranch: baseBranch }, membersCompleted);
       });
     }
   }
 
-  private async refreshIfBehind(target: EpicRefreshTarget): Promise<void> {
+  private membersCompleted(epicRef: TrackerRef, rows: readonly TaskRow[]): boolean {
+    const byRef = new Map(rows.map((row) => [row.trackerRef, row]));
+    return this.membersOf(epicRef).every((ref) => reduceMemberState(byRef.get(ref)) === 'completed');
+  }
+
+  private async refreshIfBehind(target: EpicRefreshTarget, membersCompleted: boolean): Promise<void> {
     const { ref, repoDir, childPath, defaultBranch } = target;
-    if (await this.git.isAncestor(repoDir, integrationBranchName(ref), defaultBranch)) return;
+    const branch = integrationBranchName(ref);
+    if (await this.git.isAncestor(repoDir, branch, defaultBranch)) return;
     const where = childPath === undefined ? '' : ` in Child Repo ${childPath}`;
     try {
+      // After an interrupted publish, moving the branch would hide the merge commit that integration has yet to record.
+      if (membersCompleted && (await this.git.taskMergeCommit(repoDir, defaultBranch, branch)) !== null) return;
       const outcome = await this.epicRefresh!.refresh(target);
       if (outcome.status !== 'refreshed') {
         const why = 'reason' in outcome ? outcome.reason : outcome.detail;

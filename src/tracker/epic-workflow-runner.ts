@@ -113,7 +113,7 @@ export class EpicWorkflowRunner {
       trackerRef: input.epicRef,
       origin: 'mirrored',
       workingDir: this.deps.workspace.workingDir,
-      repos: input.repos,
+      repos: input.spannedRepos,
     };
   }
 
@@ -157,7 +157,7 @@ export class EpicWorkflowRunner {
           epicRef: task.epicRef,
           defaultBranch: run.baseBranch!,
           integrationBranch: run.branch!,
-          repos: state.input.repos,
+          spannedRepos: state.input.spannedRepos,
           runPostMergeCheck: async () => ({ pass: true, output: '' }),
         });
         if (merged.kind === 'spanned') {
