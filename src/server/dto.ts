@@ -429,7 +429,7 @@ export interface ApiCurrentStep {
   kind: StepRunKind;
 }
 
-export type ApiTask = Omit<TaskWithDeps, 'workspaceId' | 'modelOptionOverrides' | 'isolationMode' | 'priority' | 'overrides' | 'archiveId' | 'workflowRequested' | 'classifierEnabled' | 'workflowRoutingUsage' | 'workflowRoutingCost' | TrackerFactColumns> & {
+export type ApiTask = Omit<TaskWithDeps, 'workspaceId' | 'modelOptionOverrides' | 'isolationMode' | 'priority' | 'overrides' | 'archiveId' | 'repos' | 'workflowRequested' | 'classifierEnabled' | 'workflowRoutingUsage' | 'workflowRoutingCost' | TrackerFactColumns> & {
   workspaceId: number;
   /** Ticket-scoped Model Option overrides; empty when none. */
   modelOptionOverrides: Array<{ id: string; harness: string; model: string }>;
@@ -577,9 +577,10 @@ export function epicToListRow(ticket: Ticket, workspaceId: number): ApiEpicListR
   };
 }
 
-function stripTrackerFactCols(task: Omit<TaskWithDeps, 'classifierEnabled'>): Omit<TaskWithDeps, TrackerFactColumns | 'archiveId' | 'workflowRequested' | 'classifierEnabled' | 'workflowRoutingUsage' | 'workflowRoutingCost'> {
+function stripTrackerFactCols(task: Omit<TaskWithDeps, 'classifierEnabled'>): Omit<TaskWithDeps, TrackerFactColumns | 'archiveId' | 'repos' | 'workflowRequested' | 'classifierEnabled' | 'workflowRoutingUsage' | 'workflowRoutingCost'> {
   const {
     archiveId,
+    repos,
     workflowRequested,
     workflowRoutingUsage,
     workflowRoutingCost,

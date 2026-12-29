@@ -357,6 +357,7 @@ CREATE TABLE `tasks` (
 	`tracker_url` text,
 	`tracker_created_at` text,
 	`archive_id` text,
+	`repos` text,
 	`created_at` integer NOT NULL,
 	`updated_at` integer NOT NULL,
 	FOREIGN KEY (`workspace_id`) REFERENCES `workspaces`(`id`) ON UPDATE no action ON DELETE no action

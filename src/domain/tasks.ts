@@ -17,6 +17,7 @@ import {
   TASK_STATES,
   type TaskRow,
   type RawTaskRow,
+  type TaskRepo,
   type TaskExecution,
   type WorkflowChosen,
   type TaskState,
@@ -847,15 +848,15 @@ export class TaskService {
     return this.claim(id, (_task, flip) => flip());
   }
 
-  private async claim(id: number, admit: (task: TaskRow, flip: () => Promise<RawTaskRow | undefined>) => Promise<RawTaskRow | undefined>): Promise<TaskRow | undefined> {
+  private async claim(id: number, admit: (task: TaskRow, flip: (repos?: TaskRepo[]) => Promise<RawTaskRow | undefined>) => Promise<RawTaskRow | undefined>): Promise<TaskRow | undefined> {
     return withTaskLock(id, async () => {
       const ready = await this.db.read((db) => db.select().from(tasks).where(and(eq(tasks.id, id), eq(tasks.state, 'ready'))).get());
       if (!ready) return undefined;
-      const claimed = await admit(await this.resolve(ready), () =>
+      const claimed = await admit(await this.resolve(ready), (repos) =>
         this.db.write((db) =>
           db
             .update(tasks)
-            .set({ state: 'working', updatedAt: Date.now() })
+            .set({ state: 'working', ...(repos ? { repos } : {}), updatedAt: Date.now() })
             .where(and(eq(tasks.id, id), eq(tasks.state, 'ready')))
             .returning()
             .get(),

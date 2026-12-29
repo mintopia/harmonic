@@ -1,5 +1,6 @@
 import { findInterpolations, interpolate, type ExpressionContext } from '../domain/workflow-expression.js';
 import { CRITIC_VERDICT_CONTRACT, READ_ONLY_RESTRAINT, type EnginePrompts } from '../domain/bundled-prompts.js';
+import { HOME_REPO_PATH, type TaskRepo } from '../db/schema.js';
 import type { ClassifierInput } from '../domain/route-classifier.js';
 import { codeIndexRepoGuidance, expandIncludes, fillTemplate, renderPrompt } from './prompt-template.js';
 
@@ -131,9 +132,25 @@ export function assembleStepPrompt(kind: PromptStepKind, prompt: string, prompts
   ];
 }
 
-export function buildWorkflowCriticPrompt(prompt: string, prompts: EnginePrompts): string {
-  return assembleStepPrompt('critic', prompt, prompts)
-    .map((segment) => segment.text)
+export interface RepoRevision extends TaskRepo {
+  candidateOid: string | null;
+  dirty: boolean;
+}
+
+function repoRevisionsSection(changed: readonly RepoRevision[]): string {
+  const intro = '## Repositories\nThis Task works across several separate git repositories.';
+  if (changed.length === 0) return `${intro} None of them has changed since the Task started.`;
+  const lines = changed.map((repo) => {
+    const label = repo.path === HOME_REPO_PATH ? `\`${repo.path}\` (the Home Repo)` : `\`${repo.path}\``;
+    const base = repo.baseOid ?? 'none (it had no commits when the Task started)';
+    return `- ${label}: base branch ${repo.baseBranch ?? 'none (detached HEAD)'}, base revision ${base}, candidate revision ${repo.candidateOid ?? 'none (no commits yet)'}${repo.dirty ? ', plus uncommitted changes' : ''}`;
+  });
+  return `${intro} These have changed since it started; paths are relative to the working directory. Compare the two revisions inside each one, for example \`git -C <path> diff <base> <candidate>\`.\n${lines.join('\n')}`;
+}
+
+export function buildWorkflowCriticPrompt(prompt: string, prompts: EnginePrompts, changedRepos?: readonly RepoRevision[]): string {
+  const [operator, ...engine] = assembleStepPrompt('critic', prompt, prompts).map((segment) => segment.text);
+  return [operator, ...(changedRepos ? [repoRevisionsSection(changedRepos)] : []), ...engine]
     .join('\n\n');
 }
 

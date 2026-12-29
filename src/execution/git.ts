@@ -228,6 +228,14 @@ export const Git = {
   /** Resolve a revision to its object id (e.g. a branch tip, `HEAD`). */
   revParse: (dir: string, rev: string) => git(dir, 'rev-parse', rev),
 
+  /** HEAD's object id, or `null` when the repo has no commits yet; throws when `dir` is not in a repo. */
+  async headOid(dir: string): Promise<string | null> {
+    const { code, stdout, stderr } = await gitWithExitCode(dir, ['rev-parse', '--verify', '-q', 'HEAD']);
+    if (code === 0) return stdout.trim();
+    if (code === 1) return null;
+    throw new GitError(`git rev-parse HEAD failed in ${dir}: ${stderr.trim() || `exit code ${code}`}`, stderr);
+  },
+
   commitCount: async (dir: string, rev: string): Promise<number> => parseInt(await git(dir, 'rev-list', '--count', rev), 10),
 
   /** Rejects with the git error when `dir` is not a repository with a resolvable `HEAD`. */

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AcpInitializeResult } from '../acp/driver.js';
 import type { AppConfig, HarnessConfig, HarnessId, VerificationCommand } from '../config.js';
-import type { AttemptRow, TaskOrigin, TaskRow, WorkflowStepOutcome } from '../db/schema.js';
+import { HOME_REPO_PATH, type AttemptRow, type TaskOrigin, type TaskRepo, type TaskRow, type WorkflowStepOutcome } from '../db/schema.js';
 import type { TrackerRef } from '../tracker/adapter.js';
 import type { VarRecord } from '../domain/workflow-vars.js';
 import type { WorkflowEntry } from '../domain/workflow-library-store.js';
@@ -26,7 +26,7 @@ import { HARNESS_CREDENTIALS, LOCAL_TARGET } from './execution-targets.js';
 import { ticketBranch, type PodOpener } from './pod-opener.js';
 import type { PodSession } from './pod-session.js';
 import type { PodTranscripts } from './pod-transcript.js';
-import { buildWorkflowCriticPrompt, renderAgentPrompt } from './prompt-assembly.js';
+import { buildWorkflowCriticPrompt, renderAgentPrompt, type RepoRevision } from './prompt-assembly.js';
 import { appendFeedback, type DriveFields } from './prompt-template.js';
 import type { EnginePrompts } from '../domain/bundled-prompts.js';
 import { PROMPT_CODE_PATTERN } from '../domain/prompt-library.js';
@@ -47,6 +47,7 @@ export interface EngineSubject {
   origin: TaskOrigin;
   workspaceId: number | null;
   workingDir: string;
+  repos?: TaskRepo[] | null;
 }
 
 export interface EpicSubject extends EngineSubject {
@@ -172,10 +173,15 @@ interface RunContext<S extends EngineSubject> {
 }
 
 interface GitMark {
-  head: string;
+  head: string | null;
   branch: string;
   branchOid: string | null;
   commits: number;
+}
+
+interface RepoCheckout {
+  path: string;
+  dir: string;
 }
 
 type OkRoute = Extract<ResolvedRoute, { ok: true }>;
@@ -210,6 +216,22 @@ const inconclusiveStep = (summary: string, mask: (text: string) => string): Step
 
 const gitMarkMoved = (before: GitMark, after: GitMark): boolean =>
   before.head !== after.head || before.branch !== after.branch || before.branchOid !== after.branchOid || before.commits !== after.commits;
+
+const movedRepos = (before: ReadonlyMap<string, GitMark>, after: ReadonlyMap<string, GitMark>): string[] =>
+  [...after].filter(([path, mark]) => gitMarkMoved(before.get(path)!, mark)).map(([path]) => path);
+
+const childPaths = (paths: readonly string[]): string[] => paths.filter((path) => path !== HOME_REPO_PATH);
+
+function namingChildRepos(summary: string, paths: readonly string[]): string {
+  const children = childPaths(paths);
+  return children.length === 0 ? summary : `${summary} (${children.join(', ')})`;
+}
+
+/** Git status in the Home Repo never shows a Child Repo's changes, so the nudge has to name it. */
+function namingDirtyRepos(prompt: string, paths: readonly string[]): string {
+  if (childPaths(paths).length === 0) return prompt;
+  return `${prompt}\n\nThe uncommitted changes are in these git repositories. Commit in each one:\n${paths.map((path) => `- ${path === HOME_REPO_PATH ? `${path} (the Home Repo)` : path}`).join('\n')}`;
+}
 
 function criticVerdict(rawOutput: string, output: string, mask: (text: string) => string): StepResult {
   const parsed = parseCriticOutput(rawOutput);
@@ -598,20 +620,38 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       if ('failure' in routed) return routed.failure;
       const { route } = routed;
       const cwd = pod ? pod.repoDir : this.deps.cwdFor(task);
-      const prompt = buildWorkflowCriticPrompt(await this.renderPrompt(options.prompt, await this.promptFields(task, context, route, cwd), context), agent.prompts());
+      const repos = this.checkouts(task, pod);
+      const prompt = buildWorkflowCriticPrompt(await this.renderPrompt(options.prompt, await this.promptFields(task, context, route, cwd), context), agent.prompts(), await this.changedRepos(task, repos));
       await this.recordStepPrompt(ctx, stepRunId, route, prompt);
-      const before = await markGit(cwd, pod);
-      const dirtyBefore = await isDirty(cwd, pod);
+      const before = await markRepos(repos, pod);
+      const dirtyBefore = await dirtyRepos(repos, pod);
       const result = await this.driveCritic({ ctx, step, stepRunId, pass, pod, route, cwd }, prompt);
       if (result.usage) await this.deps.stepRuns.setUsage(stepRunId, usageFromAcp(result.usage, route.model));
       const output = mask(result.output);
-      const after = await markGit(cwd, pod);
-      const changed = gitMarkMoved(before, after) || (!dirtyBefore && (await isDirty(cwd, pod)));
-      if (changed) return { outcome: 'fail', summary: CRITIC_CHANGED_THE_WORK, stdout: output, exitCode: null, output, outputs: { verdict: 'fail', reason: CRITIC_CHANGED_THE_WORK } };
+      const moved = movedRepos(before, await markRepos(repos, pod));
+      const dirtied = (await dirtyRepos(repos, pod)).filter((path) => !dirtyBefore.includes(path));
+      if (moved.length > 0 || dirtied.length > 0) return { outcome: 'fail', summary: CRITIC_CHANGED_THE_WORK, stdout: output, exitCode: null, output, outputs: { verdict: 'fail', reason: CRITIC_CHANGED_THE_WORK } };
       return criticVerdict(result.output, output, mask);
     } catch (error) {
       return inconclusiveStep(errorMessage(error), mask);
     }
+  }
+
+  private checkouts(task: S, pod?: PodSession): RepoCheckout[] {
+    const cwd = pod ? pod.repoDir : this.deps.cwdFor(task);
+    if (pod || !task.repos || cwd !== task.workingDir) return [{ path: HOME_REPO_PATH, dir: cwd }];
+    return task.repos.map(({ path }) => ({ path, dir: join(cwd, path) }));
+  }
+
+  private async changedRepos(task: S, repos: readonly RepoCheckout[]): Promise<RepoRevision[] | undefined> {
+    if (repos.length === 1) return undefined;
+    const changed: RepoRevision[] = [];
+    for (const recorded of task.repos ?? []) {
+      const dir = join(task.workingDir, recorded.path);
+      const repo = { ...recorded, candidateOid: await Git.headOid(dir), dirty: await Git.isDirty(dir) };
+      if (repo.dirty || repo.candidateOid !== repo.baseOid) changed.push(repo);
+    }
+    return changed;
   }
 
   private async stepRoute(ctx: RunContext<S>, step: WorkflowStepDefinition, option: string | undefined, pod: PodSession | undefined, otherwise: () => Promise<ResolvedRoute>): Promise<{ route: OkRoute } | { failure: StepResult }> {
@@ -800,6 +840,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
   private async driveAgentTurns(site: AgentSite<S>, options: NonNullable<ReturnType<typeof agentStepWith>>, fields: Record<string, string | number>, prompt: string): Promise<StepResult> {
     const { ctx, step, stepRunId, pass, pod, route, cwd } = site;
     const { task, run, agentState: state, context } = ctx;
+    const repos = this.checkouts(task, pod);
     const mask = maskerFor(ctx.secrets);
     const { agent } = this.deps;
     const key = `${route.harness}\u0000${route.model}`;
@@ -831,9 +872,10 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
         if (result.halt) return { outcome: 'inconclusive', summary: `agent turn ${result.halt}`, stdout: '', exitCode: null, output: '', halt: true };
         if (result.escalate !== undefined) return { ...inconclusiveStep(result.escalate, mask), configFailure: true };
         output += result.output;
-        if (!(await isDirty(cwd, pod).catch(() => false))) break;
-        if (turn >= nudges) return { outcome: 'fail', summary: UNCOMMITTED_AFTER_AGENT, stdout: mask(output), exitCode: null, output: mask(output) };
-        text = options.continuePrompt === undefined ? DEFAULT_CONTINUE_PROMPT : await this.renderPrompt(options.continuePrompt, fields, context);
+        const dirty = await dirtyRepos(repos, pod, () => false);
+        if (dirty.length === 0) break;
+        if (turn >= nudges) return { outcome: 'fail', summary: namingChildRepos(UNCOMMITTED_AFTER_AGENT, dirty), stdout: mask(output), exitCode: null, output: mask(output) };
+        text = namingDirtyRepos(options.continuePrompt === undefined ? DEFAULT_CONTINUE_PROMPT : await this.renderPrompt(options.continuePrompt, fields, context), dirty);
       }
     } finally {
       await transcript?.finish();
@@ -893,7 +935,8 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
   private async runGuarded(task: S, run: AttemptRow, command: VerificationCommand, ref: StepRunArchiveRef, mask: (text: string) => string): Promise<StepResult> {
     const cwd = this.deps.cwdFor(task);
     const outputLog = await this.deps.stepOutputLog?.(task, run, ref);
-    const before = await markGit(cwd);
+    const repos = this.checkouts(task);
+    const before = await markRepos(repos);
     const result = await this.deps.spawn.run({
       command,
       cwd: command.cwd ? join(cwd, command.cwd) : cwd,
@@ -901,12 +944,11 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       outputCap: OUTPUT_CHAR_CAP,
       ...(outputLog ? { outputLogPath: outputLog.path } : {}),
     });
-    const after = await markGit(cwd);
+    const moved = movedRepos(before, await markRepos(repos));
     const verdict = exitCodeToVerdict(result);
-    const moved = gitMarkMoved(before, after);
     return {
-      outcome: moved ? 'fail' : verdict.verdict,
-      summary: moved ? ONLY_THE_AGENT_COMMITS : mask(verdict.summary),
+      outcome: moved.length > 0 ? 'fail' : verdict.verdict,
+      summary: moved.length > 0 ? namingChildRepos(ONLY_THE_AGENT_COMMITS, moved) : mask(verdict.summary),
       stdout: mask(result.stdout),
       exitCode: result.code,
       output: mask(result.output),
@@ -959,6 +1001,20 @@ async function isDirty(cwd: string, pod?: PodSession): Promise<boolean> {
   return result.stdout.trim().length > 0;
 }
 
+async function dirtyRepos(repos: readonly RepoCheckout[], pod?: PodSession, onError?: () => boolean): Promise<string[]> {
+  const dirty: string[] = [];
+  for (const { path, dir } of repos) {
+    if (await (onError ? isDirty(dir, pod).catch(onError) : isDirty(dir, pod))) dirty.push(path);
+  }
+  return dirty;
+}
+
+async function markRepos(repos: readonly RepoCheckout[], pod?: PodSession): Promise<Map<string, GitMark>> {
+  const marks = new Map<string, GitMark>();
+  for (const { path, dir } of repos) marks.set(path, await markGit(dir, pod));
+  return marks;
+}
+
 const POD_MARK_SCRIPT = `head=$(git rev-parse HEAD)
 branch=$(git rev-parse --abbrev-ref HEAD)
 oid=
@@ -973,9 +1029,11 @@ async function markGit(cwd: string, pod?: PodSession): Promise<GitMark> {
     const [head = '', branch = '', oid = '', commits = '0'] = result.stdout.split('\n');
     return { head, branch, branchOid: oid === '' ? null : oid, commits: Number(commits) };
   }
+  const head = await Git.headOid(cwd);
+  if (head === null) return { head, branch: (await Git.symbolicBranch(cwd)) ?? 'HEAD', branchOid: null, commits: 0 };
   const branch = await Git.currentBranch(cwd);
   return {
-    head: await Git.revParse(cwd, 'HEAD'),
+    head,
     branch,
     branchOid: branch === 'HEAD' ? null : await Git.revParse(cwd, `refs/heads/${branch}`),
     commits: await Git.commitCount(cwd, 'HEAD'),

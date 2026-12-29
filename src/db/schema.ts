@@ -93,6 +93,14 @@ export const processGroups = sqliteTable('process_groups', {
   startedAt: integer('started_at').notNull(),
 });
 
+export const HOME_REPO_PATH = '.';
+
+export interface TaskRepo {
+  path: string;
+  baseBranch: string | null;
+  baseOid: string | null;
+}
+
 export const tasks = sqliteTable('tasks', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   prompt: text('prompt').notNull(),
@@ -155,6 +163,8 @@ export const tasks = sqliteTable('tasks', {
   trackerUrl: text('tracker_url'),
   trackerCreatedAt: text('tracker_created_at'),
   archiveId: text('archive_id'),
+  /** Null in worktree mode and until the Task first starts (ADR-0060). */
+  repos: text('repos', { mode: 'json' }).$type<TaskRepo[]>(),
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 }, (t) => [

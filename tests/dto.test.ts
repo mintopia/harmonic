@@ -99,6 +99,7 @@ const taskRow = (over: Partial<TaskRow> = {}): TaskRow => ({
   modelOptionOverrides: null,
   trackerTitle: null,
   archiveId: null,
+  repos: null,
   trackerBody: null,
   trackerUrl: null,
   trackerCreatedAt: null,
