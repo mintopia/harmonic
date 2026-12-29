@@ -3,6 +3,7 @@ import { lstat, unlink } from 'node:fs/promises';
 import { basename, join, relative, resolve, sep } from 'node:path';
 import { HOME_REPO_PATH, type TaskRepo, type TaskRow } from '../db/schema.js';
 import { GitError } from '../domain/errors.js';
+import { isMissingPath } from '../error-handling.js';
 import { forEachYielding } from '../reliability/yield.js';
 import { detectChildRepos } from '../repository/child-repos.js';
 import { Git, type RemoveWorktreeOptions } from './git.js';
@@ -42,7 +43,10 @@ async function unlinkSymlinks(worktreePath: string, childPath: string): Promise<
   let current = worktreePath;
   for (const name of childPath.split('/')) {
     current = join(current, name);
-    const entry = await lstat(current).catch(() => null);
+    const entry = await lstat(current).catch((error: unknown) => {
+      if (isMissingPath(error)) return null;
+      throw error;
+    });
     if (entry === null) return;
     if (entry.isSymbolicLink()) return unlink(current);
   }

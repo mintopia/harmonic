@@ -490,11 +490,8 @@ export const Git = {
     Number(await git(dir, 'rev-list', '--count', `refs/heads/${branch}`, '--not', `--exclude=${branch}`, '--branches', '--remotes')),
 
   /**
-   * Remove an orphaned worktree and the branch that was checked out there as
-   * one repository-locked operation. `worktree remove` must happen first:
-   * Git refuses to delete a branch while a worktree still checks it out.
-   * Rejects with {@link WorktreeKeptError} on unsaved work or an operator's
-   * lock, unless `discardClones`.
+   * Deletes only a `harmonic/` branch, and after the worktree: git refuses while one has it checked out.
+   * Rejects with {@link WorktreeKeptError} on unsaved work or an operator's lock, unless `discardClones`.
    */
   removeWorktreeAndDeleteBranch: (
     dir: string,

@@ -39,7 +39,7 @@ const counted = (count: number, singular: string, plural: string): string[] =>
 const UNREADABLE = 'git could not read it';
 const ORPHANED = 'the repository it is a worktree of has moved, been replaced or been deleted';
 
-/** Reports clones with unsaved work, and linked worktrees that are locked, unreadable, orphaned or hold commits on no branch. */
+/** Leaves out the state of `worktreePath` itself when it is locked, orphaned or damaged: callers check that. */
 export async function findUnsavedClones(worktreePath: string, runGit: RunGit): Promise<UnsavedClone[]> {
   if (!existsSync(worktreePath)) return [];
   let clones: FoundClone[];
