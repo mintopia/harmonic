@@ -30,7 +30,6 @@ import { NO_CLASSIFIER, type WorkflowClassifierRecord } from '../domain/tasks.js
 import { DomainError, GitError } from '../domain/errors.js';
 import { kubernetesTargetOf, kubernetesWorkflowRefusal, mixedWorkflowRefusal } from './workspace-execution-targets.js';
 import { NO_FORGE } from './pull-requests.js';
-import { mergeRemoteTicketBranch } from './remote-merge.js';
 import { AttemptStore, type AttemptGuardrailSnapshot } from '../domain/attempts.js';
 import type { EscalationCause } from '../domain/task-routing.js';
 import { AttemptSettleCoordinator, type SettleProjection, type DispositionKind } from '../domain/attempt-settle.js';
@@ -228,13 +227,7 @@ export class Runner {
       baseBranchFor: (task) => this.mergeCoordinator.resolveBaseBranch(task),
       mergeBranch: async (task, run) => {
         await this.attempts.update(run.id, { ...(await this.diffSnapshotFor(task, run.id)), ...(await this.repoDiffSnapshotFor(task, run.id)) });
-        if (await this.runsOnKubernetes(task)) {
-          const outcome = await mergeRemoteTicketBranch({ repoDir: task.workingDir, remote: 'origin', baseBranch: run.baseBranch!, taskBranch: run.branch! });
-          return outcome.kind === 'merged'
-            ? { ok: true, mode: 'cas', oid: outcome.mergeOid, baseBranch: run.baseBranch!, branch: run.branch! }
-            : { ok: false, reason: outcome.reason === 'conflict' ? 'conflict' : 'stale-base', detail: outcome.message };
-        }
-        return this.mergeCoordinator.mergeTicket(task, run);
+        return this.mergeCoordinator.mergeTicket(task, run, (await this.runsOnKubernetes(task)) ? 'origin' : undefined);
       },
       markTicketClosePending: async (task) => {
         await this.taskService.setTicketClosePending(task.id, true);

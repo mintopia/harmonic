@@ -24,6 +24,7 @@ import {
   type PostMergeCheckResult,
 } from './merge-policy.js';
 import { branchCandidate, spannedRepos } from './repo-diffs.js';
+import { mergeRemoteTicketBranch } from './remote-merge.js';
 import { mergeSpannedRepos } from './spanned-merge.js';
 import type { RunnerOptions } from './runner.js';
 import type { RunnerEvents } from './runner-options.js';
@@ -210,9 +211,11 @@ export class MergeCoordinator {
     return outcome;
   }
 
-  async mergeTicket(task: TaskRow, run: AttemptRow): Promise<MergeIntoBaseOutcome> {
+  /** With `remote`, merges that remote's Ticket branch into its base and pushes, leaving the local branches alone. */
+  async mergeTicket(task: TaskRow, run: AttemptRow, remote?: string): Promise<MergeIntoBaseOutcome> {
     const spanned = spannedRepos(task);
-    if (spanned) return this.mergeSpannedRepos(task, run, spanned);
+    if (spanned) return this.mergeSpannedRepos(task, run, spanned, remote);
+    if (remote !== undefined) return this.mergeRemoteTicket(task, run, remote);
     const repoDir = task.workingDir;
     const baseBranch = run.baseBranch!;
     const branch = run.branch!;
@@ -239,7 +242,14 @@ export class MergeCoordinator {
     return { ok: false, reason: 'target-advanced', detail: outcome.message };
   }
 
-  private async mergeSpannedRepos(task: TaskRow, run: AttemptRow, repos: readonly TaskRepo[]): Promise<MergeIntoBaseOutcome> {
+  private async mergeRemoteTicket(task: TaskRow, run: AttemptRow, remote: string): Promise<MergeIntoBaseOutcome> {
+    const [baseBranch, branch] = [run.baseBranch!, run.branch!];
+    const outcome = await mergeRemoteTicketBranch({ repoDir: task.workingDir, remote, baseBranch, taskBranch: branch });
+    if (outcome.kind === 'merged') return { ok: true, mode: 'cas', oid: outcome.mergeOid, baseBranch, branch };
+    return { ok: false, reason: outcome.reason === 'conflict' ? 'conflict' : 'stale-base', detail: outcome.message };
+  }
+
+  private async mergeSpannedRepos(task: TaskRow, run: AttemptRow, repos: readonly TaskRepo[], remote: string | undefined): Promise<MergeIntoBaseOutcome> {
     const events = this.mergeStepRecorder(run);
     const route = await this.deps.routing.ticketRoute(task);
     try {
@@ -247,6 +257,7 @@ export class MergeCoordinator {
         homeDir: task.workingDir,
         homeBase: run.baseBranch!,
         branch: run.branch!,
+        remote,
         repos,
         conflictResolveTurns: route.ok ? task.conflictResolveTurns : 0,
         noConflictTurnsReason: !route.ok && task.conflictResolveTurns > 0 ? route.reason : null,
@@ -256,6 +267,7 @@ export class MergeCoordinator {
         },
         onStep: events.record,
         onPublished: async ({ dir, baseBranch }) => {
+          if (remote !== undefined) return;
           await bestEffort(() => this.deps.postMerge?.({ repoDir: dir, baseBranch }), { op: 'runner.mergeSpannedRepos.postMerge', level: 'warn', context: { taskId: task.id, repoDir: dir } });
         },
       });
