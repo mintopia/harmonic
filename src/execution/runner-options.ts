@@ -133,6 +133,6 @@ export interface Workspace {
 
 export interface ChildRepoStart {
   dir: string;
-  head: string | null;
+  baseOid: string | null;
   dirty: boolean;
 }

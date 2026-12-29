@@ -181,10 +181,10 @@ export class WorkspaceProvisioner {
 
   private async childRepoStarts(task: TaskRow, resume: boolean): Promise<ChildRepoStart[]> {
     const starts: ChildRepoStart[] = [];
-    for (const { path } of task.repos ?? []) {
+    for (const { path, baseOid } of task.repos ?? []) {
       if (path === HOME_REPO_PATH) continue;
       const dir = join(task.workingDir, path);
-      starts.push({ dir, head: await Git.headOid(dir), dirty: resume ? false : await Git.isDirty(dir) });
+      starts.push({ dir, baseOid, dirty: resume ? false : await Git.isDirty(dir) });
     }
     return starts;
   }

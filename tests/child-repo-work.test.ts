@@ -12,6 +12,10 @@ import { bundledEnginePrompts } from '../src/domain/bundled-prompts.js';
 import { resolveRoute } from '../src/domain/route.js';
 import { createChildProcessSpawn } from '../src/verification/command-verifier.js';
 import type { CriticDriveRequest, CriticHarnessDrive } from '../src/verification/critic.js';
+import type { MergeCoordinator } from '../src/execution/merge-coordinator.js';
+import { TurnCompletion } from '../src/execution/turn-completion.js';
+import { WorkspaceProvisioner } from '../src/execution/workspace-provisioner.js';
+import { SessionStore } from '../src/domain/sessions.js';
 import { ONLY_THE_AGENT_COMMITS, UNCOMMITTED_AFTER_AGENT, WorkflowEngine } from '../src/execution/workflow-engine.js';
 import { allWorkspaces, cancelRunningTasks, inBlock, makeSettingsStore, seedWorkspace, startServer, stubHarness, testSpawnProcessGroup, waitFor, type TestServer } from './helpers.js';
 
@@ -185,7 +189,7 @@ describe('direct-mode Tasks count work in Child Repos (#1048)', () => {
   });
 });
 
-describe('the commit nudge for Child Repos', () => {
+describe('Child Repo work across turns', () => {
   let dir: string;
   let fixture: Fixture;
   let db: AsyncDbHandle;
@@ -250,6 +254,26 @@ describe('the commit nudge for Child Repos', () => {
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
     rmSync(fixture.home, { recursive: true, force: true });
+  });
+
+  it('keeps the candidate for a Child Repo commit made before the Task was paused', async () => {
+    const { task, attempt } = await start();
+    const provisioner = new WorkspaceProvisioner({
+      attempts,
+      sessionStore: new SessionStore(db),
+      mergeCoordinator: {} as MergeCoordinator,
+      spawnProcessGroup: testSpawnProcessGroup,
+      autoDrive: undefined,
+      sessionRetirement: undefined,
+      events: {},
+      worktreesDir: join(dir, 'worktrees'),
+    });
+    git(fixture.children.api, 'commit', '-q', '--allow-empty', '-m', 'before the pause');
+
+    const workspace = await provisioner.prepareWorkspace({ ...task, isolationMode: 'direct' }, attempt, true);
+    await new TurnCompletion({ attempts }).stampVerifiedHead({ run: attempt, workspace });
+
+    expect((await attempts.get(attempt.id)).verifiedHeadOid).toBe(git(fixture.home, 'rev-parse', 'HEAD'));
   });
 
   it('names the dirty Child Repo in the nudge, and passes once the agent commits there', async () => {

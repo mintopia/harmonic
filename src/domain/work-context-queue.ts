@@ -82,8 +82,7 @@ export class WorkContextQueue {
 
   /**
    * Run `start`, which moves `task` to `working`, only if no other Task holds one of its repos.
-   * Check and start are one atomic step. `start` returns undefined when it did not start the Task,
-   * and stores the repos it is given, which are absent once the Task has a record.
+   * Check and start are one atomic step. `start` gets the repos to record, unless the Task has some already.
    */
   async admit<T>(task: TaskRow, start: (repos?: TaskRepo[]) => Promise<T | undefined>): Promise<T | undefined> {
     if (task.isolationMode !== 'direct') return start();

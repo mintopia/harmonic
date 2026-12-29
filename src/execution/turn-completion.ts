@@ -95,8 +95,8 @@ export class TurnCompletion {
   }
 
   private async childRepoChanged(workspace: Workspace): Promise<boolean> {
-    for (const { dir, head, dirty } of workspace.childRepoStarts ?? []) {
-      if ((await Git.headOid(dir).catch(() => head)) !== head) return true;
+    for (const { dir, baseOid, dirty } of workspace.childRepoStarts ?? []) {
+      if ((await Git.headOid(dir).catch(() => baseOid)) !== baseOid) return true;
       if (!dirty && (await Git.isDirty(dir).catch(() => false))) return true;
     }
     return false;
