@@ -17,7 +17,6 @@ export function isSubagentOnly(harness: Catalog | undefined, model: string): boo
   return harness?.models.some((entry) => entry.id === model && entry.subagentOnly) ?? false;
 }
 
-/** Must stay free of `'; '`: the settings form splits `path: message` pairs on it. */
 export function subagentOnlyReason(harnessId: string, model: string): string {
   return `Model '${model}' is Subagent only: the ${harnessLabel(harnessId)} Harness runs it for its own Subagents, so it cannot be chosen`;
 }
@@ -30,7 +29,6 @@ export function modelChoiceRefusal(
   return isSubagentOnly(harnesses[harnessId], model) ? subagentOnlyReason(harnessId, model) : null;
 }
 
-/** For a choice whose Harness is not known yet: refused only when every Harness listing the Model refuses it. */
 export function unpinnedModelRefusal(harnesses: Readonly<Partial<Record<string, Catalog>>>, model: string): string | null {
   const listing = Object.keys(harnesses).filter((id) => harnesses[id]?.models.some((entry) => entry.id === model));
   const refusals = listing.map((id) => modelChoiceRefusal(harnesses, id, model));

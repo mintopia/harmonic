@@ -12,13 +12,9 @@ import { EnvEditor } from './EnvEditor';
 const catalogCols = 'grid-cols-[minmax(200px,340px)_repeat(4,minmax(0,88px))_minmax(0,104px)_minmax(0,88px)_112px]';
 const numField = `${field} px-2 text-right tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none`;
 
-/** Unmarking drops the key, so a mark-then-unmark entry serialises identically to its baseline. */
 function withSubagentOnly({ subagentOnly: _, ...rest }: ModelCatalogEntry, marked: boolean): ModelCatalogEntry {
   return marked ? { ...rest, subagentOnly: true } : rest;
 }
-
-/** Fixed key order, so an entry that was unmarked and re-marked still equals its baseline. */
-const catalogKey = (e: ModelCatalogEntry) => JSON.stringify({ id: e.id, price: e.price, contextWindow: e.contextWindow, subagentOnly: e.subagentOnly || undefined });
 
 function CatalogEditor({ items, baseline, onChange }: { items: ModelCatalogEntry[]; baseline: ModelCatalogEntry[]; onChange: (items: ModelCatalogEntry[]) => void }) {
   const [priceDrafts, setPriceDrafts] = useState<Record<string, NonNullable<ModelCatalogEntry['price']>>>({});
@@ -47,7 +43,7 @@ function CatalogEditor({ items, baseline, onChange }: { items: ModelCatalogEntry
         </div>}
         {items.map((item, i) => {
           const inherited = baselineById.get(item.id);
-          const modified = inherited === undefined || catalogKey(item) !== catalogKey(inherited);
+          const modified = inherited === undefined || JSON.stringify(item) !== JSON.stringify(inherited);
           return <div key={i} className={`grid ${catalogCols} items-center gap-x-2 border-b border-hairline py-1.5 ${modified ? '' : 'opacity-55'}`}>
             <input aria-label="Model id" className={`${field} font-data`} value={item.id} onChange={(e) => update(i, { ...item, id: e.target.value })} />
             {PRICE_FIELDS.map((key) => <input key={key} aria-label={PRICE_LABELS[key]} type="number" min={0} step="any" placeholder={inherited?.price?.[key] != null ? String(inherited.price[key]) : undefined} className={numField} value={item.price?.[key] ?? ''} onChange={(e) => updatePrice(i, key, e.target.value)} />)}

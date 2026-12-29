@@ -162,7 +162,6 @@ export interface ModelChecks {
   modelRefusal: (harness: string | undefined, model: string) => string | null;
 }
 
-/** Checks the `option:` code or the `model:` of every agent and critic step. */
 export async function stepModelProblems(text: string, checks: ModelChecks): Promise<void> {
   const lineCounter = new LineCounter();
   const doc = parseDocument(text, { lineCounter, prettyErrors: false });

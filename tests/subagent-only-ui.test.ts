@@ -7,7 +7,7 @@ import { GlobalClassifierSettings } from '../web/src/components/GlobalClassifier
 import { ModelOptionsEditor } from '../web/src/components/ModelOptionsEditor.js';
 import { RetryDialog, type RetryBody } from '../web/src/components/RetryDialog.js';
 import { validateModelOption } from '../web/src/components/model-option-model.js';
-import { withCurrent } from '../web/src/components/settings-fields.js';
+import { withUnofferedCurrent } from '../web/src/components/settings-fields.js';
 import { SETTINGS_SCHEMA, renderSection, type RenderCtx } from '../web/src/components/settings-schema.js';
 import { harnessChoices } from '../web/src/components/verification-override-model.js';
 import type { HarnessConfig } from '../web/src/types.js';
@@ -42,7 +42,7 @@ afterEach(async () => {
 
 describe('Subagent only Models in pickers', () => {
   it('leaves them out of Retry choices and lists them separately', () => {
-    expect(harnessChoices(config).byId.claude).toEqual({ models: ['main-model', 'big-model'], defaultModel: 'main-model', subagentOnly: ['helper-model'] });
+    expect(harnessChoices(config).byId.claude).toEqual({ models: ['main-model', 'big-model'], defaultModel: 'main-model', subagentOnlyModels: ['helper-model'] });
   });
 
   it('leaves them out of the global classifier select', async () => {
@@ -78,9 +78,9 @@ describe('Subagent only Models in pickers', () => {
     }
   });
 
-  it('withCurrent labels a Subagent only value, not "not in models list"', () => {
-    expect(withCurrent([], 'x', true)).toEqual([{ value: 'x', label: 'x (Subagent only)', disabled: true }]);
-    expect(withCurrent([], 'x')).toEqual([{ value: 'x', label: 'x (not in models list)' }]);
+  it('withUnofferedCurrent labels a Subagent only value, not "not in models list"', () => {
+    expect(withUnofferedCurrent([], 'x', 'subagentOnly')).toEqual([{ value: 'x', label: 'x (Subagent only)', disabled: true }]);
+    expect(withUnofferedCurrent([], 'x', 'unlisted')).toEqual([{ value: 'x', label: 'x (not in models list)' }]);
   });
 
   it('hides them from the Model combobox, including discovered ones', async () => {

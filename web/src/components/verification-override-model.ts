@@ -1,8 +1,7 @@
 import type { AppConfig } from '../types.js';
 import { selectableModels } from '../../../src/domain/model-catalog.js';
 
-/** `subagentOnly` Models are never in `models`; they are listed so a Task still on one can be told apart. */
-export type HarnessChoice = { models: string[]; defaultModel: string; subagentOnly?: string[] };
+export type HarnessChoice = { models: string[]; defaultModel: string; subagentOnlyModels?: string[] };
 
 export type HarnessChoices = { defaultHarness: string; byId: Record<string, HarnessChoice> };
 
@@ -20,7 +19,7 @@ export function harnessChoices(config: Pick<AppConfig, 'defaults' | 'harnesses'>
         {
           models: selectableModels(harness).map((m) => m.id),
           defaultModel: harness.defaultModel,
-          subagentOnly: harness.models.filter((m) => m.subagentOnly).map((m) => m.id),
+          subagentOnlyModels: harness.models.filter((m) => m.subagentOnly).map((m) => m.id),
         },
       ]),
     ),

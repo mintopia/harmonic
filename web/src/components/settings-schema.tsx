@@ -4,7 +4,7 @@ import type { AppConfig, Channel, ConfigLayers, ExportDeliveryState, HarnessConf
 import { btnGhost, card, chip, field } from '../ui';
 import { FieldError, fieldLabel } from './SettingsSection';
 import { setBudgetField, summarizeBudget } from './guardrail-budget-model';
-import { ConfigField, registryField, toOptions, withCurrent, type FieldOption, type ScalarDescriptor } from './settings-fields';
+import { ConfigField, registryField, toOptions, withUnofferedCurrent, type FieldOption, type ScalarDescriptor } from './settings-fields';
 import { OverrideField, type OverridableDescriptor } from './settings-override-fields';
 import { InheritField } from './InheritField';
 import { Switch } from './Switch';
@@ -90,7 +90,7 @@ function pick<T>(value: PerSurface<T>, surface: Surface): T {
 
 
 function modelOptions(harness: HarnessConfig | undefined, current: string): FieldOption[] {
-  return withCurrent(toOptions(selectableModels(harness).map((model) => model.id)), current, isSubagentOnly(harness, current));
+  return withUnofferedCurrent(toOptions(selectableModels(harness).map((model) => model.id)), current, isSubagentOnly(harness, current) ? 'subagentOnly' : 'unlisted');
 }
 
 function harnessOptions(config: AppConfig, current?: string | null): FieldOption[] {

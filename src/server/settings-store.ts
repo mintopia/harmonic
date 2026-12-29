@@ -249,8 +249,7 @@ function migrateWorkspaceCriticHarnesses(entry: unknown, catalog: HarnessCatalog
   return migrated;
 }
 
-/** Save-time check (not a load-time one, so a stored Model choice that is no longer valid never blocks boot). */
-function assertModelChoices(config: AppConfig): AppConfig {
+function assertModelChoicesOnSave(config: AppConfig): AppConfig {
   const [first] = modelChoiceIssues(config);
   if (first) throw new DomainError('validation', `${first.path.join('.')}: ${first.message}`);
   return config;
@@ -398,7 +397,7 @@ export class SettingsStore implements WorkspaceSettingsStore {
 
   async updateGlobal(patch: DeepPartial<AppConfig>): Promise<AppConfig> {
     this.reloadIfChanged();
-    this.global = assertModelChoices(mergeConfig(this.global, restoreConfigSecrets(patch, this.global)));
+    this.global = assertModelChoicesOnSave(mergeConfig(this.global, restoreConfigSecrets(patch, this.global)));
     this.globalPatch = deepDiff(baselineConfig(), this.global) ?? {};
     this.persist();
     return this.global;
@@ -421,7 +420,7 @@ export class SettingsStore implements WorkspaceSettingsStore {
 
   async replaceGlobal(config: AppConfig): Promise<AppConfig> {
     this.reloadIfChanged();
-    this.global = assertModelChoices(appConfigSchema.parse(restoreConfigSecrets(config, this.global)));
+    this.global = assertModelChoicesOnSave(appConfigSchema.parse(restoreConfigSecrets(config, this.global)));
     this.globalPatch = deepDiff(baselineConfig(), this.global) ?? {};
     this.persist();
     return this.global;

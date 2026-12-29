@@ -63,14 +63,15 @@ export function registryField(
   };
 }
 
-/** Append the current value as a synthetic option when it is not already in the
- * list — the global page's "(not in models list)" affordance, so a configured
- * model a harness no longer serves stays visible and selectable rather than
- * silently snapping to another option. */
-export function withCurrent(options: FieldOption[], current: string, subagentOnly = false): FieldOption[] {
+const UNOFFERED = {
+  unlisted: { note: 'not in models list' },
+  subagentOnly: { note: 'Subagent only', disabled: true },
+};
+
+export function withUnofferedCurrent(options: FieldOption[], current: string, reason: keyof typeof UNOFFERED): FieldOption[] {
   if (!current || options.some((o) => o.value === current)) return options;
-  if (subagentOnly) return [...options, { value: current, label: `${current} (Subagent only)`, disabled: true }];
-  return [...options, { value: current, label: `${current} (not in models list)` }];
+  const { note, ...state } = UNOFFERED[reason];
+  return [...options, { value: current, label: `${current} (${note})`, ...state }];
 }
 
 /** Map a list of string values to `{ value, label }` options. */
