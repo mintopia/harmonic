@@ -336,8 +336,12 @@ describe('a Task worktree of a Home Repo (#1050)', () => {
 
   it('refuses to merge Child Repo commits when the workflow also uses a pod', async () => {
     await provision();
-    git(home, 'init', '-q', '--bare', join(dir, 'origin.git'));
-    git(home, 'remote', 'add', 'origin', join(dir, 'origin.git'));
+    for (const [name, repo, base] of [['home', home, 'main'], ['api', api, 'trunk'], ['web', web, 'stable']] as const) {
+      const origin = join(dir, `${name}-origin.git`);
+      git(repo, 'init', '-q', '--bare', origin);
+      git(repo, 'remote', 'add', 'origin', origin);
+      git(repo, 'push', '-q', 'origin', base);
+    }
     commitFile(join(path, API), 'feature.txt', 'work\n');
     const merged: string[] = [];
     const failures: string[] = [];
