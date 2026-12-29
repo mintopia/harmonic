@@ -16,6 +16,18 @@ at least one, and the last cannot be deleted. Deleting one is guarded (no
 in-flight work) and cascades to its Tasks, Attempts, and Conversations.
 _Avoid_: project, repo, context
 
+**Home Repo**:
+A **Workspace** whose directory is a git repository with other independent git
+repositories checked out inside it. It has one board and one Resolved Tracker,
+its own; its Tasks can change its **Child Repos**.
+_Avoid_: meta-repo, agent repo, monorepo, parent repo
+
+**Child Repo**:
+A git repository checked out inside a **Home Repo**, with its own history,
+remote and base branch. It is not a submodule, and the Home Repo does not track
+its files.
+_Avoid_: submodule, nested repo, sub-repo, project
+
 **Scope**:
 Whether a view is bound to one Workspace or to the whole instance. Two values:
 **Workspace scope** (the default — every page reads only the active Workspace)
@@ -179,7 +191,7 @@ repo's `origin` remote (github.com, gitlab.com, otherwise a host that answers
 Forgejo's version endpoint or GitLab's web manifest); git is never detected and needs an explicit
 override. Overridable per Workspace. Independent of the Resolved Tracker: a Jira
 Workspace still has a Code Repository, and a Forgejo Workspace usually has the
-same host for both.
+same host for both. In a **Home Repo**, each **Child Repo** has its own.
 _Avoid_: code host, git provider, remote
 
 **Configured Tracker**:

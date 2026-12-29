@@ -1,10 +1,11 @@
 # Harmonic architecture decisions
 
-The current set contains **59 ADRs**, reconciled on **2026-10-03**; ADR-0052
+The current set contains **60 ADRs**, reconciled on **2026-10-03**; ADR-0052
 to ADR-0056 were added on **2026-10-30**, and ADR-0053 (with ADR-0052) was
 amended on **2026-10-31**, when ADR-0057 was added. ADR-0058 was added on
 **2026-11-01** and amends ADR-0009's tabbed-engine clause. ADR-0059 was added on
-**2026-11-12** (step runs; amends ADR-0054's per-Workspace prompt promise). They record
+**2026-11-12** (step runs; amends ADR-0054's per-Workspace prompt promise). ADR-0060 was added on
+**2026-12-29** (Home Repos). They record
 accepted decisions, their rationale, and explicit amendments. A Context section
 may describe a historical defect; it does not by itself identify an open issue.
 Current-status notes and the operative Decision sections describe the current
@@ -29,7 +30,7 @@ Attempts without timing measurements retain the documented wall-clock fallback.
 
 | Topic | Foundation | Current amendments |
 |---|---|---|
-| Execution and escalation | 0001, 0002, 0005 | 0059 Attempt/Pass/Step run vocabulary and Attempt view; 0020 transition rules; 0027 pause/resume; 0038 step-aware Accept and fresh-Attempt Reject (resume table superseded by 0053); 0053 Task Execution Workflows (Epics added by 0057); 0055 migration to them; 0056 Kubernetes Execution Targets (amends 0001's one-process, local-repositories ceiling) |
+| Execution and escalation | 0001, 0002, 0005 | 0059 Attempt/Pass/Step run vocabulary and Attempt view; 0020 transition rules; 0027 pause/resume; 0038 step-aware Accept and fresh-Attempt Reject (resume table superseded by 0053); 0053 Task Execution Workflows (Epics added by 0057); 0055 migration to them; 0056 Kubernetes Execution Targets (amends 0001's one-process, local-repositories ceiling); 0060 Home Repos (a Task spans several repos) |
 | Merge placement and publication | 0001 | 0039 administrative worktrees and base synchronization; 0040 reconciliation and atomic publication |
 | Epics | 0004, 0015, 0016 | 0017 summary page; 0018 stored identity; 0023 structural roots; 0028 Epic Attempts; 0039 all-direct completion; 0051 blocked-by hold; 0057 Epics run on the workflow engine (replaces 0028's Epic verification mechanics, amends 0053's Epic deferral) |
 | Verification | 0003 | 0059 verifier status is check and critic step runs; 0028 stage lists; 0031 ordering; 0037 additive overlays; 0038 Step overrides; 0039 post-merge checkout; 0053 verify commands and Critics become workflow steps for Tickets and Native Tasks; 0057 the same for Epics (replaces 0028's Epic stage and resolve loop) |
@@ -111,6 +112,7 @@ is historical and retains the terminology used at the reset.
 | 0057 | [Epics run on the Task Execution Workflow engine through a bundled Epic workflow](0057-epics-run-on-the-workflow-engine.md) |
 | 0058 | [Settings tabs are regrouped, and each tab with steps uses a step rail](0058-settings-tabs-and-step-rail.md) (amends 0009's tabbed-engine clause) |
 | 0059 | [Attempt surfaces are built from workflow step runs; the legacy Step model is removed](0059-attempt-surfaces-from-step-runs.md) (amends 0011, 0003, 0044, 0038, 0002, 0054, 0057) |
+| 0060 | [A Home Repo's Tasks span its Child Repos, one branch per repo, merged all or nothing](0060-home-repos-span-child-repos.md) (amends 0001, 0039, 0046, 0056) |
 
 ## Where every pre-reset ADR went
 
