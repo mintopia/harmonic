@@ -1,9 +1,13 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { stringify } from 'yaml';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { appConfigSchema, baselineConfig, type AppConfig } from '../src/config.js';
+import { baselineConfig, type AppConfig } from '../src/config.js';
 import { costOfUsages, pricesForHarness } from '../src/domain/pricing.js';
 import { resolveRoute } from '../src/domain/route.js';
 import { workspaces } from '../src/db/schema.js';
-import { startServer, stubHarness, type TestServer } from './helpers.js';
+import { makeSettingsStore, startServer, stubHarness, type TestServer } from './helpers.js';
 
 const REASON = "Model 'stub-lite' is Subagent only: the Claude Harness runs it for its own Subagents, so it cannot be chosen";
 const price = { input: 1, output: 2, cacheRead: 0.1, cacheWrite: 0 };
@@ -119,9 +123,16 @@ describe('choosing a Subagent only Model (ADR-0061)', () => {
     expect(JSON.stringify(res.body)).toContain(`12:20 ${REASON}`);
   });
 
+  it('is refused as a workflow step model named without a Harness, when no Harness can be given it', async () => {
+    const text = `name: lite\ndescription: d\nsteps:\n  - attempts:\n      max: 1\n      steps:\n        - id: one\n          uses: agent\n          with:\n            prompt: hi\n            model: stub-lite\n`;
+    const res = await server.api('PUT', '/api/workflows/lite', { text });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).toContain(`11:20 ${REASON}`);
+  });
+
   it('is refused at run time, for a Model marked after it was chosen', () => {
     const config = server.app.ctx.settingsStore.getGlobal();
-    expect(resolveRoute(config, 'claude', 'stub-lite', null)).toMatchObject({ ok: false, reason: `${REASON}.`, cause: null });
+    expect(resolveRoute(config, 'claude', 'stub-lite', null)).toMatchObject({ ok: false, reason: `${REASON}.`, cause: undefined });
     expect(resolveRoute(config, 'claude', 'stub-model', null)).toMatchObject({ ok: true });
   });
 
@@ -145,6 +156,22 @@ describe('choosing a Subagent only Model (ADR-0061)', () => {
   });
 });
 
-it('accepts a config whose Subagent only Models are not chosen anywhere', () => {
-  expect(appConfigSchema.safeParse(baselineConfig()).success).toBe(true);
+it('loads settings that chose a Model before the baseline marked it, and refuses it on the next save', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'harmonic-subagent-only-'));
+  try {
+    const id = 'gemini-3.5-flash-lite';
+    writeFileSync(join(dir, 'settings.yaml'), stringify({
+      global: {
+        harnesses: { antigravity: { defaultModel: id } },
+        chat: { harness: 'antigravity', model: id },
+        modelOptions: [{ id: 'cheap', harness: 'antigravity', model: id, description: 'cheap' }],
+      },
+      workspaces: {},
+    }));
+    const store = await makeSettingsStore(dir);
+    expect(store.getGlobal().chat.model).toBe(id);
+    await expect(store.updateGlobal({ name: 'x' })).rejects.toThrow(/Subagent only/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

@@ -702,7 +702,7 @@ export class Runner {
       const route = await this.taskService.routing.ticketRoute(task);
       if (!route.ok) {
         const unspawned = await this.attempts.create(task.id);
-        await this.settleEscalated(task, unspawned, route.reason, {}, route.cause ?? undefined);
+        await this.settleEscalated(task, unspawned, route.reason, {}, route.cause);
         this.activeRuns.clearDriving(task.id);
         return unspawned;
       }

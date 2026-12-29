@@ -190,7 +190,6 @@ export function criticModelMessage(critic: { name: string; model: string; harnes
   return `critic${critic.name ? ` "${critic.name}"` : ''} model '${critic.model}' is not in the ${critic.harness} harness's model list`;
 }
 
-/** Every Critic in `verify` whose Model is Subagent only, or missing from its Harness's non-empty catalog. */
 export function criticModelIssues(
   verify: Pick<AppConfig, 'verify'>['verify'],
   harnesses: AppConfig['harnesses'],
@@ -205,19 +204,21 @@ export function criticModelIssues(
   });
 }
 
-/** Every Model named by a Critic, Routing Label or the Route Classifier that its Harness cannot be given. */
-export function modelChoiceIssues(
-  config: Pick<AppConfig, 'verify' | 'harnesses' | 'routingLabels' | 'classifier' | 'defaults'>,
-): Array<{ path: (string | number)[]; message: string }> {
-  const issues = criticModelIssues(config.verify, config.harnesses);
-  config.routingLabels.forEach((entry, index) => {
-    const message = modelChoiceRefusal(config.harnesses, entry.harness, entry.model);
-    if (message) issues.push({ path: ['routingLabels', index, 'model'], message });
+/** Kept out of `appConfigSchema`, which also runs at boot: a baseline that newly marks a Model must not stop a stored config loading. */
+export function modelChoiceIssues(config: AppConfig): Array<{ path: (string | number)[]; message: string }> {
+  const { harnesses, chat, classifier } = config;
+  const choices: Array<{ path: (string | number)[]; harness: string; model: string | null }> = [
+    ...Object.entries(harnesses).map(([id, { defaultModel }]) => ({ path: ['harnesses', id, 'defaultModel'], harness: id, model: defaultModel })),
+    { path: ['chat', 'model'], ...chat },
+    ...config.routingLabels.map(({ harness, model }, index) => ({ path: ['routingLabels', index, 'model'], harness, model })),
+    ...config.modelOptions.map(({ harness, model }, index) => ({ path: ['modelOptions', index, 'model'], harness, model })),
+    { path: ['classifier', 'model'], harness: classifier.harness ?? config.defaults.harness, model: classifier.model },
+  ];
+  const refused = choices.flatMap(({ path, harness, model }) => {
+    const message = model === null ? null : modelChoiceRefusal(harnesses, harness, model);
+    return message ? [{ path, message }] : [];
   });
-  const { harness, model } = config.classifier;
-  const message = model && modelChoiceRefusal(config.harnesses, harness ?? config.defaults.harness, model);
-  if (message) issues.push({ path: ['classifier', 'model'], message });
-  return issues;
+  return [...refused, ...criticModelIssues(config.verify, harnesses)];
 }
 
 export const EXPORT_STATES = ['done', 'cancelled', 'deleted'] as const;
@@ -300,16 +301,24 @@ export const modelOptionOverlayEntrySchema = overlayEntrySchema('modelOption', m
 export type ModelOptionOverlayEntry = z.infer<typeof modelOptionOverlayEntrySchema>;
 export const modelOptionOverrideSchema = z.array(modelOptionOverlayEntrySchema);
 
-/** Messages for a Model Option whose Harness is unconfigured or whose Model is Subagent only or unlisted. */
-export function modelOptionIssues(
-  options: readonly ModelOption[],
-  harnesses: AppConfig['harnesses'],
-): Array<{ index: number; field: 'harness' | 'model'; message: string }> {
-  return options.flatMap((option, index): Array<{ index: number; field: 'harness' | 'model'; message: string }> => {
+interface ModelOptionIssue {
+  index: number;
+  field: 'harness' | 'model';
+  message: string;
+}
+
+export function modelOptionIssues(options: readonly ModelOption[], harnesses: AppConfig['harnesses']): ModelOptionIssue[] {
+  const refused = options.flatMap((option, index): ModelOptionIssue[] => {
+    const message = modelChoiceRefusal(harnesses, option.harness, option.model);
+    return message ? [{ index, field: 'model', message }] : [];
+  });
+  return [...unlistedModelOptionIssues(options, harnesses), ...refused];
+}
+
+function unlistedModelOptionIssues(options: readonly ModelOption[], harnesses: AppConfig['harnesses']): ModelOptionIssue[] {
+  return options.flatMap((option, index): ModelOptionIssue[] => {
     const harness = (harnesses as Record<string, HarnessConfig | undefined>)[option.harness];
     if (!harness) return [{ index, field: 'harness' as const, message: unconfiguredHarnessReason(option.harness, null) }];
-    const refusal = modelChoiceRefusal(harnesses, option.harness, option.model);
-    if (refusal) return [{ index, field: 'model' as const, message: refusal }];
     if (harness.models.length > 0 && !harness.models.some((m) => m.id === option.model)) {
       return [{ index, field: 'model' as const, message: `model option '${option.id}' model '${option.model}' is not in the ${option.harness} harness's model list` }];
     }
@@ -454,8 +463,6 @@ export const appConfigSchema = z.object({
         message: `defaultModel must be one of the harness's models`,
       });
     }
-    const refusal = modelChoiceRefusal(config.harnesses, id, harness.defaultModel);
-    if (refusal) ctx.addIssue({ code: 'custom', path: ['harnesses', id, 'defaultModel'], message: refusal });
   }
   const chatHarness = config.harnesses[config.chat.harness];
   if (chatHarness && chatHarness.models.length > 0 && !chatHarness.models.some((model) => model.id === config.chat.model)) {
@@ -465,8 +472,6 @@ export const appConfigSchema = z.object({
       message: `chat model must be one of the ${config.chat.harness} harness's models`,
     });
   }
-  const chatRefusal = modelChoiceRefusal(config.harnesses, config.chat.harness, config.chat.model);
-  if (chatRefusal) ctx.addIssue({ code: 'custom', path: ['chat', 'model'], message: chatRefusal });
   for (const issue of routingLabelIssues(config.routingLabels)) {
     ctx.addIssue({
       code: 'custom',
@@ -486,7 +491,7 @@ export const appConfigSchema = z.object({
     if (seenOptionIds.has(option.id)) ctx.addIssue({ code: 'custom', path: ['modelOptions', index, 'id'], message: `model option code '${option.id}' is already used` });
     seenOptionIds.add(option.id);
   });
-  for (const issue of modelOptionIssues(config.modelOptions, config.harnesses)) {
+  for (const issue of unlistedModelOptionIssues(config.modelOptions, config.harnesses)) {
     ctx.addIssue({ code: 'custom', path: ['modelOptions', issue.index, issue.field], message: issue.message });
   }
   const unpriced = unpricedModelsForCostCap(config.guardrails.budget, config);

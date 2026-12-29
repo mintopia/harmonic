@@ -210,8 +210,8 @@ export async function workspaceRoutes(fastify: FastifyInstance, ctx: Pick<Tracki
     for (const { harness, model, inherited } of MODEL_CHOICES) {
       if (body[harness] === undefined && body[model] === undefined) continue;
       const chosen = body[model] === undefined ? current[model] : body[model];
-      const on = (body[harness] === undefined ? current[harness] : body[harness]) ?? inherited(global);
-      const refusal = chosen && modelChoiceRefusal(global.harnesses, on, chosen);
+      const harnessId = (body[harness] === undefined ? current[harness] : body[harness]) ?? inherited(global);
+      const refusal = chosen && modelChoiceRefusal(global.harnesses, harnessId, chosen);
       if (refusal) throw new DomainError('validation', `${model}: ${refusal}`);
     }
   };

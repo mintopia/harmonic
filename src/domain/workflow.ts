@@ -158,11 +158,11 @@ export function parseWorkflow(text: string, options: { lenient?: boolean } = {})
 
 export interface ModelChecks {
   optionUsable: (code: string) => boolean | Promise<boolean>;
-  /** Why the Model cannot be chosen on the Harness, or null when it can. */
-  modelRefusal: (harness: string, model: string) => string | null;
+  /** `harness` is undefined for a step that takes it from its Ticket. */
+  modelRefusal: (harness: string | undefined, model: string) => string | null;
 }
 
-/** Checks the `option:` code, or the `harness:` and `model:` pair, of every agent and critic step. A step naming only a Model is checked when it runs, once its Harness is known. */
+/** Checks the `option:` code or the `model:` of every agent and critic step. */
 export async function stepModelProblems(text: string, checks: ModelChecks): Promise<void> {
   const lineCounter = new LineCounter();
   const doc = parseDocument(text, { lineCounter, prettyErrors: false });
@@ -186,7 +186,7 @@ export async function stepModelProblems(text: string, checks: ModelChecks): Prom
     if (typeof option === 'string' && !(await checks.optionUsable(option))) {
       report([...path, 'option'], `model option '${option}' is not defined, or is disabled, in the global list and every Workspace`);
     }
-    const refusal = typeof harness === 'string' && typeof model === 'string' ? checks.modelRefusal(harness, model) : null;
+    const refusal = typeof model === 'string' ? checks.modelRefusal(typeof harness === 'string' ? harness : undefined, model) : null;
     if (refusal) report([...path, 'model'], refusal);
   }
   if (issues.length > 0) throw new DomainError('validation', `workflow refused: ${issues.map((i) => `${i.line}:${i.column} ${i.message}`).join('; ')}`, issues);

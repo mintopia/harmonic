@@ -12,7 +12,7 @@ export function harnessConfig(config: HarnessRegistry, id: string): HarnessConfi
 
 export type ResolvedRoute =
   | { ok: true; harness: string; model: string; label: string | null; config: HarnessConfig }
-  | { ok: false; harness: string; label: string | null; reason: string; cause: EscalationCause | null };
+  | { ok: false; harness: string; label: string | null; reason: string; cause: EscalationCause | undefined };
 
 export function unconfiguredHarnessReason(harness: string, label: string | null): string {
   return label
@@ -24,7 +24,7 @@ export function resolveRoute(config: HarnessRegistry, harness: string, model: st
   const found = harnessConfig(config, harness);
   if (found) {
     const refusal = modelChoiceRefusal(config.harnesses, harness, model);
-    if (refusal) return { ok: false, harness, label, reason: `${refusal}.`, cause: null };
+    if (refusal) return { ok: false, harness, label, reason: `${refusal}.`, cause: undefined };
     return { ok: true, harness, model, label, config: found };
   }
   return {
