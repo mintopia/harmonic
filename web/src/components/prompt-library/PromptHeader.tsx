@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ApiError, api } from '../../api';
 import { toastError } from '../../toast';
-import { copyCode, parseSaveError, renameRewrites, savedLabel, validateCode, type SaveIssue } from '../../prompt-library-model';
+import { forkCode as suggestForkCode, parseSaveError, renameRewrites, replacementCode, savedLabel, validateCode, type SaveIssue } from '../../prompt-library-model';
 import { btnGhost, btnPrimary, field, labelType, panelTitle, quietTag } from '../../ui';
 import { ConfirmDialog } from '../ConfirmDialog';
 import { Modal } from '../Modal';
@@ -82,6 +82,7 @@ export function usePromptActions({ blocked = false, onIssue, onDiscarded }: { bl
       {forkOpen && forkCode !== null && prompt && (
         <SaveAsNewDialog
           bundled={prompt.code}
+          replacement={replacementCode(prompt)}
           code={forkCode}
           error={validateCode(forkCode, prompts)}
           onChange={setForkCode}
@@ -129,7 +130,7 @@ export function usePromptActions({ blocked = false, onIssue, onDiscarded }: { bl
     dialogs,
     save: () => {
       if (!prompt?.bundled) return void save();
-      setForkCode((c) => c ?? copyCode(prompt.code, prompts));
+      setForkCode((c) => c ?? suggestForkCode(prompt, prompts));
       setForkOpen(true);
     },
     discard: () => {
@@ -160,6 +161,7 @@ export function PromptTitle() {
 
 export function SaveAsNewDialog({
   bundled,
+  replacement = null,
   code,
   error,
   onChange,
@@ -167,6 +169,7 @@ export function SaveAsNewDialog({
   onCancel,
 }: {
   bundled: string;
+  replacement?: string | null;
   code: string;
   error: string | null;
   onChange: (code: string) => void;
@@ -185,6 +188,12 @@ export function SaveAsNewDialog({
         <h2 className={`${panelTitle} mb-2 pr-6`}>Save as a new prompt</h2>
         <p className="mb-3 text-muted">
           <code className="font-data">{bundled}</code> ships with Harmonic and stays unchanged. Your edit is saved as a prompt of your own.
+          {replacement !== null && (
+            <>
+              {' '}
+              Harmonic sends it in place of <code className="font-data">{bundled}</code> while its code is <code className="font-data">{replacement}</code>.
+            </>
+          )}
         </p>
         <label htmlFor="prompt-fork-code" className={`${labelType} mb-1.5 block text-muted`}>
           Code

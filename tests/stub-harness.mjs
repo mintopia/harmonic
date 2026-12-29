@@ -130,6 +130,7 @@ async function handlePrompt(msg) {
   // prompt keeps the echo-scenario fallback.
   const jsonText = rawText
     .split('\n\n## Running unattended')[0]
+    .split('\n\n## Repositories')[0]
     .split('\n\n## Previous attempt failed')[0]
     .split('\n\n## Branch consolidation required')[0]
     .split('\n\n## Rebase conflict')[0]

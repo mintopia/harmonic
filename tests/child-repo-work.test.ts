@@ -55,6 +55,11 @@ const waitState = (server: TestServer, id: number, state: string) =>
     return body.state === state ? body : undefined;
   });
 
+const recordedPrompts = async (server: TestServer, id: number, action: 'agent' | 'critic'): Promise<string[]> => {
+  const { body } = await server.api('GET', `/api/tasks/${id}/workflow-steps`);
+  return body.steps.filter((step: { action: string }) => step.action === action).map((step: { resolvedPrompt: string }) => step.resolvedPrompt);
+};
+
 describe('direct-mode Tasks count work in Child Repos (#1048)', () => {
   let server: TestServer;
   let fixture: Fixture;
@@ -154,7 +159,7 @@ describe('direct-mode Tasks count work in Child Repos (#1048)', () => {
       expect(failed.summary).toContain('services/api');
     });
 
-    it('shows the Critic each changed repo with its base branch, base oid and candidate oid, and omits unchanged ones', async () => {
+    it('shows the Critic each changed repo with its base branch, base oid and candidate oid, and marks the rest unchanged', async () => {
       await server.legacy.setWorkspace(workspaceId, { taskPreMergeCritics: critics });
       const apiBase = git(fixture.children.api, 'rev-parse', 'HEAD');
       const id = await run(childCommit('services/api', 'feature.txt'));
@@ -165,8 +170,33 @@ describe('direct-mode Tasks count work in Child Repos (#1048)', () => {
       expect(prompt).toContain('trunk');
       expect(prompt).toContain(apiBase);
       expect(prompt).toContain(git(fixture.children.api, 'rev-parse', 'HEAD'));
-      expect(prompt).not.toContain('services/web');
+      expect(prompt).toContain('- `services/web`: base branch `stable`, unchanged');
       expect(prompt).not.toContain(git(fixture.children.web, 'rev-parse', 'HEAD'));
+      expect(prompt).not.toContain('Commit your work');
+      expect(await recordedPrompts(server, id, 'critic')).toEqual(criticPrompts);
+    });
+
+    it('tells the agent every repo with its base branch and to commit in each one it changes, and records that text', async () => {
+      const id = await run(childCommit('services/api', 'feature.txt'));
+      await waitState(server, id, 'done');
+
+      const [prompt] = await recordedPrompts(server, id, 'agent');
+      expect(prompt).toContain('- `.` (the Home Repo): base branch `main`\n- `services/api`: base branch `trunk`\n- `services/cache`: base branch `cache-main`\n- `services/web`: base branch `stable`');
+      expect(prompt).toContain('each is a separate git repository');
+      expect(prompt).toContain('Commit your work in every repository you change');
+    });
+
+    it('sends the operator\'s edited text instead of the bundled entries', async () => {
+      await server.legacy.setWorkspace(workspaceId, { taskPreMergeCritics: critics });
+      await server.api('POST', '/api/prompts', { code: 'childRepos-edited', description: 'mine', text: '## Repositories\nMY REPOS\n{repos}' });
+      await server.api('POST', '/api/prompts', { code: 'criticChildRepos-edited', description: 'mine', text: 'JUDGE REPOS\n{repos}' });
+      const id = await run(childCommit('services/api', 'feature.txt'));
+      await waitState(server, id, 'done');
+
+      const [prompt] = await recordedPrompts(server, id, 'agent');
+      expect(prompt).toContain('MY REPOS\n- `.` (the Home Repo): base branch `main`');
+      expect(prompt).not.toContain('Commit your work in every repository you change');
+      expect(criticPrompts.join('\n')).toContain('JUDGE REPOS\n- `.` (the Home Repo): base branch `main`, unchanged');
     });
   });
 
@@ -184,6 +214,8 @@ describe('direct-mode Tasks count work in Child Repos (#1048)', () => {
       expect(attempt.verifiedHeadOid).not.toBe(base);
       const prompt = criticPrompts.join('\n');
       expect(prompt).not.toMatch(/Child Repo/i);
+      expect(prompt).not.toContain('separate git repositor');
+      expect((await recordedPrompts(server, id, 'agent')).join('\n')).not.toContain('separate git repositor');
       expect(prompt).not.toContain(base);
     });
   });
@@ -281,6 +313,9 @@ describe('Child Repo work across turns', () => {
     await engine(true).run(task, attempt);
 
     expect(prompts).toHaveLength(2);
+    expect(prompts[0]).toMatch(/^go\n\n## Repositories\n/);
+    const [step] = await new WorkflowStepRunStore(db).listForTask(task.id);
+    expect(step!.resolvedPrompt).toBe(prompts[0]);
     expect(prompts[1]).toContain('services/api');
     expect(git(fixture.children.api, 'status', '--porcelain')).toBe('');
     expect(failures).toEqual([]);

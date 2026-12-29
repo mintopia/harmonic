@@ -76,6 +76,7 @@ describe('Ticket merge conflict resolve turns', () => {
     expect(outcome).toMatchObject({ ok: true, resolved: { turns: 2, files: ['base.txt'] } });
     expect(prompts).toHaveLength(2);
     expect(prompts[0]).toContain('base.txt');
+    expect(prompts[0]).toContain(`the repository \`${repo}\``);
     expect(git(repo, 'show', 'main:base.txt')).toBe('resolved');
   });
 

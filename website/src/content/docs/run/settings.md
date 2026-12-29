@@ -76,6 +76,18 @@ library covers:
 - Shared pieces such as **Conflict resolution**, **Self-heal**, **Operator
   message**, **Prior session**, the peer message prompts that shape how Attempts
   see each other's messages, and the Critic prompts such as **Critic role**.
+  Tick **Include engine fragments** to list these. In your own version of
+  **Conflict resolution**, keep `{repoDir}`: it names the repo being merged.
+- **Child Repos** (`childRepos`) and its Critic version (`criticChildRepos`):
+  added to every agent and Critic step of a ticket with
+  [Child Repos](#child-repos), and to no other. They list each repo's path and
+  base branch and tell the agent to commit in every repo it changes. The Critic
+  also gets the base and candidate revisions of each changed repo. Keep
+  `{repos}` in your version: it is where the list goes.
+
+When you save an edited engine fragment, keep the code the dialog suggests, such
+as `childRepos-edited`. Harmonic sends your version while it has that code;
+under any other code it is only a prompt you can include elsewhere.
 
 A Critic's own prompt is set on its `critic` step in
 [Workflows](/work/workflows/#configure-the-critic).

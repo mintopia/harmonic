@@ -25,6 +25,8 @@ export const BUNDLED_PROMPT_CODES = [
   'criticSecurity',
   'routeClassifier',
   'epicFailingVerification',
+  'childRepos',
+  'criticChildRepos',
 ] as const;
 
 export type BundledPromptCode = (typeof BUNDLED_PROMPT_CODES)[number];
@@ -48,7 +50,7 @@ export type EnginePrompts = Readonly<Record<BundledPromptCode, string>>;
 export const BUNDLED_PROMPTS: Readonly<Record<BundledPromptCode, { readonly description: string; readonly text: string }>> = {
   conflictResolution: {
     description: 'Shared instructions for resolving a merge conflict; included in the merge conflict prompts as ${{ prompts.conflictResolution }}, defined once, never copied.',
-    text: `This checkout (\`{baseDir}\`) has \`{baseBranch}\` checked out with that merge in progress — conflict markers are present in the listed paths. Resolve the conflicts so the result keeps both \`{baseBranch}\`'s and \`{taskBranch}\`'s work, then \`git add\` the resolved paths. Do not create or switch branches, do not push, and do not change anything beyond what resolving this merge requires.`,
+    text: `This checkout (\`{baseDir}\`) has \`{baseBranch}\` checked out with that merge in progress, for the repository \`{repoDir}\` — conflict markers are present in the listed paths. Resolve the conflicts so the result keeps both \`{baseBranch}\`'s and \`{taskBranch}\`'s work, then \`git add\` the resolved paths. Do not create or switch branches, do not push, and do not change anything beyond what resolving this merge requires.`,
   },
   operatorMessage: {
     description: 'Heading and body for the operator\'s message in an Attempt prompt.',
@@ -187,6 +189,24 @@ Ticket:
     description: 'Section reporting the failed Epic verification to the resolver agent.',
     text: `## Failing Epic verification
 {reason}`,
+  },
+  childRepos: {
+    description: 'Added to every agent step of a Task with Child Repos. {repos} lists each repository with its base branch.',
+    text: `## Repositories
+The working directory holds several repositories, and each is a separate git repository with its own history. Paths are relative to the working directory.
+
+{repos}
+
+Git commands run in one repository do not see changes in another. Commit your work in every repository you change, on the branch already checked out there.`,
+  },
+  criticChildRepos: {
+    description: 'Added to every critic step of a Task with Child Repos. {repos} lists each repository with its base branch and, when it changed, its base and candidate revisions.',
+    text: `## Repositories
+The working directory holds several repositories, and each is a separate git repository with its own history. Paths are relative to the working directory.
+
+{repos}
+
+The builder had to commit in every repository it changed. Review every changed repository: compare its two revisions inside it, for example \`git -C <path> diff <base> <candidate>\`.`,
   },
 };
 
