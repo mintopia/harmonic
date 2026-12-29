@@ -48,18 +48,19 @@ async function retryOnIndexLock<T>(op: () => Promise<T>): Promise<T> {
   }
 }
 
+const gitExecOptions = (env: Record<string, string> = {}) => ({
+  maxBuffer: 10 * 1024 * 1024,
+  env: { ...process.env, ...NO_OPTIONAL_LOCKS, ...env },
+  timeout: GIT_TIMEOUT_MS,
+  killSignal: 'SIGKILL' as const,
+});
+
 async function git(cwd: string, ...args: string[]): Promise<string> {
   return gitEnv(cwd, {}, ...args);
 }
 
-/** Runs git and reports a non-zero exit as a result instead of an error; only failing to run git at all throws. */
-async function gitExit(cwd: string, args: string[], input?: string): Promise<{ code: number; stdout: string; stderr: string }> {
-  const child = execFile('git', ['-C', cwd, ...args], {
-    maxBuffer: 10 * 1024 * 1024,
-    env: { ...process.env, ...NO_OPTIONAL_LOCKS },
-    timeout: GIT_TIMEOUT_MS,
-    killSignal: 'SIGKILL',
-  });
+async function gitWithExitCode(cwd: string, args: string[], input?: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  const child = execFile('git', ['-C', cwd, ...args], gitExecOptions());
   return new Promise((resolve, reject) => {
     let stdout = '';
     let stderr = '';
@@ -85,12 +86,7 @@ function gitRefWrite(cwd: string, ...args: string[]): Promise<string> {
 
 async function gitEnv(cwd: string, env: Record<string, string>, ...args: string[]): Promise<string> {
   try {
-    const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], {
-      maxBuffer: 10 * 1024 * 1024,
-      env: { ...process.env, ...NO_OPTIONAL_LOCKS, ...env },
-      timeout: GIT_TIMEOUT_MS,
-      killSignal: 'SIGKILL',
-    });
+    const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], gitExecOptions(env));
     return stdout.trim();
   } catch (err: any) {
     // Conflict explanations merge on stdout, other failures on stderr.
@@ -105,12 +101,7 @@ async function gitEnv(cwd: string, env: Record<string, string>, ...args: string[
  * `slice()` offset downstream. */
 async function gitUntrimmed(cwd: string, args: string[]): Promise<string> {
   try {
-    const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], {
-      maxBuffer: 10 * 1024 * 1024,
-      env: { ...process.env, ...NO_OPTIONAL_LOCKS },
-      timeout: GIT_TIMEOUT_MS,
-      killSignal: 'SIGKILL',
-    });
+    const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], gitExecOptions());
     return stdout;
   } catch (err: any) {
     const output = [err.stderr?.trim(), err.stdout?.trim()].filter(Boolean).join('\n');
@@ -208,7 +199,7 @@ async function assertNoUnsavedClones(worktreePath: string): Promise<void> {
 export const Git = {
   /** HEAD of the repository whose git dir is `<childDir>/.git`, resolved explicitly so a broken clone never reports the enclosing repo's branch. */
   async childRepoHead(childDir: string): Promise<ChildRepoHead> {
-    const { code, stdout } = await gitExit(childDir, [`--git-dir=${join(childDir, '.git')}`, 'symbolic-ref', '--short', '-q', 'HEAD']);
+    const { code, stdout } = await gitWithExitCode(childDir, [`--git-dir=${join(childDir, '.git')}`, 'symbolic-ref', '--short', '-q', 'HEAD']);
     if (code === 0) return { kind: 'branch', name: stdout.trim() };
     return code === 1 ? { kind: 'detached' } : { kind: 'invalid' };
   },
@@ -217,7 +208,7 @@ export const Git = {
   async ignoredPaths(dir: string, paths: readonly string[]): Promise<Set<string>> {
     if (paths.length === 0) return new Set();
     // The `./` stops git reading a leading `:` as pathspec magic.
-    const { code, stdout, stderr } = await gitExit(dir, ['check-ignore', '-z', '--stdin'], paths.map((path) => `./${path}\0`).join(''));
+    const { code, stdout, stderr } = await gitWithExitCode(dir, ['check-ignore', '-z', '--stdin'], paths.map((path) => `./${path}\0`).join(''));
     if (code === 1) return new Set();
     if (code !== 0) throw new GitError(`git check-ignore failed: ${stderr.trim() || `exit code ${code}`}`, stderr);
     return new Set(splitNul(stdout).map((path) => path.slice(2)));
@@ -226,7 +217,7 @@ export const Git = {
   /** The subset of `paths` (relative to `dir`) that `dir`'s index records as gitlinks (mode 160000). */
   async gitlinkPaths(dir: string, paths: readonly string[]): Promise<Set<string>> {
     if (paths.length === 0) return new Set();
-    const { code, stdout, stderr } = await gitExit(dir, ['ls-files', '--stage', '-z', '--', ...literalPaths([...paths])]);
+    const { code, stdout, stderr } = await gitWithExitCode(dir, ['ls-files', '--stage', '-z', '--', ...literalPaths([...paths])]);
     if (code !== 0) throw new GitError(`git ls-files failed: ${stderr.trim() || `exit code ${code}`}`, stderr);
     const links = splitNul(stdout).filter((record) => record.startsWith('160000 ')).map((record) => record.slice(record.indexOf('\t') + 1));
     return new Set(links);

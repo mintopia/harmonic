@@ -21,6 +21,8 @@ export interface DetectedChildRepo {
   problems: ChildRepoProblem[];
 }
 
+const WORKING_DIRECTORY = '';
+
 const NEVER_DESCENDED = new Set(['.git', 'node_modules']);
 
 const GITIGNORE_GLOB = /[\\*?[]/g;
@@ -36,14 +38,14 @@ const isFile = (path: string): Promise<boolean> => stat(path).then((s) => s.isFi
 
 async function findCandidates(root: string, yieldOptions?: YieldOptions): Promise<string[]> {
   const candidates: string[] = [];
-  const pending = ['']; // relative `/`-separated directories, '' being the Working Directory
+  const pendingRelativeDirs = [WORKING_DIRECTORY];
   await forEachYielding(
-    pending,
+    pendingRelativeDirs,
     async (relative) => {
       const dir = join(root, relative);
       const entries = await readdir(dir, { withFileTypes: true }).catch(() => null);
       if (!entries) return;
-      if (relative !== '') {
+      if (relative !== WORKING_DIRECTORY) {
         const dotGit = entries.find((entry) => entry.name === '.git');
         if (dotGit && !dotGit.isDirectory()) return;
         if (dotGit && (await isFile(join(dir, '.git', 'HEAD')))) {
@@ -52,7 +54,7 @@ async function findCandidates(root: string, yieldOptions?: YieldOptions): Promis
         }
       }
       for (const entry of entries) {
-        if (entry.isDirectory() && !NEVER_DESCENDED.has(entry.name)) pending.push(relative === '' ? entry.name : `${relative}/${entry.name}`);
+        if (entry.isDirectory() && !NEVER_DESCENDED.has(entry.name)) pendingRelativeDirs.push(relative === WORKING_DIRECTORY ? entry.name : `${relative}/${entry.name}`);
       }
     },
     yieldOptions,
