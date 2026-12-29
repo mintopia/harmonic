@@ -21,7 +21,6 @@ export interface GitProvenance {
   endCommit: string | null;
   mergeCommit: string | null;
   attempts: AttemptGitProvenance[];
-  /** Every repo of a Home Repo Task, as its latest settled Attempt left it; absent for other Tasks. */
   repos?: RepoGitProvenance[];
 }
 

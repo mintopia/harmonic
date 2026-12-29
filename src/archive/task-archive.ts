@@ -197,7 +197,6 @@ export class TaskArchive {
     });
   }
 
-  /** Writes `repos.json` and one `repos/<n>-<repo>.diff` per changed repo, replacing what an earlier call left. */
   recordRepoDiffs(task: TaskRow, attemptNumber: number, repos: readonly AttemptRepoDiff[], diffOf: (repo: AttemptRepoDiff) => Promise<string>): Promise<void> {
     return this.enqueue(task.id, async () => {
       try {

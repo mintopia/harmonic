@@ -118,7 +118,6 @@ export function currentAttemptId(runs: AttemptSummary[]): number | null {
   return current?.id ?? null;
 }
 
-/** The Home Repo's path in a RepoDiff and on a RepoDiffFile. */
 export const HOME_REPO_PATH = '.';
 
 export interface RepoChangeGroup<F = ChangedFile> {
@@ -129,7 +128,6 @@ export interface RepoChangeGroup<F = ChangedFile> {
   unreadable: boolean;
 }
 
-/** A Task's changed files: one flat list, or grouped by git repo (ADR-0060). */
 export type ChangeSet<F = ChangedFile> =
   | { kind: 'single'; files: F[] }
   | { kind: 'grouped'; groups: RepoChangeGroup<F>[]; unchanged: number };
@@ -168,12 +166,10 @@ export function unchangedLabel(count: number): string {
   return `${count} ${count === 1 ? 'repo' : 'repos'} unchanged`;
 }
 
-/** Whether a rail selection (repo omitted = Home Repo) points at this repo's file. */
 export function fileSelected(selection: { path: string; repo?: string } | null | undefined, repo: string, path: string): boolean {
   return selection != null && selection.path === path && (selection.repo ?? HOME_REPO_PATH) === repo;
 }
 
-/** Diff files sectioned by the set's repo order; a repo with no files is hidden unless unreadable. */
 export function diffSections<F extends { repo: string }>(set: ChangeSet, files: F[]): RepoChangeGroup<F>[] {
   if (set.kind === 'single') return [];
   return set.groups

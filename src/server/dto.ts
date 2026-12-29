@@ -469,7 +469,6 @@ export type ApiTask = Omit<TaskWithDeps, 'workspaceId' | 'modelOptionOverrides' 
   branch: string | null;
   /** The latest attempt's `git diff --stat`, snapshotted at settle; null until then or in direct mode. */
   stat: string | null;
-  /** One diffstat per repo when the Task spans Child Repos, frozen at settle; null until then and for other Tasks. */
   repoDiffs: ApiRepoDiff[] | null;
   /** The running attempt's `startedAt`; null unless the Task is running. */
   runStartedAt: number | null;

@@ -14,7 +14,6 @@ export interface RepoDiffFile extends DiffFile {
   repo: string;
 }
 
-/** The Task's recorded repos, or null when it has no Child Repos. */
 export function spannedRepos(task: Pick<TaskRow, 'repos'>): TaskRepo[] | null {
   return task.repos && task.repos.length > 1 ? task.repos : null;
 }
@@ -33,6 +32,7 @@ async function snapshotRepo(task: DiffTask, branch: string | null, repo: TaskRep
   const direct = task.isolationMode !== 'worktree';
   const headOid = direct ? await Git.headOid(dir) : await Git.revParse(dir, branch!);
   const unchangedSinceEarlier = earlier !== undefined && earlier.stat !== null && earlier.headOid === headOid;
+  // Once merged, the branch no longer shows what it added, so recomputing would lose the diff.
   if (unchangedSinceEarlier) return earlier;
   const baseOid = direct ? repo.baseOid : await Git.mergeBase(dir, repo.baseBranch!, headOid!);
   const stat = headOid === null || headOid === baseOid ? '' : await Git.numstatRange(dir, await baseRevision(dir, baseOid), headOid);
@@ -48,7 +48,6 @@ async function mapRepos<R extends { path: string }, T>(task: DiffTask, attempt: 
   return results;
 }
 
-/** Freezes each repo's revisions and diffstat; null when the Task has no Child Repos. An earlier snapshot stands where the branch has not moved or is gone, because a merged branch no longer shows what it added. */
 export async function snapshotRepoDiffs(task: DiffTask, attempt: DiffAttempt): Promise<AttemptRepoDiff[] | null> {
   const repos = spannedRepos(task);
   if (!repos) return null;
@@ -66,7 +65,6 @@ function diffSource(task: DiffTask, attempt: DiffAttempt): DiffSource {
   return repos ? { kind: 'live', repos } : { kind: 'none' };
 }
 
-/** Each repo's diffstat: frozen once the Attempt settled, else read from the live checkouts. */
 export async function attemptRepoStats(task: DiffTask, attempt: DiffAttempt): Promise<Pick<AttemptRepoDiff, 'path' | 'baseBranch' | 'stat'>[] | null> {
   const source = diffSource(task, attempt);
   if (source.kind === 'none') return null;
@@ -80,14 +78,12 @@ export async function attemptRepoStats(task: DiffTask, attempt: DiffAttempt): Pr
   }, ({ path, baseBranch }) => ({ path, baseBranch, stat: null }));
 }
 
-/** The unified diff a settled Attempt left in one repo; '' when it changed nothing there. */
 export async function frozenRepoDiff(task: DiffTask, { path, baseOid, headOid, stat }: AttemptRepoDiff): Promise<string> {
   if (!stat || headOid === null) return '';
   const dir = repoDir(task, path);
   return Git.diffRange(dir, await baseRevision(dir, baseOid), headOid);
 }
 
-/** The changed files of every repo, each tagged with its repo; null when the Task has no Child Repos. */
 export async function attemptRepoDiffFiles(task: DiffTask, attempt: DiffAttempt): Promise<RepoDiffFile[] | null> {
   const tagged = (path: string, files: DiffFile[]): RepoDiffFile[] => files.map((file) => ({ ...file, repo: path }));
   const source = diffSource(task, attempt);
