@@ -67,6 +67,18 @@ export const stepRunOutputsSchema = z
         unchanged: z.boolean().meta({ description: 'True when the step left the branch where the previous checkpoint put it.', example: false }),
         files: z.number().int().optional().meta({ description: 'How many files this step\'s commits changed against the previous remote tip; absent when unchanged or unknown.', example: 6 }),
         error: z.string().optional().meta({ description: 'Why the push failed.' }),
+        childRepos: z
+          .array(
+            z.object({
+              path: z.string().meta({ description: 'The Child Repo\'s path within the Home Repo.', example: 'packages/shared' }),
+              sha: z.string().nullable().meta({ description: 'The commit the Ticket branch was pushed at in this Child Repo; null when the push failed.', example: '7be03d1' }),
+              forced: z.boolean().meta({ description: 'True when the push rewrote history already on the remote.', example: false }),
+              files: z.number().int().optional().meta({ description: 'How many files this step\'s commits changed in this Child Repo; absent when unknown.', example: 2 }),
+              error: z.string().optional().meta({ description: 'Why the push failed.' }),
+            }),
+          )
+          .optional()
+          .meta({ description: 'Child Repos this checkpoint pushed new commits in or failed to push; absent when there are none. The fields above are the Home Repo\'s.' }),
       })
       .optional()
       .meta({ description: 'The checkpoint push after a step that ran in a Kubernetes pod; absent for steps that ran locally.' }),

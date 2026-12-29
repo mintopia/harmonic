@@ -311,6 +311,53 @@
               "error": {
                 "description": "Why the push failed.",
                 "type": "string"
+              },
+              "childRepos": {
+                "description": "Child Repos this checkpoint pushed new commits in or failed to push; absent when there are none. The fields above are the Home Repo's.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "description": "The Child Repo's path within the Home Repo.",
+                      "example": "packages/shared"
+                    },
+                    "sha": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The commit the Ticket branch was pushed at in this Child Repo; null when the push failed.",
+                      "example": "7be03d1"
+                    },
+                    "forced": {
+                      "type": "boolean",
+                      "description": "True when the push rewrote history already on the remote.",
+                      "example": false
+                    },
+                    "files": {
+                      "description": "How many files this step's commits changed in this Child Repo; absent when unknown.",
+                      "example": 2,
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "error": {
+                      "description": "Why the push failed.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "sha",
+                    "forced"
+                  ]
+                }
               }
             },
             "required": [
@@ -12059,6 +12106,54 @@
               "error": {
                 "description": "Why the push failed.",
                 "type": "string"
+              },
+              "childRepos": {
+                "description": "Child Repos this checkpoint pushed new commits in or failed to push; absent when there are none. The fields above are the Home Repo's.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "description": "The Child Repo's path within the Home Repo.",
+                      "example": "packages/shared"
+                    },
+                    "sha": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The commit the Ticket branch was pushed at in this Child Repo; null when the push failed.",
+                      "example": "7be03d1"
+                    },
+                    "forced": {
+                      "type": "boolean",
+                      "description": "True when the push rewrote history already on the remote.",
+                      "example": false
+                    },
+                    "files": {
+                      "description": "How many files this step's commits changed in this Child Repo; absent when unknown.",
+                      "example": 2,
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "error": {
+                      "description": "Why the push failed.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "sha",
+                    "forced"
+                  ],
+                  "additionalProperties": false
+                }
               }
             },
             "required": [

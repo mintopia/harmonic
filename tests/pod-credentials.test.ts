@@ -7,7 +7,7 @@ import { FakePodApi, ok } from './fake-pod-api.js';
 const TOKEN = 'sk-ant-oat01-super-secret';
 const target = { name: 'k8s-prod', namespace: 'agents', cpu: '1', memory: '1Gi', repositoryProxyUrl: 'http://proxy.test', defaultImage: 'img' };
 const creds = [{ envName: 'CLAUDE_CODE_OAUTH_TOKEN', value: TOKEN }];
-const spec = { taskId: 7, target, image: 'img', source: 'workflow' as const, codeRepository: 'https://example.test/r.git', baseBranch: 'main', branch: 'harmonic/task-7', credentials: creds };
+const spec = { taskId: 7, target, image: 'img', source: 'workflow' as const, repos: [{ path: '.', codeRepository: 'https://example.test/r.git', baseBranch: 'main' }], branch: 'harmonic/task-7', credentials: creds };
 const passes = { issue: async () => 'pass-token' };
 
 const session = (api: FakePodApi, over: Partial<typeof spec> = {}) =>

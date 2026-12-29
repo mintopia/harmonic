@@ -22,6 +22,14 @@ export interface PullRequestOutput extends RepoPullRequest {
   number?: number;
 }
 
+export interface ChildRepoCheckpoint {
+  path: string;
+  sha: string | null;
+  forced: boolean;
+  files?: number;
+  error?: string;
+}
+
 export interface WorkflowStepOutputs {
   stdout: string;
   exitCode: number | null;
@@ -35,7 +43,7 @@ export interface WorkflowStepOutputs {
   verdict?: 'pass' | 'fail' | 'inconclusive';
   reason?: string;
   findings?: string[];
-  checkpoint?: { branch: string; sha: string | null; forced: boolean; unchanged: boolean; files?: number; error?: string };
+  checkpoint?: { branch: string; sha: string | null; forced: boolean; unchanged: boolean; files?: number; error?: string; childRepos?: ChildRepoCheckpoint[] };
 }
 
 export type WorkflowStepRunStart = StepRunOwner & {

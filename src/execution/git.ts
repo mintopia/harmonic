@@ -392,9 +392,11 @@ export const Git = {
    * Whether local branch `name` exists. Never throws: `show-ref --verify
    * --quiet` exits non-zero when the ref is absent.
    */
-  async branchExists(dir: string, name: string): Promise<boolean> {
+  branchExists: (dir: string, name: string): Promise<boolean> => Git.refExists(dir, `refs/heads/${name}`),
+
+  async refExists(dir: string, ref: string): Promise<boolean> {
     try {
-      await git(dir, 'show-ref', '--verify', '--quiet', `refs/heads/${name}`);
+      await git(dir, 'show-ref', '--verify', '--quiet', ref);
       return true;
     } catch {
       return false;
@@ -660,6 +662,8 @@ export const Git = {
 
   /** The shared ancestor Git uses for a three-dot diff range. */
   mergeBase: (dir: string, base: string, head: string) => git(dir, 'merge-base', base, head),
+
+  forkPoint: (dir: string, branch: string, bases: readonly string[]): Promise<string> => git(dir, 'merge-base', branch, ...bases),
 
   /** Full unified diff of what the run's branch adds over the merge base — the
    * same `baseBranch...branch` range {@link diffStat} counts, so a parsed

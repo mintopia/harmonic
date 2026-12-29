@@ -15,6 +15,15 @@ export function TargetChip({ target }: { target: StepTarget }) {
 }
 
 export function CheckpointLine({ view, className = '' }: { view: CheckpointView; className?: string }) {
+  const repo = view.repoPath === null ? null : <code className="font-data">{view.repoPath}</code>;
+  if (view.status === 'failed') {
+    return (
+      <div className={`break-words pr-3.5 text-[12px] text-fail ${className}`}>
+        Checkpoint push failed for <code className="font-data">{view.branch}</code>
+        {repo && <> in {repo}</>}: {view.error}
+      </div>
+    );
+  }
   return (
     <div className={`flex flex-wrap items-center gap-1.5 pr-3.5 text-[12px] text-muted ${className}`}>
       <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="shrink-0 text-merged">
@@ -27,7 +36,8 @@ export function CheckpointLine({ view, className = '' }: { view: CheckpointView;
       ) : (
         'Checkpoint pushed to'
       )}{' '}
-      <code className="font-data">{view.branch}</code> via Repository Proxy
+      <code className="font-data">{view.branch}</code>
+      {repo && <> in {repo}</>} via Repository Proxy
       {view.sha !== null && (
         <>
           {' · '}

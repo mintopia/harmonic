@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { frozenRepoDiff, snapshotRepoDiffs, spannedRepos } from './repo-diffs.js';
 import { Git } from './git.js';
 import { repoKey } from './repo-lock.js';
-import { bestEffort, errorMessage, type FailureReport, type FireAndForget } from '../error-handling.js';
+import { bestEffort, errorMessage, orFallback, type FailureReport, type FireAndForget } from '../error-handling.js';
 import { classifyGitFailure, type GitCircuitBreaker } from './git-failure.js';
 import type { AttemptUsageSnapshot } from './usage.js';
 import { LiveUsageTailer } from './live-usage-tailer.js';
@@ -40,6 +40,8 @@ import { resolveGuardrails } from '../domain/setting-override.js';
 import { SessionContinuation } from './session-continuation.js';
 import { EpicMergeEventStore } from '../domain/epic-merge-events.js';
 import { ChildRepoUnusable } from './task-worktree.js';
+import { baseRefs } from './changed-repos.js';
+import { childPodRepos } from './pod-repos.js';
 import { WorktreeKeptError } from './unsaved-clones.js';
 import { MergeCoordinator, BaseBranchUnresolved, EpicBaseNotReady, type EpicIntegrationMergeInput, type MergeCoordinatorDeps } from './merge-coordinator.js';
 export { BaseBranchUnresolved, EpicBaseNotReady };
@@ -263,6 +265,11 @@ export class Runner {
           }
         : {}),
       ...(this.archive ? { stepOutputLog: (task, run, ref) => this.archive!.stepRunOutputLog(task, run.number, ref) } : {}),
+      onWorkMoved: async (task, run, to) => {
+        const live = { stat: null, diffBaseOid: null, diffHeadOid: null, repoDiffs: null };
+        const attempt = await this.attempts.get(run.id);
+        await this.attempts.update(run.id, to === 'local' ? live : { ...(await this.diffSnapshotFor(task, run.id)), repoDiffs: await snapshotRepoDiffs(task, attempt, true) });
+      },
       recordSession: async (task, input) => this.sessionContinuation.recordSession({ ...input, workspaceId: task.workspaceId }),
       escalate: async (task, run, reason) => this.settleEscalated(task, await this.attempts.get(run.id), reason, {}),
       complete: async (task, run) => this.settleAutoCompleted(task, await this.attempts.get(run.id), {}),
@@ -753,6 +760,7 @@ export class Runner {
   /** Prepares the Attempt's workspace; a refusal settles the Attempt (back to `ready` when transient, escalated when not) and returns false. */
   private async prepareRunWorkspace(task: TaskRow, run: AttemptRow): Promise<boolean> {
     try {
+      await this.assertPodCanReachChildRepos(task);
       await this.workspaceProvisioner.prepareWorkspace(task, run);
       this.gitBreaker?.recordSuccess(repoKey(task.workingDir));
       return true;
@@ -771,6 +779,12 @@ export class Runner {
       }
       return false;
     }
+  }
+
+  private async assertPodCanReachChildRepos(task: TaskRow): Promise<void> {
+    if (!spannedRepos(task) || !(await this.runsOnKubernetes(task))) return;
+    const homeOrigin = await Git.originUrl(task.workingDir);
+    if (homeOrigin !== null) await childPodRepos(task, homeOrigin);
   }
 
   private startRunOperation(task: TaskRow, run: AttemptRow, parent: SpanContext | undefined): ReturnType<typeof startOperation> {
@@ -1122,13 +1136,14 @@ export class Runner {
     if (!run.branch || !run.baseBranch) {
       return { stat: null, diffBaseOid: null, diffHeadOid: null };
     }
+    const { stat: earlierStat, diffBaseOid: earlierBase, diffHeadOid: earlierHead } = run;
     try {
-      const [diffBaseOid, diffHeadOid, stat] = await Promise.all([
-        Git.mergeBase(task.workingDir, run.baseBranch, run.branch),
-        Git.revParse(task.workingDir, run.branch),
-        Git.diffStat(task.workingDir, run.baseBranch, run.branch),
-      ]);
-      return { stat, diffBaseOid, diffHeadOid };
+      const dir = task.workingDir;
+      const diffHeadOid = await Git.revParse(dir, run.branch);
+      // Once merged, the branch no longer shows what it added, so recomputing would lose the diff.
+      if (earlierStat !== null && earlierHead === diffHeadOid) return { stat: earlierStat, diffBaseOid: earlierBase, diffHeadOid };
+      const diffBaseOid = await Git.forkPoint(dir, diffHeadOid, await baseRefs(dir, run.baseBranch, await this.ranInPod(task)));
+      return { stat: await Git.numstatRange(dir, diffBaseOid, diffHeadOid), diffBaseOid, diffHeadOid };
     } catch (err) {
       logger.warn('diff snapshot failed; review diff will be blank for this attempt', {
         attemptId,
@@ -1136,14 +1151,18 @@ export class Runner {
         baseBranch: run.baseBranch,
         err: err instanceof Error ? err.message : String(err),
       });
-      return { stat: null, diffBaseOid: null, diffHeadOid: null };
+      return { stat: earlierStat, diffBaseOid: earlierBase, diffHeadOid: earlierHead };
     }
+  }
+
+  private ranInPod(task: TaskRow): Promise<boolean> {
+    return orFallback(() => this.runsOnKubernetes(task), { op: 'runner.ranInPod', level: 'warn', context: { taskId: task.id } }, false);
   }
 
   private async repoDiffSnapshotFor(task: TaskRow, attemptId: number): Promise<Pick<AttemptRow, 'repoDiffs'>> {
     if (!spannedRepos(task)) return { repoDiffs: null };
     const run = await this.attempts.get(attemptId);
-    const repoDiffs = await snapshotRepoDiffs(task, run);
+    const repoDiffs = await snapshotRepoDiffs(task, run, await this.ranInPod(task));
     if (repoDiffs) await this.archive?.recordRepoDiffs(task, run.number, repoDiffs, (repo) => frozenRepoDiff(task, repo));
     return { repoDiffs };
   }
@@ -1155,7 +1174,7 @@ export class Runner {
     projection: SettleProjection,
     patch: Partial<AttemptRow> = {},
   ): Promise<void> {
-    if (patch.stat === undefined && run.diffHeadOid == null && run.branch && run.baseBranch) {
+    if (patch.stat === undefined && run.branch && run.baseBranch && (run.diffHeadOid == null || (await this.ranInPod(task)))) {
       patch = { ...patch, ...(await this.diffSnapshotFor(task, run.id)) };
     }
     patch = { ...patch, ...(await this.repoDiffSnapshotFor(task, run.id)) };
