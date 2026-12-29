@@ -352,6 +352,13 @@ export const settingsRegistry = {
     label: 'Disabled Child Repos',
     help: 'Child Repos (paths relative to the Working Directory) switched off for this Workspace; unset leaves every detected Child Repo on.',
   },
+  childCodeRepositories: {
+    scope: 'overridable',
+    control: 'json',
+    tab: 'integrations',
+    label: 'Child Repo Code Repositories',
+    help: 'Code Repository kind per Child Repo (path relative to the Working Directory); unset detects each from its origin remote.',
+  },
   triageLabels: {
     scope: 'overridable',
     control: 'json',

@@ -268,8 +268,8 @@ describe('WorkflowEngine', () => {
     it('opens a pull request and exposes its url and number', async () => {
       const requests: string[] = [];
       const { task, run } = await startTask(flow('  - id: pr\n    uses: open-pr\n'));
-      await engine({ openPullRequest: async (_t, r) => { requests.push(`${r.branch}->${r.baseBranch}`); return 'https://github.com/o/r/pull/42'; } }).run(task, onBranch(run));
-      expect(requests).toEqual(['feat->main']);
+      await engine({ openPullRequests: async (_t, r, repos) => { requests.push(`${r.branch}->${repos.map((repo) => `${repo.path} ${repo.baseBranch}`).join()}`); return { opened: [{ repo: '.', url: 'https://github.com/o/r/pull/42' }], failures: [] }; } }).run(task, onBranch(run));
+      expect(requests).toEqual(['feat->. main']);
       const row = (await stepRows(task.id))[0]!;
       expect(row.outcome).toBe('pass');
       expect(JSON.parse(row.outputs!)).toMatchObject({ url: 'https://github.com/o/r/pull/42', number: 42 });

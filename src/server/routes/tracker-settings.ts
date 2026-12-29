@@ -45,6 +45,7 @@ const childRepoSchema = z
     path: z.string().meta({ example: 'services/api' }).describe('Relative to the Working Directory, `/`-separated.'),
     branch: z.string().nullable().meta({ example: 'main' }).describe('The checked-out branch; null when HEAD is detached.'),
     problems: z.array(childRepoProblemSchema).describe('Why the Child Repo is unusable; empty when usable.'),
+    detectedCodeRepository: z.enum(['github', 'gitlab', 'forgejo', 'git']).nullable().describe('The Code Repository kind detected from the Child Repo\'s origin remote; null when it has no recognisable origin.'),
   })
   .meta({ id: 'ChildRepo' });
 
@@ -113,7 +114,9 @@ export async function trackerSettingsRoutes(fastify: FastifyInstance, ctx: Pick<
     },
     async (req) => {
       const ws = await ctx.workspaces.get(req.params.id);
-      return { childRepos: await detectChildRepos(ws.workingDir) };
+      const found = await detectChildRepos(ws.workingDir);
+      const childRepos = await Promise.all(found.map(async (repo) => ({ ...repo, detectedCodeRepository: await resolveCodeRepository(join(ws.workingDir, repo.path)) })));
+      return { childRepos };
     },
   );
 

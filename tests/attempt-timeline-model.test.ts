@@ -13,7 +13,7 @@ const attempt = (over: Partial<Attempt> = {}): Attempt => ({
   id: 1, taskId: 7, number: 1, state: 'failed', startedAt: 1_000, endedAt: 3_000, feedback: null, escalationReason: null, workingDir: null, harness: null, model: null, classifier: null, routing: null, continuation: null, stepRuns: [], ...over,
 });
 const run = (over: Partial<AttemptSummary> = {}): AttemptSummary => ({
-  pullRequestUrl: null, id: 1, taskId: 7, number: 1, state: 'running', reason: null, stopReason: null, sessionId: null, prompt: null, branch: null, baseBranch: null,
+  pullRequestUrl: null, pullRequests: [], id: 1, taskId: 7, number: 1, state: 'running', reason: null, stopReason: null, sessionId: null, prompt: null, branch: null, baseBranch: null,
   usage: null, cost: null, startedAt: 1_000_000, finishedAt: null, ...over,
 });
 

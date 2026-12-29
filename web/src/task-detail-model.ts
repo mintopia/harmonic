@@ -1,5 +1,6 @@
 // Explicit .js extension: this module is shared with the node-side test
 // project, whose nodenext resolution requires it (Vite maps .js → .ts).
+import { repoName } from './attempt-rail-model.js';
 import { splitPathTail } from './path.js';
 import type { RailSelection } from './router-model.js';
 import { ROOT_AGENT, totalTokens } from './stats-model.js';
@@ -267,8 +268,14 @@ export function defaultSelection(
   return { kind: 'stats' };
 }
 
-/** The PR/MR link for a Task page: the newest Attempt's opened PR/MR URL, or null when no Attempt opened one. */
-export function pullRequestLink(runs: readonly Pick<AttemptSummary, 'number' | 'pullRequestUrl'>[]): string | null {
-  const opened = runs.filter((run) => run.pullRequestUrl != null).sort((a, b) => b.number - a.number)[0];
-  return opened?.pullRequestUrl ?? null;
+/** Each repo's newest PR/MR across the Attempts, so an Attempt that opened only some never hides the rest. */
+export function pullRequestsOf(runs: readonly Pick<AttemptSummary, 'number' | 'pullRequests'>[]): AttemptSummary['pullRequests'] {
+  const byRepo = new Map<string, AttemptSummary['pullRequests'][number]>();
+  for (const run of [...runs].sort((a, b) => a.number - b.number)) for (const pr of run.pullRequests) byRepo.set(pr.repo, pr);
+  return [...byRepo.values()].sort((a, b) => (a.repo < b.repo ? -1 : 1));
+}
+
+export function pullRequestLabel(pr: { repo: string; url: string }): { repo: string; number: number | null } {
+  const digits = /(\d+)\/?$/.exec(pr.url.split(/[?#]/)[0]!)?.[1];
+  return { repo: repoName(pr.repo), number: digits ? Number(digits) : null };
 }

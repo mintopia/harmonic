@@ -66,7 +66,7 @@ export type WorkspaceRow = WorkspaceIdentityRow & {
   exportS3Endpoint: string | null; exportS3Region: string | null; exportS3Bucket: string | null; exportS3Prefix: string | null;
   exportS3ForcePathStyle: boolean | null; exportS3AccessKeyId: string | null; exportS3SecretAccessKey: string | null;
   exportIncludeStates: string | null;
-  configuredTracker: string | null; codeRepository: 'github' | 'gitlab' | 'forgejo' | 'git' | null; disabledChildRepos: string[] | null; triageLabels: string | null; archiveRetentionDays: number | null; archiveRetentionMaxTotalMB: number | null;
+  configuredTracker: string | null; codeRepository: 'github' | 'gitlab' | 'forgejo' | 'git' | null; disabledChildRepos: string[] | null; childCodeRepositories: Record<string, 'github' | 'gitlab' | 'forgejo' | 'git'> | null; triageLabels: string | null; archiveRetentionDays: number | null; archiveRetentionMaxTotalMB: number | null;
 };
 
 /** `jobKey` is the job name plus optional Workspace id, so SQLite's NULL-distinct unique semantics can't duplicate global job rows. */
@@ -104,6 +104,11 @@ export interface TaskRepo {
 export interface AttemptRepoDiff extends TaskRepo {
   headOid: string | null;
   stat: string | null;
+}
+
+export interface RepoPullRequest {
+  repo: string;
+  url: string;
 }
 
 export const tasks = sqliteTable('tasks', {
@@ -283,8 +288,10 @@ export const attempts = sqliteTable('attempts', {
   model: text('model'),
   /** Free-text detail behind {@link reason}; null while running or when the kind needs none. */
   detail: text('detail'),
-  /** The PR/MR the open-PR Merge Fate created for this Attempt's branch; null when none was opened (other fates, or a Code Repository that opens none). */
+  /** The first of {@link pullRequests}, and the only record of an older Attempt's PR/MR. */
   pullRequestUrl: text('pull_request_url'),
+  /** Every PR/MR open for this Attempt, one per changed repo; null when none was opened, or the Attempt predates it. */
+  pullRequests: text('pull_requests', { mode: 'json' }).$type<RepoPullRequest[]>(),
 }, (t) => [
   uniqueIndex('attempts_task_number_unique').on(t.taskId, t.number),
   uniqueIndex('attempts_epic_number_unique').on(t.workspaceId, t.epicRef, t.number),

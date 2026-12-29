@@ -35,6 +35,17 @@ export function toggleChildRepo(disabled: Workspace['disabledChildRepos'], path:
   return next.length > 0 ? next : null;
 }
 
+/** `null` when no override remains, so choosing "Detected from origin" again leaves the form clean. */
+export function setChildCodeRepository(
+  current: Workspace['childCodeRepositories'],
+  path: string,
+  kind: CodeRepositoryKind | null,
+): Workspace['childCodeRepositories'] {
+  const { [path]: _dropped, ...rest } = current ?? {};
+  const next = kind ? { ...rest, [path]: kind } : rest;
+  return Object.keys(next).length > 0 ? next : null;
+}
+
 export function applyTrackerSetting(
   kindId: string,
   current: Record<string, unknown> | undefined,

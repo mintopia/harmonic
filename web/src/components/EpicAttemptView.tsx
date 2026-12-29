@@ -13,7 +13,7 @@ const PASS_ICON = { pass: 'pass', fail: 'fail', running: 'running' } as const;
 function asSummary(attempt: EpicAttempt): AttemptSummary {
   return {
     id: attempt.id, taskId: 0, number: attempt.number, state: attempt.state === 'running' ? 'running' : 'completed', reason: attempt.reason, stopReason: null, sessionId: null,
-    prompt: null, branch: null, baseBranch: null, pullRequestUrl: null, usage: attempt.usage, cost: attempt.cost, startedAt: attempt.startedAt, finishedAt: attempt.endedAt,
+    prompt: null, branch: null, baseBranch: null, pullRequestUrl: null, pullRequests: [], usage: attempt.usage, cost: attempt.cost, startedAt: attempt.startedAt, finishedAt: attempt.endedAt,
   };
 }
 

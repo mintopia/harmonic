@@ -10,7 +10,9 @@ import type {
   NotificationRow,
   MergeStatus,
   AttemptRepoDiff,
+  RepoPullRequest,
 } from '../db/schema.js';
+import { HOME_REPO_PATH } from '../db/schema.js';
 import type { TaskWithDeps } from '../domain/tasks.js';
 import { classifierRouteOf, type AttemptClassifier, type TaskClassifier, type TaskRouting } from '../domain/task-routing.js';
 import type { PersistedAttemptEvent } from '../domain/attempts.js';
@@ -291,6 +293,7 @@ export type ApiAttemptSummary = {
   verifiedHeadOid: string | null;
   /** The PR/MR the open-PR Merge Fate opened for this Attempt; null when none. */
   pullRequestUrl: string | null;
+  pullRequests: RepoPullRequest[];
   usage: AttemptUsage | null;
   cost: Cost | null;
   /** Total tool calls this Attempt's session made. */
@@ -365,6 +368,7 @@ export function attemptToApiSummary(run: TaskAttemptRow, toolCalls: number, cont
     stat: run.stat,
     verifiedHeadOid: run.verifiedHeadOid,
     pullRequestUrl: run.pullRequestUrl,
+    pullRequests: run.pullRequests ?? (run.pullRequestUrl ? [{ repo: HOME_REPO_PATH, url: run.pullRequestUrl }] : []),
     usage: parseUsage(run.usage),
     cost: parseCost(run.cost),
     toolCalls,

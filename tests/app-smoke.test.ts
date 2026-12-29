@@ -117,6 +117,7 @@ function makeWorkspace(overrides: Partial<Workspace> = {}): Workspace {
     configuredTracker: null,
     codeRepository: null,
     disabledChildRepos: null,
+    childCodeRepositories: null,
     triageLabels: null,
     archiveRetentionDays: null,
     archiveRetentionMaxTotalMB: null,

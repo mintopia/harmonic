@@ -4,7 +4,7 @@ import { useLiveEffect } from '../../useLiveEffect';
 import type { AttemptLogEvent, AttemptSummary, GuardrailEvent, StepRun, TaskExecution, WorkflowStepsResponse } from '../../types';
 import { checkpointView, stepTarget } from '../../step-target-model';
 import { criticVerdictWord, defaultOpenKey, eventsForStepRun, iconKind, isFailed, passTone, rowSummary, stepRunElapsedMs, type IconKind, type PassTone, type StepRowModel } from '../../step-run-model';
-import { harnessLabel } from '../../task-detail-model';
+import { harnessLabel, pullRequestLabel } from '../../task-detail-model';
 import { promptSentCount, stepRunPromptLocator } from '../../resolved-prompt-model';
 import { useTurnPrompts } from './useTurnPrompts';
 import { GuardrailAlert } from './ChangesPane';
@@ -260,7 +260,13 @@ function LinkBody({ step }: { step: StepRun }) {
   const items: Array<[string, ReactNode]> = [];
   if (o.baseSha) items.push(['Base', <code key="base" className="font-data text-[12px]">{o.baseSha.slice(0, 7)}</code>]);
   if (o.conflictedFiles && o.conflictedFiles.length > 0) items.push(['Conflicts', <span key="files" className="font-data text-[12px]">{o.conflictedFiles.join(', ')}</span>]);
-  if (o.url) items.push([o.number ? `PR #${o.number}` : 'Link', <a key="url" href={o.url} target="_blank" rel="noreferrer" className="text-accent hover:underline">{o.url}</a>]);
+  if (o.pullRequests && o.pullRequests.length > 0) {
+    for (const pr of o.pullRequests) {
+      const { repo, number } = pullRequestLabel(pr);
+      const n = pr.number ?? number;
+      items.push([n ? `${repo} #${n}` : repo, <a key={pr.url} href={pr.url} target="_blank" rel="noreferrer" className="text-accent hover:underline">{pr.url}</a>]);
+    }
+  } else if (o.url) items.push([o.number ? `PR #${o.number}` : 'Link', <a key="url" href={o.url} target="_blank" rel="noreferrer" className="text-accent hover:underline">{o.url}</a>]);
   if (o.branch) items.push(['Branch', <code key="branch" className="font-data text-[12px]">{o.branch}</code>]);
   return (
     <>

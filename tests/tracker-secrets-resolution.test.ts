@@ -140,12 +140,12 @@ describe('Forgejo Code Repository Secrets', () => {
     const calls: Seen[] = [];
     const resolve = createRepositoryResolver(s.app.ctx.secrets, async (url, init) => {
       calls.push({ url, method: init?.method ?? 'GET', authorization: new Headers(init?.headers).get('authorization'), body: JSON.parse(String(init?.body)) });
-      return json({ number: 1 }, 201);
+      return json({ number: 1, html_url: 'http://forge.test:3000/o/r/pulls/1' }, 201);
     });
     const ws = await s.app.ctx.workspaces.get(id);
 
     const adapter = await resolve(ws.workingDir, workspaceTrackerSettings(ws));
-    await adapter!.openPR({ branch: 'feat', baseBranch: 'develop', title: 'T', body: 'B' });
+    await adapter!.pullRequests!.open({ branch: 'feat', baseBranch: 'develop', title: 'T', body: 'B' });
 
     expect(calls).toEqual([
       {
@@ -170,10 +170,10 @@ describe('Forgejo Code Repository Secrets', () => {
     const calls: Seen[] = [];
     const resolve = createRepositoryResolver(s.app.ctx.secrets, async (url, init) => {
       calls.push({ url, method: 'POST', authorization: new Headers(init?.headers).get('authorization'), body: undefined });
-      return json({}, 201);
+      return json({ html_url: 'http://forge.test:3000/o/r/pulls/1' }, 201);
     });
     const adapter = await resolve((await s.app.ctx.workspaces.get(id)).workingDir, workspaceTrackerSettings(await s.app.ctx.workspaces.get(id)));
-    await adapter?.openPR({ branch: 'b', baseBranch: 'develop', title: 'T', body: 'B' });
+    await adapter?.pullRequests?.open({ branch: 'b', baseBranch: 'develop', title: 'T', body: 'B' });
     return calls[0]?.authorization;
   };
 
