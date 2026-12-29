@@ -117,6 +117,8 @@ describe('Harness credential Secrets', () => {
     server = await startServer();
     await server.api('POST', '/api/execution-targets', body());
     expect((await server.api('PUT', '/api/execution-targets/k8s-prod/credentials/claude', { value: '' })).status).toBe(400);
+    expect((await server.api('PUT', '/api/execution-targets/k8s-prod/credentials/antigravity', { value: 'x' })).status).toBe(400);
+    expect((await server.api('DELETE', '/api/execution-targets/k8s-prod/credentials/antigravity')).status).toBe(400);
     expect((await server.api('PUT', '/api/execution-targets/k8s-prod/credentials/nope', { value: 'x' })).status).toBe(400);
     expect((await server.api('PUT', '/api/execution-targets/missing/credentials/claude', { value: 'x' })).status).toBe(404);
   });

@@ -92,7 +92,7 @@ So the division of labour is:
 
 For each ticket that's ready for an agent, Harmonic:
 
-- starts a coding agent (Claude Code, Codex, Copilot, or OpenCode) on it,
+- starts a coding agent (Claude Code, Codex, Copilot, OpenCode, or Antigravity) on it,
 - gives it the ticket and the command that ticket calls for, like
   `/implement`,
 - lets the agent do the work and review it, then

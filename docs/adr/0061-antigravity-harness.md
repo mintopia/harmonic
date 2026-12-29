@@ -3,7 +3,10 @@
 Status: accepted
 Date: 2026-12-29
 
-Current status (2026-12-29): Not yet implemented.
+Current status (2026-12-29): Decisions 1 to 3 and 8 are implemented by #1065: the `antigravity`
+Harness, the per-spawn arguments hook that adds `--dangerously-skip-permissions` to
+unattended Attempts only, and the 21 priced Models. Decisions 4 to 7 remain, as
+does Kubernetes support.
 
 ## Context
 

@@ -48,6 +48,7 @@ describe('TurnListeners', () => {
         outcome: { outcome: 'selected', optionId: 'always' },
       },
     ]);
+    expect(await listeners.onRequest('session/request_permission', { sessionId: 'session-1' })).toEqual({ outcome: { outcome: 'cancelled' } });
   });
 });
 

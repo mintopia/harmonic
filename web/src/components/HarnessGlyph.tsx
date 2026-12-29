@@ -16,6 +16,7 @@ const GLYPHS: Record<HarnessId, JSX.Element> = {
     </>
   ),
   opencode: <path d="M5.8 3.5L1.5 8l4.3 4.5M10.2 3.5L14.5 8l-4.3 4.5" />,
+  antigravity: <path d="M2 13.5C5 13.5 5.4 2.5 8 2.5s3 11 6 11" />,
 };
 
 const FALLBACK = <rect x="3" y="3" width="10" height="10" rx="2" />;

@@ -51,7 +51,7 @@ describe('createAcpCriticDrive (issue #136): the real ACP drive has builder-equi
     expect(result.output).toContain('"mcpServers":[]');
     expect(result.output).toContain('"HARMONIC_API_KEY":null');
     expect(result.output).toContain('"HARMONIC_MCP_URL":null');
-    expect(result.output).toContain('permission:{"outcome":"selected","optionId":"always"}');
+    expect(result.output).toContain('permission:{"outcome":{"outcome":"selected","optionId":"always"}}');
     expect(result.permissionRequests).toHaveLength(1);
   }, 20_000);
 

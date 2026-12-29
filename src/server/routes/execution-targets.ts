@@ -9,7 +9,7 @@ import {
   updateExecutionTargetSchema,
   executionTargetFieldsSchema,
 } from '../../execution/execution-targets.js';
-import { HARNESS_IDS } from '../../domain/harness.js';
+import { POD_HARNESS_IDS } from '../../domain/harness.js';
 import { CONNECTION_OUTCOMES } from '../../execution/kubernetes-client.js';
 import { describeWorkspaceTargets } from '../../execution/workspace-execution-targets.js';
 import { idParamsSchema, errorResponse } from '../schemas.js';
@@ -29,7 +29,7 @@ const kubeconfigStatusSchema = z
 
 const credentialStatusSchema = z
   .object({
-    harness: z.enum(HARNESS_IDS).meta({ example: 'claude' }),
+    harness: z.enum(POD_HARNESS_IDS).meta({ example: 'claude' }),
     kind: z.enum(['oauth-token', 'api-key']).meta({ example: 'oauth-token', description: 'Claude takes a `claude setup-token` value; the other Harnesses take an API key.' }),
     harnessConfigured: z.boolean().meta({ example: true, description: 'Whether the Harness is configured in Harmonic; only configured Harnesses get their credential injected.' }),
     set: z.boolean().meta({ example: true }),
@@ -38,7 +38,7 @@ const credentialStatusSchema = z
   })
   .meta({ id: 'ExecutionTargetCredential', description: 'Whether a Harness credential Secret is set on the target. The value is write-only and never returned.' });
 
-const credentialParamsSchema = targetParamsSchema.extend({ harness: z.enum(HARNESS_IDS).meta({ example: 'claude' }) });
+const credentialParamsSchema = targetParamsSchema.extend({ harness: z.enum(POD_HARNESS_IDS).meta({ example: 'claude' }) });
 
 const proxyKeyStatusSchema = z
   .object({

@@ -14,9 +14,9 @@ export interface SpawnInput {
   sessionLogDir?: string | undefined;
   /**
    * True when no human is on the turn (autonomous task run), so a harness with
-   * no ACP permission mode must be pushed into auto-approve some other way. An
-   * operator-driven Conversation leaves this unset so its permission prompts
-   * still surface.
+   * no ACP permission mode must be pushed into auto-approve some other way
+   * (spawn env or `spawnArgs`). An operator-driven Conversation leaves this
+   * unset so its permission prompts still surface.
    */
   unattended?: boolean | undefined;
 }
@@ -145,6 +145,8 @@ export interface HarnessAdapter {
    * from Harmonic's own environment.
    */
   spawnEnv(input: SpawnInput): Record<string, string | undefined>;
+  /** Extra command-line arguments for one spawn, appended after the configured harness args. */
+  spawnArgs?(input: SpawnInput): string[];
   /**
    * ACP modelId to pin via `session/set_model` immediately after
    * `session/new`, for harnesses with no reliable spawn-time pin

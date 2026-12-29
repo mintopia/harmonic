@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AcpInitializeResult } from '../acp/driver.js';
 import type { AppConfig, HarnessConfig, VerificationCommand } from '../config.js';
-import { harnessLabel, isHarnessId } from '../domain/harness.js';
+import { harnessLabel, isHarnessId, isPodHarness } from '../domain/harness.js';
 import type { AttemptRow, TaskOrigin, TaskRow, WorkflowStepOutcome } from '../db/schema.js';
 import type { TrackerRef } from '../tracker/adapter.js';
 import type { VarRecord } from '../domain/workflow-vars.js';
@@ -625,7 +625,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       route = picked.route;
     }
     if (!route.ok) return { failure: inconclusiveStep(route.reason, mask) };
-    const missing = this.missingCredential(pod, ctx.podTarget, route.harness);
+    const missing = this.podRefusal(pod, ctx.podTarget, route.harness);
     return missing ? { failure: missing } : { route };
   }
 
@@ -669,11 +669,15 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     return renderAgentPrompt(await this.deps.agent.resolvePrompt(text), fields, context);
   }
 
-  private missingCredential(pod: PodSession | undefined, target: string | undefined, harness: string): StepResult | undefined {
-    const required = isHarnessId(harness) ? HARNESS_CREDENTIALS[harness] : undefined;
-    if (!pod || !required || pod.hasCredential(required.envName)) return undefined;
-    const summary = `Target ${target} has no credential for Harness ${harnessLabel(harness)}. Add one in Execution Targets \u203a ${target} \u203a Credentials, or change the Step's Harness. Harmonic never falls back to local.`;
-    return { outcome: 'inconclusive', summary, stdout: '', exitCode: null, output: '', configFailure: true };
+  private podRefusal(pod: PodSession | undefined, target: string | undefined, harness: string): StepResult | undefined {
+    if (!pod) return undefined;
+    const refuse = (summary: string): StepResult => ({ outcome: 'inconclusive', summary, stdout: '', exitCode: null, output: '', configFailure: true });
+    if (isHarnessId(harness) && !isPodHarness(harness)) {
+      return refuse(`Target ${target} cannot run Harness ${harnessLabel(harness)}: it is not supported on Kubernetes Execution Targets yet. Change the Step's Harness, or run the Step on local. Harmonic never falls back to local.`);
+    }
+    const required = isPodHarness(harness) ? HARNESS_CREDENTIALS[harness] : undefined;
+    if (!required || pod.hasCredential(required.envName)) return undefined;
+    return refuse(`Target ${target} has no credential for Harness ${harnessLabel(harness)}. Add one in Execution Targets \u203a ${target} \u203a Credentials, or change the Step's Harness. Harmonic never falls back to local.`);
   }
 
   private async promptFields(task: S, context: ExpressionContext, route: { harness: string; model: string }, workingDir: string = this.deps.cwdFor(task)): Promise<Record<string, string | number>> {
