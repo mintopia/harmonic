@@ -13,6 +13,7 @@ export const childRepoProblemSchema = z
       ignoreLine: z.string().meta({ example: '/services/api/' }).describe("The line to add to the Working Directory's root .gitignore."),
     }),
     z.object({ kind: z.literal('detached-head') }),
+    z.object({ kind: z.literal('whitespace-in-path') }),
   ])
   .meta({ id: 'ChildRepoProblem' });
 export type ChildRepoProblem = z.infer<typeof childRepoProblemSchema>;
@@ -96,6 +97,7 @@ export async function detectChildRepos(workingDir: string, yieldOptions?: YieldO
       problems: [
         ...(ignored.has(path) ? [] : [{ kind: 'not-ignored' as const, ignoreLine: ignoreLineFor(path) }]),
         ...(branch === null ? [{ kind: 'detached-head' as const }] : []),
+        ...(/\s/.test(path) ? [{ kind: 'whitespace-in-path' as const }] : []),
       ],
     }))
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));

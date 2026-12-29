@@ -180,6 +180,19 @@ echo "\${tip%%[[:space:]]*}"`,
     return { ...result, stdout: this.scrub(result.stdout), stderr: this.scrub(result.stderr) };
   }
 
+  async hasChanges(): Promise<boolean> {
+    const result = await this.shell(
+      `set -eu
+cd "$HARMONIC_WORKDIR"
+ahead=$(git rev-list --count "refs/remotes/origin/$HARMONIC_BASE..HEAD")
+dirty=$(git status --porcelain)
+if [ "$ahead" != 0 ] || [ -n "$dirty" ]; then echo changed; fi`,
+      { HARMONIC_WORKDIR: this.workdir },
+    );
+    if (result.code !== 0) throw new Error(`reading the pod's changes failed: ${this.failureText(result)}`);
+    return result.stdout.trim() !== '';
+  }
+
   private serialised<T>(work: () => Promise<T>): Promise<T> {
     const next = this.queue.then(work, work);
     this.queue = next.catch(() => undefined);

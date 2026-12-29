@@ -34,8 +34,10 @@ nested variant fails in three ways:
   Directory with its own `.git` directory, at any depth. Submodules, linked
   worktrees, `node_modules` and repositories inside a Child Repo do not count.
 - **Each is on by default**, with a switch in Workspace settings.
-- **A Child Repo that is not gitignored, or has a detached HEAD, is unusable**,
-  and settings say why. Harmonic does not edit the ignore rules itself.
+- **A Child Repo that is not gitignored, has a detached HEAD, or has whitespace
+  in its path is unusable**, and settings say why. Whitespace is excluded
+  because `HARMONIC_CHANGED_REPOS` is separated by spaces. Harmonic does not
+  edit the ignore rules itself.
 - **Each Child Repo has its own Code Repository** (ADR-0046), detected from its
   `origin` and overridable.
 - **A Child Repo may also be its own Workspace.** Direct-mode Tasks queue when
@@ -51,7 +53,10 @@ nested variant fails in three ways:
 - **Every change check covers every repo**: uncommitted work, candidate, diff,
   and the revisions a Critic receives.
 - **Commands run once from the top**, with `HARMONIC_CHANGED_REPOS` listing the
-  changed repos. `post-merge-check` gets the same layout at each repo's base.
+  changed repos' paths, separated by spaces, with `.` for the Home Repo. A
+  repo counts as changed when it has uncommitted work or commits of the Task's
+  own, and still does once those are merged. `post-merge-check` gets the same
+  layout at each repo's base, in a temporary checkout.
 - **A bundled Prompt Library entry** tells agents and Critics each repo's path
   and base branch, and to commit in every repo they change.
 - **Cleanup keeps a worktree** holding a clone Harmonic did not create if that

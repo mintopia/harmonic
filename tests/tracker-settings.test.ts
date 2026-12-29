@@ -321,6 +321,17 @@ describe('Child Repos list', () => {
     expect(childSwitch(host, 'tools/old').disabled).toBe(true);
   });
 
+  it('explains a Child Repo whose path contains whitespace', async () => {
+    stubApi();
+    stubChildRepos([{ path: 'my tools/x', branch: 'main', problems: [{ kind: 'whitespace-in-path' }] }]);
+    const host = await mountComponent(createElement(Harness, { initial: makeWorkspace({ id: 3 }), Section: CodeRepositorySection }));
+    const row = host.querySelector('[data-child-repo]')!;
+    expect(row.textContent).toContain('Unusable');
+    expect(row.textContent).toContain('Its path contains whitespace, so workflow commands can’t list it safely. Rename the folder to use it.');
+    expect(childSwitch(host, 'my tools/x').disabled).toBe(true);
+    expect(childSwitch(host, 'my tools/x').getAttribute('aria-checked')).toBe('false');
+  });
+
   it('shows a retry when the list fails to load', async () => {
     stubApi();
     vi.spyOn(api, 'childRepos').mockRejectedValueOnce(new Error('scan failed')).mockResolvedValue({ childRepos: [usable('a', 'main')] });

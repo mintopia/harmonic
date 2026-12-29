@@ -128,6 +128,23 @@ const scenarios: Scenario[] = [
     build: (home) => detach(initRepo(home, 'x')),
     expected: [{ path: 'x', branch: null, problems: [{ kind: 'not-ignored', ignoreLine: '/x/' }, { kind: 'detached-head' }] }],
   },
+  {
+    name: 'reports whitespace in a parent folder name',
+    gitignore: '/my tools/\n',
+    build: (home) => void initRepo(home, 'my tools/x'),
+    expected: [{ path: 'my tools/x', branch: 'main', problems: [{ kind: 'whitespace-in-path' }] }],
+  },
+  {
+    name: 'reports a tab in the path',
+    gitignore: '/a\\\tb/\n',
+    build: (home) => void initRepo(home, 'a\tb'),
+    expected: [{ path: 'a\tb', branch: 'main', problems: [{ kind: 'whitespace-in-path' }] }],
+  },
+  {
+    name: 'reports all three problems in order',
+    build: (home) => detach(initRepo(home, 'a b')),
+    expected: [{ path: 'a b', branch: null, problems: [{ kind: 'not-ignored', ignoreLine: '/a b/' }, { kind: 'detached-head' }, { kind: 'whitespace-in-path' }] }],
+  },
   { name: 'names the branch of an unborn repo', gitignore: '/x/\n', build: (home) => void initRepo(home, 'x', { branch: 'trunk', unborn: true }), expected: [usable('x', 'trunk')] },
   {
     name: 'keeps descending past a .git directory that is not a repo',
@@ -194,13 +211,14 @@ describe('the ignore line for a Child Repo that is not ignored', () => {
     const home = homeRepo('# keep me');
     initRepo(home, path);
     const before = await detectChildRepos(home);
-    expect(before).toEqual([{ path, branch: 'main', problems: [{ kind: 'not-ignored', ignoreLine: ignoreLineFor(path) }] }]);
+    const whitespace = /\s/.test(path) ? [{ kind: 'whitespace-in-path' }] : [];
+    expect(before).toEqual([{ path, branch: 'main', problems: [{ kind: 'not-ignored', ignoreLine: ignoreLineFor(path) }, ...whitespace] }]);
     const gitignore = join(home, '.gitignore');
     const bytes = readFileSync(gitignore);
     await detectChildRepos(home);
     expect(readFileSync(gitignore).equals(bytes)).toBe(true);
     appendFileSync(gitignore, `\n${ignoreLineFor(path)}\n`);
-    expect(await detectChildRepos(home)).toEqual([usable(path)]);
+    expect(await detectChildRepos(home)).toEqual([{ ...usable(path), problems: whitespace }]);
   });
 
   it('does not create a .gitignore', async () => {

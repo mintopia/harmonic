@@ -51,6 +51,18 @@
             "required": [
               "kind"
             ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "whitespace-in-path"
+              }
+            },
+            "required": [
+              "kind"
+            ]
           }
         ]
       },
@@ -11686,6 +11698,19 @@
               "kind": {
                 "type": "string",
                 "const": "detached-head"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "whitespace-in-path"
               }
             },
             "required": [

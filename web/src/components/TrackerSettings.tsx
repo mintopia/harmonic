@@ -651,6 +651,8 @@ function ChildRepoReason({ problem }: { problem: ChildRepoProblem }) {
       );
     case 'detached-head':
       return <p className="text-small text-muted">HEAD is detached. Check out a branch to use it.</p>;
+    case 'whitespace-in-path':
+      return <p className="text-small text-muted">Its path contains whitespace, so workflow commands can’t list it safely. Rename the folder to use it.</p>;
     default: {
       const exhaustive: never = problem;
       return exhaustive;

@@ -13,7 +13,8 @@ import { TaskService } from '../src/domain/tasks.js';
 import { WorkflowStepRunStore } from '../src/domain/workflow-step-runs.js';
 import { bundledEnginePrompts } from '../src/domain/bundled-prompts.js';
 import { createPodOpener } from '../src/execution/pod-opener.js';
-import { WorkflowEngine } from '../src/execution/workflow-engine.js';
+import { mergeRemoteTicketBranch } from '../src/execution/remote-merge.js';
+import { WorkflowEngine, type WorkflowEngineDeps } from '../src/execution/workflow-engine.js';
 import { RepositoryPassService } from '../src/repository-proxy/pass-service.js';
 import { createRepositoryProxy } from '../src/repository-proxy/server.js';
 import { createChildProcessSpawn } from '../src/verification/command-verifier.js';
@@ -46,7 +47,7 @@ describe('workflow pod checkpoints against a real repository through the Reposit
 
   const commitStep = (id: string, file: string): string => `  - id: ${id}\n    run: echo ${id} > ${file} && git add ${file} && git commit -qm ${id}\n`;
   const moveBase = (file: string, message: string): string => `  - id: bump-${file.replace('.', '-')}\n    run: cd '${repo}' && echo m > ${file} && git add ${file} && git commit -qm '${message}' && git push -q origin main\n`;
-  const engine = (workflow: string): WorkflowEngine =>
+  const engine = (workflow: string, over: Partial<WorkflowEngineDeps> = {}): WorkflowEngine =>
     new WorkflowEngine({
       library: { getVersion: async (name, version) => ({ name, description: '', subject: 'ticket' as const, text: workflow, version }) },
       stepRuns: new WorkflowStepRunStore(db),
@@ -65,6 +66,7 @@ describe('workflow pod checkpoints against a real repository through the Reposit
       agent: { drive: { run: async () => { throw new Error('no agent'); } }, getConfig: () => baselineConfig(), prompts: bundledEnginePrompts, route: async () => { throw new Error('no route'); }, resolveOption: async () => { throw new Error('no option'); }, resolvePrompt: async (text) => text, promptFields: async () => ({}) as never },
       escalate: async (_task, _run, reason) => { escalations.push(reason); },
       complete: async () => { completions += 1; },
+      ...over,
     });
 
   const flow = (steps: string): string => `name: flow\ndescription: test\nruns_on: kind\nsteps:\n${inBlock(steps)}`;
@@ -128,6 +130,33 @@ describe('workflow pod checkpoints against a real repository through the Reposit
     expect(second!.files).toBeUndefined();
     expect(git(upstream, 'rev-parse', `refs/heads/${branch}`)).toBe(first!.sha);
     expect(escalations).toHaveLength(1);
+  });
+
+  it('tells commands in the pod whether the repo changed', async () => {
+    const print = (id: string): string => `  - id: ${id}\n    run: printf "[%s]" "$HARMONIC_CHANGED_REPOS"\n`;
+    const { task, run } = await start();
+    await engine(flow(print('before') + commitStep('one', 'one.txt') + print('committed'))).run(task, run);
+
+    expect(escalations).toEqual([]);
+    const outputs = (await new WorkflowStepRunStore(db).listForTask(task.id)).map((row) => (JSON.parse(row.outputs!) as { stdout: string }).stdout);
+    expect(outputs).toEqual(['[]', '', '[.]']);
+  });
+
+  it('runs post-merge-check on the remote base a pod\'s work merged into, not the local one', async () => {
+    const text = `${flow(commitStep('one', 'one.txt'))}  - id: merge\n    uses: merge\n  - id: check\n    uses: post-merge-check\n    with:\n      run: test -f one.txt && printf "[%s]" "$HARMONIC_CHANGED_REPOS"\n`;
+    const { task, run, branch } = await start();
+    await engine(text, {
+      mergeBranch: async () => {
+        const merged = await mergeRemoteTicketBranch({ repoDir: repo, remote: 'origin', baseBranch: 'main', taskBranch: branch });
+        if (merged.kind !== 'merged') throw new Error(merged.message);
+        return { ok: true, mode: 'cas', oid: merged.mergeOid, baseBranch: 'main', branch };
+      },
+    }).run(task, { ...run, branch, baseBranch: 'main' });
+
+    expect(escalations).toEqual([]);
+    const check = (await new WorkflowStepRunStore(db).listForTask(task.id)).at(-1)!;
+    expect(check).toMatchObject({ stepId: 'check', outcome: 'pass' });
+    expect((JSON.parse(check.outputs!) as { stdout: string }).stdout).toBe('[.]');
   });
 
   it('rebases onto the moved base and force-pushes the rewritten branch', async () => {

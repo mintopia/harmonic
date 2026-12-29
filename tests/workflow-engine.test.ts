@@ -790,6 +790,7 @@ describe('WorkflowEngine', () => {
     });
 
     it('post-merge-check fails when the command fails on the merged base', async () => {
+      git(repo, 'branch', 'feat');
       const { task, run } = await startTask(workflow());
       await engine().run(task, { ...run, branch: 'feat', baseBranch: 'main' });
       expect((await stepRows(task.id))[0]).toMatchObject({ outcome: 'fail' });
