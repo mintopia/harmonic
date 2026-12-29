@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { api } from '../api';
-import type { DiffFile, GitStatusEntry, Workspace, WorkspaceFile, WorkspaceFileListing } from '../types';
+import type { DiffFile, GitStatusEntry, GitStatusSnapshot, Workspace, WorkspaceFile, WorkspaceFileListing } from '../types';
 import { useLiveEffect } from '../useLiveEffect';
 import { useAsyncResource } from '../useAsyncResource';
 import { subscribe, subscribeFiles } from '../ws';
-import { btnGhost, btnPrimary, gitFileStatusClass, panelTitle, type GitFileStatus } from '../ui';
+import { btnGhost, btnPrimary, gitFileStatusClass, panelTitle, selectField, type GitFileStatus } from '../ui';
 import { Icon, type IconName } from './Icon';
 import { CodeViewer, type CursorInfo } from './CodeViewer';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -41,6 +41,15 @@ const loadSidebarWidth = () => {
   }
 };
 
+const NO_GIT_STATUS: GitStatusSnapshot = { entries: [], repos: [] };
+
+const HOME_REPO = '';
+type ChosenRepo = { workspaceId: number; repo: string };
+const chosenRepoOrHome = (chosen: ChosenRepo, workspaceId: number, repos: GitStatusSnapshot['repos']): string => {
+  const stillPresent = chosen.workspaceId === workspaceId && repos.some((repo) => repo.path === chosen.repo);
+  return stillPresent ? chosen.repo : HOME_REPO;
+};
+
 type Draft = { saved: string; text: string };
 type Panel = 'explorer' | 'scm';
 type ContextTarget = { path: string; directory: boolean; excluded: boolean; x: number; y: number };
@@ -57,11 +66,12 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
   const [listings, setListings] = useState<Record<string, WorkspaceFileListing>>({});
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const [statusEntries, setStatusEntries] = useState<GitStatusEntry[]>([]);
+  const [gitState, setGitState] = useState(NO_GIT_STATUS);
+  const [chosenRepo, setChosenRepo] = useState<ChosenRepo>({ workspaceId, repo: HOME_REPO });
   const [file, setFile] = useState<WorkspaceFile | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
   const [excludedDirectories, setExcludedDirectories] = useState(workspaceExcludedDirectories);
-  const [commitMessage, setCommitMessage] = useState('');
+  const [commitMessages, setCommitMessages] = useState<Record<string, string>>({});
   const [pendingGitAction, setPendingGitAction] = useState<string | null>(null);
   const [discardPath, setDiscardPath] = useState<string | null>(null);
   const [deletePath, setDeletePath] = useState<{ path: string; directory: boolean } | null>(null);
@@ -79,7 +89,7 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
   const [resizing, setResizing] = useState(false);
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
   const [closingPath, setClosingPath] = useState<string | null>(null);
-  const [discardAllOpen, setDiscardAllOpen] = useState(false);
+  const [discardAllRepo, setDiscardAllRepo] = useState<string | null>(null);
   const [opError, setOpError] = useState<string | null>(null);
   const [commitDone, setCommitDone] = useState(false);
   const [staleFile, setStaleFile] = useState<'changed' | 'deleted' | null>(null);
@@ -106,7 +116,7 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
   };
 
   const status = useAsyncResource(() => api.gitStatus(workspaceId), [workspaceId]);
-  useEffect(() => { setStatusEntries(status.data ? status.data.entries : []); }, [status.data]);
+  useEffect(() => { setGitState(status.data ?? NO_GIT_STATUS); }, [status.data]);
   useLayoutEffect(() => {
     loadRef.current = load;
     refreshStatusRef.current = status.reload;
@@ -132,7 +142,7 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
         }, () => { if (selectedPathRef.current === open) setStaleFile('deleted'); });
       }
     }
-    if (message.type === 'git_status') setStatusEntries(message.entries);
+    if (message.type === 'git_status') setGitState({ entries: message.entries, repos: message.repos });
   }, () => {
     for (const path of Object.keys(listingsRef.current)) void loadRef.current(path);
     void refreshStatusRef.current();
@@ -332,7 +342,7 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
   };
 
   const statusFor = (path: string, directory: boolean): GitFileStatus | null => {
-    const relevant = statusEntries.filter((entry) => entry.path === path || (directory && entry.path.startsWith(`${path}/`)));
+    const relevant = gitState.entries.filter((entry) => entry.path === path || (directory && entry.path.startsWith(`${path}/`)));
     if (relevant.some((entry) => entry.indexStatus === '?')) return 'untracked';
     if (relevant.some((entry) => entry.indexStatus !== '.')) return 'staged';
     if (relevant.some((entry) => entry.worktreeStatus !== '.')) return 'modified';
@@ -345,7 +355,6 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
     work().then(() => {
       status.reload();
       if (action === 'commit') {
-        setCommitMessage('');
         setCommitDone(true);
         setTimeout(() => setCommitDone(false), 2500);
       }
@@ -415,10 +424,20 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
     }, (error) => setOpError(`Couldn't delete ${path}: ${errorText(error)}`));
   };
 
-  const stagedEntries = statusEntries.filter((entry) => entry.indexStatus !== '.' && entry.indexStatus !== '?');
-  const unstagedEntries = statusEntries.filter((entry) => entry.worktreeStatus !== '.' || entry.indexStatus === '?');
+  const { entries: statusEntries, repos } = gitState;
+  const hasChildRepos = repos.length > 1;
+  const repoPath = chosenRepoOrHome(chosenRepo, workspaceId, repos);
+  const repoEntries = statusEntries.filter((entry) => entry.repo === repoPath);
+  const stagedEntries = repoEntries.filter((entry) => entry.indexStatus !== '.' && entry.indexStatus !== '?');
+  const unstagedEntries = repoEntries.filter((entry) => entry.worktreeStatus !== '.' || entry.indexStatus === '?');
+  const repo = repos.find(({ path }) => path === repoPath);
+  const repoError = status.error ?? (repo?.state === 'failed' ? repo.error : null);
+  const draftKey = `${workspaceId}:${repoPath}`;
+  const commitMessage = commitMessages[draftKey] ?? '';
   const actionPending = pendingGitAction !== null;
   const changeCount = statusEntries.length;
+  const repoChangeCount = repoEntries.length;
+  const repoLabel = (path: string) => path === HOME_REPO ? 'Home Repo' : path;
   const codeVisible = !diff && !fileError && !!file && selectedPath !== null && !!drafts[selectedPath]
     && !file.isTooLarge && !file.isBinary && !file.mime.startsWith('audio/')
     && !['image/gif', 'image/jpeg', 'image/png', 'image/webp'].includes(file.mime)
@@ -477,22 +496,29 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
       </> : <>
         <div className="flex h-9 items-center gap-1 border-b border-hairline pl-3 pr-1.5">
           <h2 id="source-control-title" className="text-label font-semibold uppercase tracking-wide text-muted">Source control</h2>
-          <span className={`min-w-0 flex-1 truncate text-tiny ${commitDone ? 'text-merged' : 'text-faint'}`} aria-live="polite">{commitDone ? 'Committed' : changeCount === 0 ? 'No changes' : `${changeCount} changed`}</span>
+          <span className={`min-w-0 flex-1 truncate text-tiny ${commitDone ? 'text-merged' : 'text-faint'}`} aria-live="polite">{commitDone ? 'Committed' : repoError ? 'Unavailable' : repoChangeCount === 0 ? 'No changes' : `${repoChangeCount} changed`}</span>
           <IconButton icon="refresh" title="Refresh status" onClick={() => status.reload()} />
         </div>
         <section aria-labelledby="source-control-title" className="min-h-0 flex-1 overflow-auto">
+          {hasChildRepos && <div className="min-w-0 border-b border-hairline p-3">
+            <label htmlFor="git-repo" className="text-label font-semibold uppercase tracking-wide text-muted">Repository</label>
+            <select id="git-repo" value={repoPath} onChange={(event) => setChosenRepo({ workspaceId, repo: event.target.value })} className={`${selectField} mt-1 w-full min-w-0 truncate text-small`}>
+              {repos.map(({ path, state }) => <option key={path} value={path}>{repoLabel(path)} ({state === 'failed' ? 'unavailable' : statusEntries.filter((entry) => entry.repo === path).length})</option>)}
+            </select>
+            {repo?.state === 'read' && <p className="mt-1.5 truncate text-tiny text-muted" title={repo.branch ?? undefined}>{repo.branch === null ? 'Detached HEAD' : <>Branch <span className="font-code text-ink">{repo.branch}</span></>}</p>}
+          </div>}
           <form className="border-b border-hairline p-3" onSubmit={(event) => {
             event.preventDefault();
             if (!commitMessage.trim() || stagedEntries.length === 0 || actionPending) return;
-            runGitAction('commit', () => api.commitGitChanges(workspaceId, commitMessage.trim()));
+            runGitAction('commit', () => api.commitGitChanges(workspaceId, commitMessage.trim(), repoPath).then(() => setCommitMessages((current) => ({ ...current, [draftKey]: '' }))));
           }}>
             <label htmlFor="commit-message" className="text-label font-semibold uppercase tracking-wide text-muted">Commit message</label>
-            <textarea id="commit-message" value={commitMessage} onChange={(event) => setCommitMessage(event.target.value)} rows={2} placeholder="Message" className="mt-1 w-full resize-y border border-edge bg-field px-2 py-1.5 text-small text-ink focus:outline-none focus:ring-2 focus:ring-accent" />
+            <textarea id="commit-message" value={commitMessage} onChange={(event) => setCommitMessages((current) => ({ ...current, [draftKey]: event.target.value }))} rows={2} placeholder="Message" className="mt-1 w-full resize-y border border-edge bg-field px-2 py-1.5 text-small text-ink focus:outline-none focus:ring-2 focus:ring-accent" />
             <button type="submit" disabled={!commitMessage.trim() || stagedEntries.length === 0 || actionPending} className="mt-2 min-h-11 w-full bg-accent px-3 text-small font-semibold text-on-accent enabled:hover:bg-accent-hot disabled:cursor-not-allowed disabled:opacity-50">Commit {stagedEntries.length} staged</button>
           </form>
           <GitGroup entries={stagedEntries} label="Staged" actionIcon="collapse" actionLabel="Unstage" activePath={diff?.path ?? null} disabled={actionPending} onOpen={openDiff} onAction={(path) => runGitAction(`unstage:${path}`, () => api.unstageGitPaths(workspaceId, [path]))} onActionAll={() => runGitAction('unstage-all', () => api.unstageGitPaths(workspaceId, stagedEntries.map((entry) => entry.path)))} />
-          <GitGroup entries={unstagedEntries} label="Changes" actionIcon="plus" actionLabel="Stage" activePath={diff?.path ?? null} disabled={actionPending} onOpen={openDiff} onAction={(path) => runGitAction(`stage:${path}`, () => api.stageGitPaths(workspaceId, [path]))} onActionAll={() => runGitAction('stage-all', () => api.stageGitPaths(workspaceId, unstagedEntries.map((entry) => entry.path)))} onDiscard={(path) => setDiscardPath(path)} onDiscardAll={() => setDiscardAllOpen(true)} />
-          {status.error ? <LoadError message={status.error} onRetry={status.reload} className="m-3" /> : changeCount === 0 && <p className="px-3 py-3 text-small text-muted">The working tree is clean.</p>}
+          <GitGroup entries={unstagedEntries} label="Changes" actionIcon="plus" actionLabel="Stage" activePath={diff?.path ?? null} disabled={actionPending} onOpen={openDiff} onAction={(path) => runGitAction(`stage:${path}`, () => api.stageGitPaths(workspaceId, [path]))} onActionAll={() => runGitAction('stage-all', () => api.stageGitPaths(workspaceId, unstagedEntries.map((entry) => entry.path)))} onDiscard={(path) => setDiscardPath(path)} onDiscardAll={() => setDiscardAllRepo(repoPath)} />
+          {repoError ? <LoadError message={repoError} onRetry={status.reload} className="m-3" /> : repoChangeCount === 0 && <p className="px-3 py-3 text-small text-muted">The working tree is clean.</p>}
         </section>
       </>}
     </aside>
@@ -603,15 +629,15 @@ export function FilesPage({ workspace, selectedPath, onSelectFile, onWorkspaceSa
       <code>{closingPath}</code> has unsaved changes that will be lost.
     </ConfirmDialog>}
 
-    {discardAllOpen && <ConfirmDialog
+    {discardAllRepo === repoPath && <ConfirmDialog
       label="Discard all changes"
       title="Discard all changes?"
       confirmLabel="Discard all"
       tone="danger"
-      onCancel={() => setDiscardAllOpen(false)}
-      onConfirm={() => { setDiscardAllOpen(false); runGitAction('discard-all', () => api.discardGitPaths(workspaceId, unstagedEntries.map((entry) => entry.path))); }}
+      onCancel={() => setDiscardAllRepo(null)}
+      onConfirm={() => { setDiscardAllRepo(null); runGitAction('discard-all', () => api.discardGitPaths(workspaceId, unstagedEntries.map((entry) => entry.path))); }}
     >
-      This permanently discards uncommitted changes in all {unstagedEntries.length} changed {unstagedEntries.length === 1 ? 'file' : 'files'}.
+      This permanently discards uncommitted changes in all {unstagedEntries.length} changed {unstagedEntries.length === 1 ? 'file' : 'files'}{hasChildRepos && <> in <code>{repoLabel(repoPath)}</code></>}.
     </ConfirmDialog>}
   </div>;
 }
@@ -723,7 +749,7 @@ function GitGroup({ entries, label, actionIcon, actionLabel, activePath, disable
       {entries.map((entry) => <li key={`${label}-${entry.path}`} className={`group flex min-h-8 items-center gap-1 px-1.5 ${entry.path === activePath ? 'bg-accent-tint' : 'hover:bg-raised'}`}>
         <button type="button" className="flex min-w-0 flex-1 items-center py-1 pl-1.5 text-left" onClick={() => onOpen(entry.path)} title={entry.path}>
           <span className="truncate font-code text-tiny text-ink">{baseName(entry.path)}</span>
-          <span className="ml-1.5 truncate font-code text-[10px] text-faint">{parentOf(entry.path)}</span>
+          <span className="ml-1.5 truncate font-code text-[10px] text-faint">{parentOf(entry.path.slice(entry.repo ? entry.repo.length + 1 : 0))}</span>
         </button>
         <span className="flex shrink-0 items-center opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
           {onDiscard && <button type="button" disabled={disabled} title="Discard" aria-label={`Discard ${entry.path}`} className="flex size-7 items-center justify-center rounded-sm text-faint hover:text-fail disabled:opacity-50" onClick={() => onDiscard(entry.path)}><Icon name="undo" /></button>}

@@ -46857,7 +46857,7 @@
         "tags": [
           "Filesystem"
         ],
-        "description": "Read the Workspace Git status without changing its working directory or index. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "Read the Git status of the Home Repo and every usable Child Repo, switched on for Tasks or not, without changing a working directory or index. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "parameters": [
           {
             "schema": {
@@ -46872,12 +46872,79 @@
         ],
         "responses": {
           "200": {
-            "description": "Git status entries from porcelain v2 output.",
+            "description": "The repos and their changed paths.",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "repos": {
+                      "type": "array",
+                      "items": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "state": {
+                                "type": "string",
+                                "enum": [
+                                  "read"
+                                ]
+                              },
+                              "path": {
+                                "type": "string",
+                                "example": "services/api",
+                                "description": "A Child Repo's path relative to the Working Directory; empty for the Home Repo."
+                              },
+                              "branch": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "The checked-out branch; null when HEAD is detached."
+                              }
+                            },
+                            "required": [
+                              "state",
+                              "path",
+                              "branch"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "state": {
+                                "type": "string",
+                                "enum": [
+                                  "failed"
+                                ]
+                              },
+                              "path": {
+                                "type": "string",
+                                "example": "services/api",
+                                "description": "A Child Repo's path relative to the Working Directory; empty for the Home Repo."
+                              },
+                              "error": {
+                                "type": "string",
+                                "description": "Why git could not read this repo's status."
+                              }
+                            },
+                            "required": [
+                              "state",
+                              "path",
+                              "error"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "description": "The Home Repo first, then every usable Child Repo sorted by path. A repo git cannot read is `failed` and has no entries."
+                    },
                     "entries": {
                       "type": "array",
                       "items": {
@@ -46913,22 +46980,30 @@
                               "U",
                               "?"
                             ]
+                          },
+                          "repo": {
+                            "type": "string",
+                            "example": "services/api",
+                            "description": "A Child Repo's path relative to the Working Directory; empty for the Home Repo."
                           }
                         },
                         "required": [
                           "path",
                           "indexStatus",
-                          "worktreeStatus"
+                          "worktreeStatus",
+                          "repo"
                         ],
                         "additionalProperties": false
-                      }
+                      },
+                      "description": "Changed paths across every readable repo, relative to the Working Directory."
                     }
                   },
                   "required": [
+                    "repos",
                     "entries"
                   ],
                   "additionalProperties": false,
-                  "description": "Git status entries from porcelain v2 output."
+                  "description": "The repos and their changed paths."
                 }
               }
             }
@@ -46941,7 +47016,7 @@
         "tags": [
           "Filesystem"
         ],
-        "description": "Unified diff of one working-directory path (staged + unstaged vs HEAD; an untracked file reads as all-added). Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "Unified diff of one working-directory path (staged + unstaged vs the HEAD of the repo that owns it; an untracked file reads as all-added). Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "parameters": [
           {
             "schema": {
@@ -47096,7 +47171,7 @@
         "tags": [
           "Filesystem"
         ],
-        "description": "Stage selected paths in a Workspace Git repository. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "Stage selected paths, each in the Git repository that owns it. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "requestBody": {
           "required": true,
           "content": {
@@ -47158,7 +47233,7 @@
         "tags": [
           "Filesystem"
         ],
-        "description": "Unstage selected paths in a Workspace Git repository. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "Unstage selected paths, each in the Git repository that owns it. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "requestBody": {
           "required": true,
           "content": {
@@ -47220,7 +47295,7 @@
         "tags": [
           "Filesystem"
         ],
-        "description": "Discard selected tracked or untracked paths in a Workspace Git repository. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "Discard selected tracked or untracked paths, each in the Git repository that owns it. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "requestBody": {
           "required": true,
           "content": {
@@ -47282,7 +47357,7 @@
         "tags": [
           "Filesystem"
         ],
-        "description": "Commit the staged changes in a Workspace Git repository. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "Commit the staged changes of one repo: the Home Repo by default, or a usable Child Repo. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "requestBody": {
           "required": true,
           "content": {
@@ -47299,6 +47374,12 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 10000
+                  },
+                  "repo": {
+                    "default": "",
+                    "type": "string",
+                    "example": "services/api",
+                    "description": "A Child Repo's path relative to the Working Directory; empty for the Home Repo."
                   }
                 },
                 "required": [
@@ -47329,6 +47410,16 @@
                   ],
                   "additionalProperties": false,
                   "description": "The staged changes are committed."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`repo` is not a usable Child Repo.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }

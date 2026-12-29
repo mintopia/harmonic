@@ -26,7 +26,7 @@ import type {
   Cost,
   DiffFile,
   FsListing,
-  GitStatusEntry,
+  GitStatusSnapshot,
   WorkspaceFile,
   WorkspaceFileEntry,
   WorkspaceFileListing,
@@ -291,11 +291,11 @@ export const api = {
     request<WorkspaceFileEntry>('POST', '/api/fs/move', { workspaceId, from, to }),
   deleteWorkspaceEntry: (workspaceId: number, path: string) =>
     request<{ ok: true }>('POST', '/api/fs/delete', { workspaceId, path }),
-  gitStatus: (workspaceId: number) => request<{ entries: GitStatusEntry[] }>('GET', `/api/git/status?workspaceId=${workspaceId}`),
+  gitStatus: (workspaceId: number) => request<GitStatusSnapshot>('GET', `/api/git/status?workspaceId=${workspaceId}`),
   stageGitPaths: (workspaceId: number, paths: string[]) => request<{ ok: true }>('POST', '/api/git/stage', { workspaceId, paths }),
   unstageGitPaths: (workspaceId: number, paths: string[]) => request<{ ok: true }>('POST', '/api/git/unstage', { workspaceId, paths }),
   discardGitPaths: (workspaceId: number, paths: string[]) => request<{ ok: true }>('POST', '/api/git/discard', { workspaceId, paths }),
-  commitGitChanges: (workspaceId: number, message: string) => request<{ ok: true }>('POST', '/api/git/commit', { workspaceId, message }),
+  commitGitChanges: (workspaceId: number, message: string, repo: string) => request<{ ok: true }>('POST', '/api/git/commit', { workspaceId, message, repo }),
   gitFileDiff: (workspaceId: number, path: string) => request<{ file: DiffFile | null }>('GET', `/api/git/diff?workspaceId=${workspaceId}&path=${encodeURIComponent(path)}`),
   worktrees: ({ workspaceId, limit, offset }: { workspaceId?: number; limit?: number; offset?: number } = {}) => {
     const params = new URLSearchParams();

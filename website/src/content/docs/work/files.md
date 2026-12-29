@@ -35,6 +35,17 @@ no push, pull, merge, or branch. Those stay in your terminal; the Files view
 is for reading and hand-fixing a working tree, not for driving shared
 history.
 
+If the Workspace contains Child Repos (separate git clones inside the
+Working Directory), the panel shows a Repository picker above the commit box.
+It lists the Home Repo and each Child Repo with its change count, so changes in
+other repos stay visible. The chosen repo's current branch appears beneath it
+(or "Detached HEAD"). The change lists, stage all, unstage all, discard all and
+commit act only on that repo, and each repo keeps its own commit message draft.
+The tree badges and the Source control badge count changes in every repo.
+Without Child Repos there is no picker. If git can't read one repo, the picker
+marks it as unavailable and choosing it shows the error; the other repos keep
+working.
+
 ## Live as it changes
 
 While the Files page is open, the tree and git status stay current as files

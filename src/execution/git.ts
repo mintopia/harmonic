@@ -577,25 +577,20 @@ export const Git = {
       logger.info('git: committed workspace changes', { 'git.dir': dir });
     }),
 
-  /** Unified diff for one working-directory path: staged + unstaged changes
-   * against HEAD, falling back to an all-added diff for an untracked file. */
+  async hasCommits(dir: string): Promise<boolean> {
+    const { code, stderr } = await gitWithExitCode(dir, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+    if (code > 1) throw new GitError(`git rev-parse failed: ${stderr.trim() || `exit code ${code}`}`, stderr);
+    return code === 0;
+  },
+
   async workspaceDiff(dir: string, relPath: string): Promise<string> {
-    let tracked = '';
-    try {
-      tracked = await git(dir, 'diff', 'HEAD', '--', relPath);
-    } catch {
-      tracked = '';
+    if (await Git.hasCommits(dir)) {
+      const changes = await git(dir, 'diff', 'HEAD', '--', ...literalPaths([relPath]));
+      if (changes || (await git(dir, 'ls-files', '--', ...literalPaths([relPath])))) return changes;
     }
-    if (tracked) return tracked;
-    try {
-      const { stdout } = await execFileAsync('git', ['-C', dir, 'diff', '--no-index', '--', '/dev/null', relPath], { maxBuffer: 10 * 1024 * 1024, timeout: GIT_TIMEOUT_MS });
-      return stdout;
-    } catch (err) {
-      const e = err as { code?: number; stdout?: string };
-      if (e.code === 1) return e.stdout ?? '';
-      logger.debug('git: workspace diff failed', { 'git.dir': dir, 'git.path': relPath, error: err instanceof Error ? err.message : String(err) });
-      return '';
-    }
+    const { code, stdout, stderr } = await gitWithExitCode(dir, ['diff', '--no-index', '--', '/dev/null', relPath]);
+    if (code > 1) throw new GitError(`git diff failed: ${stderr.trim() || `exit code ${code}`}`, stderr);
+    return stdout;
   },
 
   /** Per-file `additions<TAB>deletions<TAB>path` of what the run's branch adds

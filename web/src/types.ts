@@ -445,9 +445,21 @@ export interface Notification {
 export type GitStatusCode = '.' | 'M' | 'T' | 'A' | 'D' | 'R' | 'C' | 'U' | '?';
 
 export interface GitStatusEntry {
+  repo: string;
   path: string;
   indexStatus: GitStatusCode;
   worktreeStatus: GitStatusCode;
+}
+
+export type DetachedHead = null;
+
+export type GitRepoState =
+  | { state: 'read'; path: string; branch: string | DetachedHead }
+  | { state: 'failed'; path: string; error: string };
+
+export interface GitStatusSnapshot {
+  entries: GitStatusEntry[];
+  repos: GitRepoState[];
 }
 
 /**

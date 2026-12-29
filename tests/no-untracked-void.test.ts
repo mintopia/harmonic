@@ -6,7 +6,6 @@ const ALLOWED_DETACHED_VOID_CALLS: ReadonlyArray<{ file: string; snippet: string
   { file: 'src/telemetry.ts', snippet: 'void flushMetricSummary()', reason: 'logs a metrics summary, no DB; shutdown runs its own final flush' },
   { file: 'src/tracker/poller.ts', snippet: 'void this.poll().catch(', count: 2, reason: 'poll() tracks itself; stop() drains it' },
   { file: 'src/scheduler/scheduler.ts', snippet: 'void job.tick()', reason: 'job.tick() tracks itself; stop() drains it' },
-  { file: 'src/domain/workspace-watcher.ts', snippet: 'void readGitStatus(root)', reason: 'git status read feeding a UI event; nothing persisted' },
   { file: 'src/server/app-routes.ts', snippet: 'void transport.close()', reason: 'in-memory MCP transport teardown' },
   { file: 'src/server/app-routes.ts', snippet: 'void mcp.close()', reason: 'in-memory MCP server teardown' },
   { file: 'src/server/routes/task-export.ts', snippet: 'void rm(built.path', reason: 'temp-file cleanup after the download stream closes' },

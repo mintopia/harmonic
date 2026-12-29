@@ -5,10 +5,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FilesPage } from '../web/src/components/FilesPage.js';
 import { makeWorkspace } from './component-smoke-harness.js';
 
-const { workspaceFile, workspaceFiles, gitStatus } = vi.hoisted(() => ({
+const { workspaceFile, workspaceFiles, gitStatus, stageGitPaths, unstageGitPaths, discardGitPaths, commitGitChanges, wsListeners } = vi.hoisted(() => ({
+  stageGitPaths: vi.fn().mockResolvedValue({ ok: true }),
+  unstageGitPaths: vi.fn().mockResolvedValue({ ok: true }),
+  discardGitPaths: vi.fn().mockResolvedValue({ ok: true }),
+  commitGitChanges: vi.fn().mockResolvedValue({ ok: true }),
+  wsListeners: new Set<(message: unknown) => void>(),
   workspaceFile: vi.fn(),
   workspaceFiles: vi.fn().mockResolvedValue({ path: '', entries: [], total: 0, limit: 100, offset: 0 }),
-  gitStatus: vi.fn().mockResolvedValue({ entries: [] }),
+  gitStatus: vi.fn().mockResolvedValue({ entries: [], repos: [{ state: 'read', path: '', branch: 'main' }] }),
 }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -16,9 +21,18 @@ vi.mock('../web/src/api.js', () => ({
   api: {
     workspaceFiles,
     gitStatus,
+    stageGitPaths,
+    unstageGitPaths,
+    discardGitPaths,
+    commitGitChanges,
     workspaceFile,
     workspaceRawUrl: (workspaceId: number, path: string) => `/api/fs/raw?workspaceId=${workspaceId}&path=${encodeURIComponent(path)}`,
   },
+}));
+
+vi.mock('../web/src/ws.js', () => ({
+  subscribe: (listener: (message: unknown) => void) => { wsListeners.add(listener); return () => { wsListeners.delete(listener); }; },
+  subscribeFiles: () => () => {},
 }));
 
 vi.mock('../web/src/components/CodeViewer.js', () => ({ CodeViewer: () => createElement('div', { 'aria-label': 'Code editor' }) }));
@@ -79,7 +93,7 @@ describe('FilesPage previews (issue #588)', () => {
       { name: 'src', path: 'src', type: 'directory', size: 0, excluded: false },
       { name: 'README.md', path: 'README.md', type: 'file', size: 12, excluded: false },
     ], total: 2, limit: 100, offset: 0 });
-    gitStatus.mockResolvedValue({ entries: [{ path: 'README.md', indexStatus: '.', worktreeStatus: 'M' }] });
+    gitStatus.mockResolvedValue({ entries: [{ repo: '', path: 'README.md', indexStatus: '.', worktreeStatus: 'M' }], repos: [{ state: 'read', path: '', branch: 'main' }] });
 
     host ??= document.body.appendChild(document.createElement('div'));
     root ??= createRoot(host);
@@ -130,5 +144,123 @@ describe('FilesPage previews (issue #588)', () => {
     expect(separator.getAttribute('aria-valuenow')).toBe('288');
     await act(async () => { separator.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true })); });
     expect(separator.getAttribute('aria-valuenow')).toBe('304');
+  });
+});
+
+describe('FilesPage Source Control in Child Repos (issue #1060)', () => {
+  let root: Root | null = null;
+  let host: HTMLDivElement | null = null;
+  const workspace = makeWorkspace();
+  const entry = (repo: string, path: string, indexStatus: 'M' | '.', worktreeStatus: 'M' | '.') => ({ repo, path, indexStatus, worktreeStatus });
+  const homeAndChild = {
+    entries: [
+      entry('', 'README.md', '.', 'M'),
+      entry('services/api', 'services/api/a.ts', 'M', '.'),
+      entry('services/api', 'services/api/b.ts', '.', 'M'),
+    ],
+    repos: [{ state: 'read', path: '', branch: 'main' }, { state: 'read', path: 'services/api', branch: 'feature/very-long-branch-name' }],
+  };
+
+  afterEach(() => {
+    act(() => root?.unmount());
+    host?.remove();
+    root = null;
+    host = null;
+    vi.clearAllMocks();
+  });
+
+  async function openSourceControl(snapshot: unknown) {
+    gitStatus.mockResolvedValue(snapshot);
+    host ??= document.body.appendChild(document.createElement('div'));
+    root ??= createRoot(host);
+    await act(async () => {
+      root?.render(createElement(FilesPage, { workspace, selectedPath: null, onSelectFile: () => {}, onWorkspaceSaved: () => {} }));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => host?.querySelector('[aria-label="Source control"]')?.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  }
+
+  const picker = () => host?.querySelector<HTMLSelectElement>('select#git-repo') ?? null;
+  const button = (label: string) => host?.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`) ?? null;
+
+  async function choose(value: string) {
+    await act(async () => {
+      const select = picker()!;
+      select.value = value;
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+
+  it('shows no picker with only the Home Repo', async () => {
+    await openSourceControl({ entries: [entry('', 'README.md', '.', 'M')], repos: [{ state: 'read', path: '', branch: 'main' }] });
+    expect(picker()).toBeNull();
+    expect(host?.textContent).toContain('README.md');
+  });
+
+  it('lists each repo with its change count, and filters lists to the chosen repo with its branch', async () => {
+    await openSourceControl(homeAndChild);
+    const options = Array.from(picker()!.options).map((option) => option.textContent);
+    expect(options).toEqual([expect.stringMatching(/Home Repo.*1/), expect.stringMatching(/services\/api.*2/)]);
+    expect(host?.textContent).toContain('main');
+    expect(host?.textContent).toContain('README.md');
+    expect(host?.textContent).not.toContain('a.ts');
+
+    await choose('services/api');
+    expect(host?.textContent).toContain('feature/very-long-branch-name');
+    expect(host?.textContent).toContain('a.ts');
+    expect(host?.textContent).not.toContain('README.md');
+  });
+
+  it('words a detached HEAD', async () => {
+    await openSourceControl({ ...homeAndChild, repos: [{ state: 'read', path: '', branch: null }, homeAndChild.repos[1]] });
+    expect(host?.textContent).toContain('Detached HEAD');
+  });
+
+  it('shows why a repo cannot be read instead of calling it clean, and keeps the others usable', async () => {
+    await openSourceControl({ entries: [entry('', 'README.md', '.', 'M')], repos: [homeAndChild.repos[0], { state: 'failed', path: 'services/api', error: 'index file corrupt' }] });
+    expect(host?.textContent).toContain('README.md');
+    expect(host?.querySelector('[role="alert"]')).toBeNull();
+
+    await choose('services/api');
+    expect(host?.querySelector('[role="alert"]')?.textContent).toContain('index file corrupt');
+    expect(host?.textContent).not.toContain('working tree is clean');
+    expect(host?.textContent).not.toContain('No changes');
+    expect(host?.textContent).not.toContain('Detached HEAD');
+  });
+
+  it('commits to the chosen repo and keeps drafts per repo', async () => {
+    await openSourceControl(homeAndChild);
+    await choose('services/api');
+    const message = () => host!.querySelector<HTMLTextAreaElement>('#commit-message')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(message(), 'api fix');
+      message().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await choose('');
+    expect(message().value).toBe('');
+    await choose('services/api');
+    expect(message().value).toBe('api fix');
+    await act(async () => { host!.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); });
+    expect(commitGitChanges).toHaveBeenCalledWith(workspace.id, 'api fix', 'services/api');
+  });
+
+  it('stages all only in the chosen repo', async () => {
+    await openSourceControl(homeAndChild);
+    await choose('services/api');
+    await act(async () => button('Stage all')!.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(stageGitPaths).toHaveBeenCalledWith(workspace.id, ['services/api/b.ts']);
+  });
+
+  it('falls back to the Home Repo when a live update removes the chosen repo', async () => {
+    await openSourceControl(homeAndChild);
+    await choose('services/api');
+    expect(host?.textContent).toContain('a.ts');
+    await act(async () => {
+      for (const listener of wsListeners) listener({ type: 'git_status', workspaceId: workspace.id, entries: [entry('', 'README.md', '.', 'M')], repos: [{ state: 'read', path: '', branch: 'main' }] });
+    });
+    expect(picker()).toBeNull();
+    expect(host?.textContent).toContain('README.md');
+    expect(host?.textContent).not.toContain('a.ts');
   });
 });

@@ -103,10 +103,10 @@ const fileText = (path: string): string | null => {
 };
 
 const gitStatusEntries: GitStatusEntry[] = [
-  { path: 'src/config.ts', indexStatus: 'M', worktreeStatus: '.' },
-  { path: 'src/db/schema.ts', indexStatus: '.', worktreeStatus: 'M' },
-  { path: 'README.md', indexStatus: 'A', worktreeStatus: '.' },
-  { path: 'web/new-panel.tsx', indexStatus: '?', worktreeStatus: '?' },
+  { repo: '', path: 'src/config.ts', indexStatus: 'M', worktreeStatus: '.' },
+  { repo: '', path: 'src/db/schema.ts', indexStatus: '.', worktreeStatus: 'M' },
+  { repo: '', path: 'README.md', indexStatus: 'A', worktreeStatus: '.' },
+  { repo: '', path: 'web/new-panel.tsx', indexStatus: '?', worktreeStatus: '?' },
 ];
 
 const dashboardWorkspaces = [
@@ -525,7 +525,7 @@ export const api: typeof RealApi = {
   moveWorkspaceEntry: (_workspaceId: number, _from: string, to: string) =>
     ok({ name: to.split('/').pop() ?? to, path: to, type: 'file' as const, size: 0, excluded: false }),
   deleteWorkspaceEntry: (_workspaceId: number, _path: string) => ok({ ok: true as const }),
-  gitStatus: (_workspaceId: number) => ok({ entries: gitStatusEntries }),
+  gitStatus: (_workspaceId: number) => ok({ entries: gitStatusEntries, repos: [{ state: 'read' as const, path: '', branch: 'main' }] }),
   stageGitPaths: (_workspaceId: number, _paths: string[]) => ok({ ok: true as const }),
   unstageGitPaths: (_workspaceId: number, _paths: string[]) => ok({ ok: true as const }),
   discardGitPaths: (_workspaceId: number, _paths: string[]) => ok({ ok: true as const }),

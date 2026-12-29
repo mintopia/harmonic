@@ -152,7 +152,7 @@ function createObservability(
     () => settingsStore.getGlobal().fileWatcherDebounceMs,
     {
       fsChanged: (workspaceId) => bus.emit('fs_changed', { workspaceId }),
-      gitStatus: (workspaceId, entries) => bus.emit('git_status', { workspaceId, entries }),
+      gitStatus: (workspaceId, status) => bus.emit('git_status', { workspaceId, ...status }),
     },
     async (workspaceId) => (await workspaces.list()).find((workspace) => workspace.id === workspaceId),
   );
