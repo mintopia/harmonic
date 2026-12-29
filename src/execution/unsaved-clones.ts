@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
+import { readFile, stat } from 'node:fs/promises';
+import { dirname, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { forEachYielding } from '../reliability/yield.js';
 
@@ -37,10 +38,10 @@ const lines = (output: string): string[] => output.split('\n').filter((line) => 
 const counted = (count: number, singular: string, plural: string): string[] =>
   count === 0 ? [] : [`${count} ${count === 1 ? singular : plural}`];
 
-/** Only a `.git` directory marks a clone: Harmonic's own worktrees and submodules have a `.git` file. */
+/** A `.git` directory marks a clone; a `.git` file marks a worktree or submodule, whose work lives on in the repository it points to unless that has gone. */
 export async function findUnsavedClones(worktreePath: string, runGit: RunGit): Promise<UnsavedClone[]> {
   if (!existsSync(worktreePath)) return [];
-  let clones: string[];
+  let clones: FoundClone[];
   try {
     clones = await findClones(worktreePath);
   } catch {
@@ -48,14 +49,26 @@ export async function findUnsavedClones(worktreePath: string, runGit: RunGit): P
   }
   const unsaved: UnsavedClone[] = [];
   await forEachYielding(clones, async (clone) => {
-    const reason = await unsavedReason(clone, runGit).catch(() => 'git could not read it');
-    if (reason !== null) unsaved.push({ path: relative(worktreePath, clone) || '.', reason });
+    const reason = clone.orphaned ? 'the repository it is a worktree of has moved or been deleted' : await unsavedReason(clone.dir, runGit).catch(() => 'git could not read it');
+    if (reason !== null) unsaved.push({ path: relative(worktreePath, clone.dir) || '.', reason });
   });
   return unsaved;
 }
 
-async function findClones(worktreePath: string): Promise<string[]> {
-  const args = [worktreePath, '-type', 'd', '(', '-name', 'node_modules', '-prune', '-o', '-name', '.git', '-print0', '-prune', ')'];
+interface FoundClone {
+  dir: string;
+  orphaned: boolean;
+}
+
+const WORKTREE_GIT_DIR = /^gitdir: (.+)\/worktrees\/[^/]+$/;
+
+async function isOrphanedWorktree(gitFile: string): Promise<boolean> {
+  const repoGitDir = WORKTREE_GIT_DIR.exec((await readFile(gitFile, 'utf8')).trim())?.[1];
+  return repoGitDir !== undefined && !existsSync(resolve(dirname(gitFile), repoGitDir));
+}
+
+async function findClones(worktreePath: string): Promise<FoundClone[]> {
+  const args = [worktreePath, '(', '-name', 'node_modules', '-prune', '-o', '-name', '.git', '-print0', '-prune', ')'];
   const { stdout } = await execFileAsync('find', args, {
     maxBuffer: 10 * 1024 * 1024,
     timeout: FIND_TIMEOUT_MS,
@@ -66,11 +79,13 @@ async function findClones(worktreePath: string): Promise<string[]> {
     if (!vanished) throw error;
     return { stdout: error.stdout ?? '' };
   });
-  return stdout
-    .split('\0')
-    .filter((gitDir) => gitDir !== '' && existsSync(join(gitDir, 'objects')))
-    .map((gitDir) => dirname(gitDir))
-    .sort();
+  const found: FoundClone[] = [];
+  await forEachYielding(stdout.split('\0').filter((path) => path !== '').sort(), async (path) => {
+    const dir = dirname(path);
+    if (existsSync(join(path, 'objects'))) found.push({ dir, orphaned: false });
+    else if (dir !== worktreePath && (await stat(path)).isFile() && (await isOrphanedWorktree(path))) found.push({ dir, orphaned: true });
+  });
+  return found;
 }
 
 async function unsavedReason(clone: string, runGit: RunGit): Promise<string | null> {

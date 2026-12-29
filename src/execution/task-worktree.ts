@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, join, relative, resolve, sep } from 'node:path';
 import { HOME_REPO_PATH, type TaskRepo, type TaskRow } from '../db/schema.js';
 import { GitError } from '../domain/errors.js';
 import { forEachYielding } from '../reliability/yield.js';
@@ -37,7 +37,7 @@ export function recordedChildWorktrees(task: Pick<TaskRow, 'workingDir' | 'repos
 
 export type WorktreeAdded = 'already-there' | 'from-existing-branch' | 'from-base' | 'no-branch';
 
-/** Converges on a usable worktree of `child` on `branch`, whatever an interrupted earlier call left. A null `base` never cuts the branch. */
+/** A null `base` never cuts the branch. */
 export function ensureChildWorktree({ repoDir, worktreeDir }: ChildWorktree, branch: string, base: string | null): Promise<WorktreeAdded> {
   return withRepoLock(repoDir, async () => {
     if ((await Git.clearUnusableWorktree(repoDir, worktreeDir)) === 'usable') return 'already-there';
@@ -52,12 +52,13 @@ export function ensureChildWorktree({ repoDir, worktreeDir }: ChildWorktree, bra
 }
 
 /** Creates every recorded Child Repo's worktree inside the Home Repo's one at `worktreePath`. */
-export async function ensureChildWorktrees(
-  children: readonly RecordedChildWorktree[],
+export async function ensureChildWorktrees<C extends RecordedChildWorktree>(
+  children: readonly C[],
   worktreePath: string,
   branch: string,
-  onAdded: (child: RecordedChildWorktree, added: Exclude<WorktreeAdded, 'already-there' | 'no-branch'>) => Promise<void>,
-): Promise<void> {
+  onAdded: (child: C, added: Exclude<WorktreeAdded, 'already-there' | 'no-branch'>) => Promise<void>,
+): Promise<(C & { baseBranch: string })[]> {
+  const ready: (C & { baseBranch: string })[] = [];
   // The trailing slash matters: a directory-only ignore rule does not match a bare path that is not on disk yet.
   const ignored = await Git.ignoredPaths(worktreePath, children.map(({ path }) => `${path}/`));
   for (const child of children) {
@@ -69,11 +70,19 @@ export async function ensureChildWorktrees(
     try {
       const added = await ensureChildWorktree(child, branch, baseBranch);
       if (added === 'from-base' || added === 'from-existing-branch') await onAdded(child, added);
+      ready.push({ ...child, baseBranch });
     } catch (error) {
       if (error instanceof GitError) throw new GitError(`Child Repo ${path}: ${error.message}`, error.stderr);
       throw error;
     }
   }
+  return ready;
+}
+
+/** Whether `path` is a Child Repo's worktree inside a Task worktree: a Child Repo that is also a Workspace lists it, but it belongs to the Home Repo's Task. */
+export function isInsideTaskWorktree(worktreesDir: string, path: string): boolean {
+  const [name = '', ...inside] = relative(resolve(worktreesDir), resolve(path)).split(sep);
+  return /^task-\d+$/.test(name) && inside.length > 0;
 }
 
 export async function childRepoPaths(homeDir: string): Promise<string[]> {
@@ -85,55 +94,61 @@ export function presentChildWorktrees(homeDir: string, worktreePath: string, pat
   return paths.map((path) => childWorktree(homeDir, worktreePath, path)).filter(({ worktreeDir }) => existsSync(join(worktreeDir, '.git')));
 }
 
-type ChildBranches = 'keep' | 'delete-merged' | 'delete';
+/** What happens to a Task branch with commits no other branch has: delete it, keep it in Child Repos only, or keep it everywhere. */
+export type UnmergedBranches = 'delete' | 'keep-in-children' | 'keep';
 
-async function removeChildWorktrees(homeDir: string, worktreePath: string, branches: ChildBranches): Promise<string[]> {
-  const branch = `harmonic/${basename(worktreePath)}`;
-  const keptBranches: string[] = [];
-  await forEachYielding(await childRepoPaths(homeDir), async (path) => {
-    const child = childWorktree(homeDir, worktreePath, path);
-    await withRepoLock(child.repoDir, async () => {
-      await Git.removeRegisteredWorktree(child.repoDir, child.worktreeDir);
-      if (branches === 'keep' || !(await Git.branchExists(child.repoDir, branch))) return;
-      if (branches === 'delete-merged' && (await Git.commitsOnlyOn(child.repoDir, branch)) > 0) keptBranches.push(path);
-      else await Git.deleteBranch(child.repoDir, branch);
-    });
-  });
-  return keptBranches;
+const hasUnmergedCommits = async (repoDir: string, branch: string): Promise<boolean> => (await Git.commitsOnlyOn(repoDir, branch)) > 0;
+
+async function removeChildWorktrees(children: readonly ChildWorktree[]): Promise<void> {
+  await forEachYielding(children, ({ repoDir, worktreeDir }) => Git.removeRegisteredWorktree(repoDir, worktreeDir));
 }
 
-async function assertNoUnsavedClones(worktreePath: string, { discardClones = false }: RemoveWorktreeOptions = {}): Promise<void> {
-  if (discardClones) return;
+async function childWorktreesOf(homeDir: string, worktreePath: string): Promise<ChildWorktree[]> {
+  return (await childRepoPaths(homeDir)).map((path) => childWorktree(homeDir, worktreePath, path));
+}
+
+async function assertNoUnsavedClones(worktreePath: string): Promise<void> {
   const clones = await Git.unsavedClones(worktreePath);
   if (clones.length > 0) throw new WorktreeKeptError(worktreePath, clones);
 }
 
-/** {@link Git.removeWorktree} for a Task worktree and the Child Repo worktrees inside it. The Home Repo's goes last, so an interrupted removal is still listed and can be retried. */
-export async function removeTaskWorktree(homeDir: string, worktreePath: string): Promise<void> {
-  await assertNoUnsavedClones(worktreePath);
-  await removeChildWorktrees(homeDir, worktreePath, 'keep');
-  await Git.removeWorktree(homeDir, worktreePath);
+/** Removes a Task worktree and the Child Repo worktrees inside it. The Home Repo's goes last, so an interrupted removal is still listed and can be retried. */
+export function removeTaskWorktree(homeDir: string, worktreePath: string): Promise<void> {
+  return withRepoLock(homeDir, async () => {
+    await assertNoUnsavedClones(worktreePath);
+    await removeChildWorktrees(await childWorktreesOf(homeDir, worktreePath));
+    await Git.removeWorktree(homeDir, worktreePath);
+  });
 }
 
 export interface RetireTaskWorktreeOptions extends RemoveWorktreeOptions {
-  /** Delete Child Repo branches even when their commits are on no other branch. */
-  discardChildCommits?: boolean;
-  onChildBranchKept?: (path: string) => void;
+  unmergedBranches?: UnmergedBranches;
+  onBranchKept?: (path: string) => void;
 }
 
-/** {@link Git.removeWorktreeAndDeleteBranch} for a Task worktree and the Child Repo worktrees inside it. */
-export async function retireTaskWorktree(
+/** {@link removeTaskWorktree}, then the Task's branch in every repo. Resolves false when `beforeRemove` declines. */
+export function retireTaskWorktree(
   homeDir: string,
   worktreePath: string,
   branch: string | null,
   beforeRemove: () => Promise<boolean>,
-  { discardChildCommits = false, onChildBranchKept, ...options }: RetireTaskWorktreeOptions = {},
+  { unmergedBranches = 'keep-in-children', onBranchKept, discardClones = false }: RetireTaskWorktreeOptions = {},
 ): Promise<boolean> {
-  if (!(await beforeRemove())) return false;
-  await assertNoUnsavedClones(worktreePath, options);
-  const kept = await removeChildWorktrees(homeDir, worktreePath, discardChildCommits ? 'delete' : 'delete-merged');
-  for (const path of kept) onChildBranchKept?.(path);
-  return Git.removeWorktreeAndDeleteBranch(homeDir, worktreePath, branch, async () => true, options);
+  return withRepoLock(homeDir, async () => {
+    if (!(await beforeRemove())) return false;
+    if (!discardClones) await assertNoUnsavedClones(worktreePath);
+    const children = await childWorktreesOf(homeDir, worktreePath);
+    await removeChildWorktrees(children);
+    const childBranch = `harmonic/${basename(worktreePath)}`;
+    await forEachYielding(children, async ({ path, repoDir }) => {
+      if (!(await Git.branchExists(repoDir, childBranch))) return;
+      if (unmergedBranches !== 'delete' && (await hasUnmergedCommits(repoDir, childBranch))) onBranchKept?.(path);
+      else await Git.deleteBranch(repoDir, childBranch);
+    });
+    const keepHome = branch !== null && unmergedBranches === 'keep' && (await Git.branchExists(homeDir, branch)) && (await hasUnmergedCommits(homeDir, branch));
+    if (keepHome) onBranchKept?.(HOME_REPO_PATH);
+    return Git.removeWorktreeAndDeleteBranch(homeDir, worktreePath, keepHome ? null : branch, async () => true, { discardClones });
+  });
 }
 
 /** {@link Git}, with a Task worktree and the Child Repo worktrees inside it created and removed as one. */

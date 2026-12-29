@@ -83,7 +83,7 @@ export function createWorktreeServices(deps: {
       worktreePath,
       entry.branch,
       async () => isInside(managedWorktreesRoot, resolve(worktreePath)),
-      { ...options, discardChildCommits: true },
+      { ...options, unmergedBranches: 'delete' },
     ).catch(async (error: unknown) => {
       if (!(error instanceof WorktreeKeptError)) throw error;
       await publishWorktrees();

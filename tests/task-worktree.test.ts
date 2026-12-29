@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { baselineConfig } from '../src/config.js';
@@ -15,7 +15,8 @@ import { WorktreeReconciler } from '../src/domain/worktree-reconciler.js';
 import { BranchRetirementCoordinator } from '../src/execution/branch-retirement.js';
 import type { MergeCoordinator } from '../src/execution/merge-coordinator.js';
 import { TurnCompletion } from '../src/execution/turn-completion.js';
-import { ChildRepoUnusable, removeTaskWorktree, TaskWorktreeGit } from '../src/execution/task-worktree.js';
+import { ChildRepoUnusable, removeTaskWorktree, retireTaskWorktree, TaskWorktreeGit } from '../src/execution/task-worktree.js';
+import { withRepoLock } from '../src/execution/repo-lock.js';
 import { WorkflowEngine } from '../src/execution/workflow-engine.js';
 import { WorkspaceProvisioner } from '../src/execution/workspace-provisioner.js';
 import { createWorktreeServices } from '../src/server/app-worktrees.js';
@@ -320,6 +321,49 @@ describe('a Task worktree of a Home Repo (#1050)', () => {
       expectGone();
     });
 
+    it('keeps unmerged Home Repo commits too when the merge step was skipped over', async () => {
+      await provision();
+      const oid = commitFile(path, 'feature.txt', 'work\n');
+      await clean();
+      expect(existsSync(path)).toBe(false);
+      expect(git(home, 'rev-parse', branch)).toBe(oid);
+      expect(hasBranch(api)).toBe(false);
+    });
+
+    it('finishes when a Child Repo worktree has lost its .git file', async () => {
+      await provision();
+      rmSync(join(path, API, '.git'));
+      await clean();
+      expectGone();
+    });
+
+    it('deletes a Child Repo branch still registered to a directory that is gone', async () => {
+      await provision();
+      rmSync(path, { recursive: true });
+      git(home, 'worktree', 'prune');
+      await provisioner.cleanupClosed(task, undefined);
+      expectGone();
+    });
+
+    it('keeps a worktree whose Child Repo was moved away, because its edits can no longer be checked', async () => {
+      await provision();
+      writeFileSync(join(path, API, 'left.txt'), 'x\n');
+      renameSync(api, join(dir, 'moved-api'));
+      await expect(removeTaskWorktree(home, path)).rejects.toThrow('services/api');
+      expect(existsSync(join(path, API, 'left.txt'))).toBe(true);
+    });
+
+    it('holds the Home Repo lock from the last liveness check until the worktree is gone', async () => {
+      await provision();
+      const order: string[] = [];
+      let checked!: () => void;
+      const livenessChecked = new Promise<void>((resolve) => { checked = resolve; });
+      const provisioned = livenessChecked.then(() => withRepoLock(home, async () => { order.push(existsSync(path) ? 'saw a live worktree' : 'saw it gone'); }));
+      await retireTaskWorktree(home, path, branch, async () => { checked(); return true; });
+      await provisioned;
+      expect(order).toEqual(['saw it gone']);
+    });
+
     it('retires a leftover Child Repo branch once the finished Task is contained in its base', async () => {
       await provision();
       await removeTaskWorktree(home, path);
@@ -348,6 +392,13 @@ describe('a Task worktree of a Home Repo (#1050)', () => {
       await removeTaskWorktree(home, path);
       await expect(reconciler(true).reconcile()).resolves.toEqual({ removed: 0, recreated: 1, flagged: 0 });
       expectWhole();
+    });
+
+    it('ignores a live Task\'s nested worktree when the Child Repo is a Workspace of its own', async () => {
+      await provision();
+      const childWorkspace = async () => [{ id: 2, workingDir: api }];
+      await expect(new WorktreeReconciler(async () => [], childWorkspace, TaskWorktreeGit, worktreesDir).reconcile()).resolves.toEqual({ removed: 0, recreated: 0, flagged: 0 });
+      await expect(new WorktreeInventory(childWorkspace, async () => [], TaskWorktreeGit, worktreesDir).snapshot()).resolves.toEqual([]);
     });
 
     it('removes a finished Task\'s worktree from every repo', async () => {

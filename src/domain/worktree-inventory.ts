@@ -5,7 +5,7 @@ import type { TaskOrigin, TaskState } from '../db/schema.js';
 import { GitError } from './errors.js';
 import { isEphemeralMergeWorktree } from '../execution/ephemeral-merge-worktree.js';
 import type { UnsavedClone } from '../execution/unsaved-clones.js';
-import { presentChildWorktrees } from '../execution/task-worktree.js';
+import { isInsideTaskWorktree, presentChildWorktrees } from '../execution/task-worktree.js';
 import type { WorktreeRecord } from './worktree-reconciler.js';
 
 export type WorktreeState = 'Active' | 'Stale' | 'Dirty' | 'Unreadable' | 'Orphan' | 'Missing';
@@ -118,7 +118,7 @@ export class WorktreeInventory {
       const listedTaskIds = new Set<number>();
       let childPaths: Promise<readonly string[]> | undefined;
       await forEachYielding(listed, async (worktree) => {
-        if (resolve(worktree.path) === baseCheckout || isEphemeralMergeWorktree(worktree.path)) return;
+        if (resolve(worktree.path) === baseCheckout || isEphemeralMergeWorktree(worktree.path) || isInsideTaskWorktree(this.worktreesDir, worktree.path)) return;
         const taskId = taskIdFor(worktree.path);
         if (taskId !== null) listedTaskIds.add(taskId);
         const task = taskId === null ? undefined : byId.get(taskId);

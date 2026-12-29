@@ -107,10 +107,13 @@ export class WorkContextQueue {
 
   /** A Child Repo with no commits is left out: there is nothing to cut a Task branch from. */
   private async recordWorktreeBases(task: TaskRow, paths: readonly string[]): Promise<TaskRepo[]> {
-    const repos = await this.recordBases(task.workingDir, paths);
-    return repos
-      .filter(({ path, baseOid }) => path === HOME_REPO_PATH || baseOid !== null)
-      .map((repo) => (repo.path === HOME_REPO_PATH && task.baseBranch ? { ...repo, baseBranch: task.baseBranch } : repo));
+    const withCommits: string[] = [];
+    await forEachYielding(paths, async (path) => {
+      const dir = join(task.workingDir, path);
+      const unborn = path !== HOME_REPO_PATH && (await orFallback(async () => (await Git.headOid(dir)) === null, { op: 'workContextQueue.recordWorktreeBases', level: 'warn', context: { dir } }, false));
+      if (!unborn) withCommits.push(path);
+    });
+    return (await this.recordBases(task.workingDir, withCommits)).map((repo) => (repo.path === HOME_REPO_PATH && task.baseBranch ? { ...repo, baseBranch: task.baseBranch } : repo));
   }
 
   private async repoPaths(task: TaskRow): Promise<string[]> {

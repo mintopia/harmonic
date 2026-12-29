@@ -4,7 +4,7 @@ import { GitError } from './errors.js';
 import { forEachYielding } from '../reliability/yield.js';
 import { startOperation } from '../telemetry/operations.js';
 import { WorktreeKeptError } from '../execution/unsaved-clones.js';
-import { presentChildWorktrees, recordedChildWorktrees, type ChildWorktree, type WorktreeAdded } from '../execution/task-worktree.js';
+import { isInsideTaskWorktree, presentChildWorktrees, recordedChildWorktrees, type ChildWorktree, type WorktreeAdded } from '../execution/task-worktree.js';
 import type { TaskRepo } from '../db/schema.js';
 
 /** A non-terminal Task the runner may still be, or become, active on. */
@@ -210,7 +210,7 @@ export class WorktreeReconciler {
     let childPaths: Promise<readonly string[]> | undefined;
     await forEachYielding(worktrees, async (worktree) => {
       const path = resolve(worktree.path);
-      if (!isInside(this.managedRoot, path)) return;
+      if (!isInside(this.managedRoot, path) || isInsideTaskWorktree(this.managedRoot, path)) return;
       const taskId = parseTaskId(basename(path));
       if (taskId === null) {
         flagged++;

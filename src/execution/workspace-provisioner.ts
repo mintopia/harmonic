@@ -140,8 +140,9 @@ export class WorkspaceProvisioner {
 
   private async deleteChildBranches(task: TaskRow, record: (payload: Record<string, unknown>) => Promise<void>): Promise<void> {
     const branch = this.branchForTask(task);
-    for (const { path, repoDir } of recordedChildWorktrees(task, this.worktreePathForTask(task))) {
+    for (const { path, repoDir, worktreeDir } of recordedChildWorktrees(task, this.worktreePathForTask(task))) {
       try {
+        if (!existsSync(worktreeDir)) await Git.removeRegisteredWorktree(repoDir, worktreeDir);
         if (!(await Git.branchExists(repoDir, branch)) || (await Git.branchCheckedOutAt(repoDir, branch)) !== null) continue;
         await Git.deleteBranch(repoDir, branch);
         await record({ event: 'branch-deleted', branch, repo: path });
@@ -243,8 +244,9 @@ export class WorkspaceProvisioner {
     if (children.length === 0) return [];
     const worktree = basename(path);
     const branch = this.branchForTask(task);
+    let ready;
     try {
-      await ensureChildWorktrees(children, path, branch, (child, added) =>
+      ready = await ensureChildWorktrees(children, path, branch, (child, added) =>
         this.record(run, {
           event: 'worktree-created',
           worktree,
@@ -259,9 +261,9 @@ export class WorkspaceProvisioner {
       throw err;
     }
     const starts: ChildRepoStart[] = [];
-    for (const { worktreeDir, baseBranch, baseOid } of children) {
+    for (const { worktreeDir, baseBranch, baseOid } of ready) {
       const forkPoint = await orFallback(
-        () => Git.mergeBase(worktreeDir, baseBranch!, 'HEAD'),
+        () => Git.mergeBase(worktreeDir, baseBranch, 'HEAD'),
         { op: 'runner.prepareWorkspace.childForkPoint', level: 'warn', context: { taskId: task.id, attemptId: run.id, worktreeDir } },
         baseOid,
       );

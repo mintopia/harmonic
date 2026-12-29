@@ -837,7 +837,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     }
     if (action === 'artifact') return done('pass', `kept branch ${run.branch} as an artifact`, { branch: run.branch });
     const unmergeable = await this.childRepoCommits(task);
-    if (unmergeable.length > 0) return done('fail', `${action} covers only the Home Repo so far, and these Child Repos have commits on ${run.branch}: ${unmergeable.join(', ')}. Nothing was published`);
+    if (unmergeable.length > 0) return done('fail', `${action} publishes only the Home Repo, but these Child Repos have commits on ${run.branch}: ${unmergeable.join(', ')}. Nothing was published`);
     if (action === 'merge') {
       if (!this.deps.mergeBranch) return done('inconclusive', 'merge is not available');
       const merged = await this.deps.mergeBranch(task, run);
@@ -970,12 +970,12 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     let removed: boolean;
     const kept: string[] = [];
     try {
-      removed = await retireTaskWorktree(task.workingDir, worktree, run.branch, async () => true, { onChildBranchKept: (path) => kept.push(path) });
+      removed = await retireTaskWorktree(task.workingDir, worktree, run.branch, async () => true, { unmergedBranches: 'keep', onBranchKept: (path) => kept.push(path === HOME_REPO_PATH ? 'the Home Repo' : path) });
     } catch (error) {
       if (error instanceof WorktreeKeptError) return done('pass', error.message);
       throw error;
     }
-    return done('pass', removed ? `retired ${worktree}${run.branch ? ` and branch ${run.branch}` : ''}${kept.length > 0 ? `; kept the branch in ${kept.join(', ')}, which has unmerged commits` : ''}` : 'nothing to retire');
+    return done('pass', removed ? `retired ${worktree}${run.branch && !kept.includes('the Home Repo') ? ` and branch ${run.branch}` : ''}${kept.length > 0 ? `; kept the branch in ${kept.join(', ')}, which has unmerged commits` : ''}` : 'nothing to retire');
   }
 
   private async trackerAction(task: S, step: WorkflowStepDefinition): Promise<StepResult> {

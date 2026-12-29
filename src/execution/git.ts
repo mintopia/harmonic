@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync, realpathSync, rmSync } from 'node:fs';
-import { access } from 'node:fs/promises';
+import { access, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Attributes } from '@opentelemetry/api';
@@ -189,6 +189,7 @@ function canonicalPath(path: string): string {
 export interface ListedWorktree {
   path: string;
   branch: string | null;
+  /** Its `worktree add` has not finished, or was killed. */
   initializing?: true;
 }
 
@@ -200,6 +201,18 @@ export interface RemoveWorktreeOptions {
 async function assertNoUnsavedClones(worktreePath: string): Promise<void> {
   const clones = await findUnsavedClones(worktreePath, git);
   if (clones.length > 0) throw new WorktreeKeptError(worktreePath, clones);
+}
+
+async function registeredWorktree(dir: string, worktreePath: string): Promise<ListedWorktree | undefined> {
+  const target = canonicalPath(worktreePath);
+  return (await Git.listWorktrees(dir)).find((w) => canonicalPath(w.path) === target);
+}
+
+/** The directory goes first: git refuses to remove a worktree whose `.git` file is damaged, but not one that is missing. */
+async function deregisterWorktree(dir: string, worktreePath: string): Promise<void> {
+  await rm(worktreePath, { recursive: true, force: true });
+  // Doubled: a single --force refuses a locked worktree, and git holds one locked until `add` finishes.
+  await git(dir, 'worktree', 'remove', '--force', '--force', worktreePath);
 }
 
 export const Git = {
@@ -445,33 +458,22 @@ export const Git = {
     return registered.some((w) => existsSync(w.path) && realpathSync(w.path) === target);
   },
 
-  /**
-   * Leave `worktreePath` either a usable worktree of `dir` or free for a fresh
-   * {@link addWorktree}. Clears a deregistered directory, a registration whose
-   * directory is gone, and a `worktree add` that was killed partway. Rejects
-   * with {@link WorktreeKeptError} when a clone inside holds unsaved work.
-   */
+  /** Leave `worktreePath` a usable worktree of `dir`, or free for a fresh {@link addWorktree}. Rejects with {@link WorktreeKeptError} when a clone inside holds unsaved work. */
   clearUnusableWorktree: (dir: string, worktreePath: string): Promise<'usable' | 'free' | 'discarded'> =>
     withRepoLock(dir, async () => {
       const onDisk = existsSync(worktreePath);
-      const target = canonicalPath(worktreePath);
-      const registered = (await Git.listWorktrees(dir)).find((w) => canonicalPath(w.path) === target);
+      const registered = await registeredWorktree(dir, worktreePath);
       if (!registered?.initializing && (await Git.isValidWorktree(dir, worktreePath))) return 'usable';
       if (onDisk) await assertNoUnsavedClones(worktreePath);
-      // Doubled: a single --force refuses a locked worktree, and git holds one locked until `add` finishes.
-      if (registered?.initializing) await git(dir, 'worktree', 'remove', '--force', '--force', worktreePath);
-      rmSync(worktreePath, { recursive: true, force: true });
-      await git(dir, 'worktree', 'prune');
+      if (registered) await deregisterWorktree(dir, worktreePath);
+      else await rm(worktreePath, { recursive: true, force: true });
       return onDisk ? 'discarded' : 'free';
     }),
 
-  /** Remove and deregister `worktreePath`; a no-op when it is not a worktree of `dir`. Does not look for clones inside. */
+  /** Does not look for clones inside. A no-op when `worktreePath` is not a worktree of `dir`. */
   removeRegisteredWorktree: (dir: string, worktreePath: string): Promise<void> =>
     withRepoLock(dir, async () => {
-      const target = canonicalPath(worktreePath);
-      if (!(await Git.listWorktrees(dir)).some((w) => canonicalPath(w.path) === target)) return;
-      await git(dir, 'worktree', 'remove', '--force', '--force', worktreePath);
-      rmSync(worktreePath, { recursive: true, force: true });
+      if (await registeredWorktree(dir, worktreePath)) await deregisterWorktree(dir, worktreePath);
     }),
 
   /** How many of `branch`'s commits no other local or remote-tracking branch has. */
@@ -508,8 +510,7 @@ export const Git = {
 
   /**
    * List Git's registered worktrees and their checked-out local branches.
-   * Detached worktrees carry `branch: null`; one whose `worktree add` has not
-   * finished carries `initializing`.
+   * Detached worktrees carry `branch: null`.
    */
   async listWorktrees(dir: string): Promise<ListedWorktree[]> {
     return withRepoLock(dir, async () => {
