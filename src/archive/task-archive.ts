@@ -2,9 +2,10 @@ import type { TrackerRef } from '../tracker/adapter.js';
 import { createWriteStream, type WriteStream } from 'node:fs';
 import { access, appendFile, copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import type { TaskRow } from '../db/schema.js';
 import { logger } from '../logger.js';
+import { adapterFor } from '../execution/harness/registry.js';
 import { yieldToEventLoop } from '../reliability/yield.js';
 import { PROMPT_INDEX_FILE, PROMPT_SEPARATOR, parsePromptSpans, promptSpanLine, readPromptSegments, type PromptSpan } from './prompt-spans.js';
 import type { VerificationOutputLog } from '../verification/command-verifier.js';
@@ -153,6 +154,11 @@ class AppendFile {
       stream.end();
     });
   }
+}
+
+function archivedName(harness: string, transcriptPath: string): string {
+  const layout = adapterFor(harness).transcript?.archive;
+  return layout ? relative(layout.root(transcriptPath), transcriptPath) : basename(transcriptPath);
 }
 
 export class TaskArchive {
@@ -546,12 +552,13 @@ export class TaskArchive {
     attemptNumber: number,
     kind: 'implementation' | 'verification',
     nativePath: string | null,
+    harness: string,
   ): Promise<string | null> {
     try {
       const root = await this.existingOwnerDir(owner);
       if (!root) return null;
       const attemptDir = join(root, 'attempts', String(attemptNumber), kind);
-      const name = nativePath ? basename(nativePath) : null;
+      const name = nativePath ? archivedName(harness, nativePath) : null;
       if (kind === 'implementation') {
         const natives = [join(attemptDir, 'native')];
         const stepsDir = join(root, 'attempts', String(attemptNumber), 'steps');
@@ -672,6 +679,21 @@ export class TaskArchive {
     try {
       const native = join(await dir(), 'native');
       await mkdir(native, { recursive: true });
+      const layout = adapterFor(harness).transcript?.archive;
+      if (layout) {
+        const root = layout.root(transcriptPath);
+        for (const file of await layout.files(transcriptPath)) {
+          const target = join(native, relative(root, file));
+          try {
+            await mkdir(dirname(target), { recursive: true });
+            await copyFile(file, target);
+          } catch (err) {
+            warn('archive: native file copy failed', err, { ...fields, harness, file });
+          }
+          await yieldToEventLoop();
+        }
+        return;
+      }
       await copyFile(transcriptPath, join(native, basename(transcriptPath)));
       const subagents = join(dirname(transcriptPath), basename(transcriptPath, '.jsonl'), 'subagents');
       let entries: string[] = [];

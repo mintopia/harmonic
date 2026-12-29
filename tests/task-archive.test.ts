@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { trackerRef } from '../src/tracker/adapter.js';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { openAsyncDb, type AsyncDbHandle } from '../src/db/async.js';
@@ -310,10 +310,10 @@ describe('TaskArchive', () => {
       await writer.copyNative('claude', join(src, 'sess-1.jsonl'));
       await writer.close();
       const expected = join(await archive.ensure(task), 'attempts', '2', 'steps', '1-implement-1', 'native', 'sess-1.jsonl');
-      expect(await archive.archivedTranscript(task, 2, 'implementation', '/gone/elsewhere/sess-1.jsonl')).toBe(expected);
-      expect(await archive.archivedTranscript(task, 2, 'implementation', null)).toBe(expected);
-      expect(await archive.archivedTranscript(task, 2, 'implementation', '/gone/other.jsonl')).toBeNull();
-      expect(await archive.archivedTranscript(task, 3, 'implementation', null)).toBeNull();
+      expect(await archive.archivedTranscript(task, 2, 'implementation', '/gone/elsewhere/sess-1.jsonl', 'claude')).toBe(expected);
+      expect(await archive.archivedTranscript(task, 2, 'implementation', null, 'claude')).toBe(expected);
+      expect(await archive.archivedTranscript(task, 2, 'implementation', '/gone/other.jsonl', 'claude')).toBeNull();
+      expect(await archive.archivedTranscript(task, 3, 'implementation', null, 'claude')).toBeNull();
     });
 
     it('lays out one directory per step run and still finds a legacy implementation copy', async () => {
@@ -326,7 +326,7 @@ describe('TaskArchive', () => {
       expect(out?.key).toBe('steps/_-build-9/output.log');
       expect(out?.path.endsWith(join('attempts', '1', 'steps', '_-build-9', 'output.log'))).toBe(true);
       await archive.copyNative(task, 4, 'claude', join(src, 'sess-1.jsonl'));
-      expect(await archive.archivedTranscript(task, 4, 'implementation', null)).toBe(join(await archive.ensure(task), 'attempts', '4', 'implementation', 'native', 'sess-1.jsonl'));
+      expect(await archive.archivedTranscript(task, 4, 'implementation', null, 'claude')).toBe(join(await archive.ensure(task), 'attempts', '4', 'implementation', 'native', 'sess-1.jsonl'));
     });
 
     it('returns null for a null path when the native dir holds several jsonl files', async () => {
@@ -336,7 +336,7 @@ describe('TaskArchive', () => {
       mkdirSync(native, { recursive: true });
       writeFileSync(join(native, 'a.jsonl'), 'a');
       writeFileSync(join(native, 'b.jsonl'), 'b');
-      expect(await archive.archivedTranscript(task, 1, 'implementation', null)).toBeNull();
+      expect(await archive.archivedTranscript(task, 1, 'implementation', null, 'claude')).toBeNull();
     });
 
     it('scans every stage and step for a verification copy', async () => {
@@ -349,22 +349,22 @@ describe('TaskArchive', () => {
       mkdirSync(native, { recursive: true });
       writeFileSync(join(native, 'crit.jsonl'), 'c\n');
       const expected = join(native, 'crit.jsonl');
-      expect(await archive.archivedTranscript(task, 1, 'verification', '/x/crit.jsonl')).toBe(expected);
-      expect(await archive.archivedTranscript(task, 1, 'verification', null)).toBeNull();
-      expect(await archive.archivedTranscript(task, 1, 'verification', '/x/../../etc/passwd')).toBeNull();
+      expect(await archive.archivedTranscript(task, 1, 'verification', '/x/crit.jsonl', 'claude')).toBe(expected);
+      expect(await archive.archivedTranscript(task, 1, 'verification', null, 'claude')).toBeNull();
+      expect(await archive.archivedTranscript(task, 1, 'verification', '/x/../../etc/passwd', 'claude')).toBeNull();
     });
 
     it('resolves under an epic root', async () => {
       const archive = archiveFor();
       const owner = { workspaceId: 1, epicRef: trackerRef(5) };
-      expect(await archive.archivedTranscript(owner, 1, 'verification', '/x/e.jsonl')).toBeNull();
+      expect(await archive.archivedTranscript(owner, 1, 'verification', '/x/e.jsonl', 'claude')).toBeNull();
       const src = join(dir, 'src');
       mkdirSync(src, { recursive: true });
       writeFileSync(join(src, 'e.jsonl'), 'e\n');
       const native = join(await archive.ensureEpic(1, trackerRef(5)), 'attempts', '1', 'verification', 'pre-merge', 'critic-1', 'native');
       mkdirSync(native, { recursive: true });
       writeFileSync(join(native, 'e.jsonl'), 'e\n');
-      expect(await archive.archivedTranscript(owner, 1, 'verification', '/x/e.jsonl')).toBe(join(native, 'e.jsonl'));
+      expect(await archive.archivedTranscript(owner, 1, 'verification', '/x/e.jsonl', 'claude')).toBe(join(native, 'e.jsonl'));
     });
 
     it('keeps Subagent transcripts readable from the archived copy', async () => {
@@ -378,16 +378,60 @@ describe('TaskArchive', () => {
       writeFileSync(join(src, 'sess', 'subagents', 'agent-x.meta.json'), JSON.stringify({ agentType: 'Explore', description: 'Map', toolUseId: 'toolu_1' }));
       writeFileSync(join(src, 'sess', 'subagents', 'agent-x.jsonl'), line('2026-08-21T10:01:02.000Z', [{ type: 'text', text: 'looking' }], { agentId: 'x', isSidechain: true }));
       await archive.copyNative(task, 1, 'claude', join(src, 'sess.jsonl'));
-      const path = await archive.archivedTranscript(task, 1, 'implementation', join(src, 'sess.jsonl'));
+      const path = await archive.archivedTranscript(task, 1, 'implementation', join(src, 'sess.jsonl'), 'claude');
       const log = await readTranscriptLog({ harness: 'claude', path, startedAt: Date.parse('2026-08-21T10:00:00.000Z'), finishedAt: null });
       const texts = log.status === 'available' ? log.events.map((e) => (e.payload as { content?: { text?: string } }).content?.text) : [];
       expect(texts).toContain('looking');
     });
 
+    it('archives Antigravity sessions that share a basename under their brain-relative path, with Subagents', async () => {
+      const task = await tasks.create({ prompt: 'p' });
+      const archive = archiveFor();
+      const brain = join(dir, 'brain');
+      const log = (id: string) => join(brain, id, '.system_generated', 'logs', 'transcript.jsonl');
+      for (const id of ['sess-a', 'sess-b', 'sub-1']) {
+        mkdirSync(dirname(log(id)), { recursive: true });
+        writeFileSync(log(id), `${id}\n`);
+      }
+      const descriptor = join(brain, 'sess-a', '.system_generated', 'subagents', 'sub-1.json');
+      mkdirSync(dirname(descriptor), { recursive: true });
+      writeFileSync(descriptor, '{"id":"sub-1"}');
+      const writer = archive.stepRun(task, 1, REF);
+      await writer.copyNative('antigravity', log('sess-a'));
+      await writer.copyNative('antigravity', log('sess-b'));
+      await writer.close();
+      const native = join(await archive.ensure(task), 'attempts', '1', 'steps', '1-implement-1', 'native');
+      const a = await archive.archivedTranscript(task, 1, 'implementation', log('sess-a'), 'antigravity');
+      const b = await archive.archivedTranscript(task, 1, 'implementation', log('sess-b'), 'antigravity');
+      expect(a).toBe(join(native, 'sess-a', '.system_generated', 'logs', 'transcript.jsonl'));
+      expect(b).toBe(join(native, 'sess-b', '.system_generated', 'logs', 'transcript.jsonl'));
+      expect(readFileSync(a!, 'utf8')).toBe('sess-a\n');
+      expect(readFileSync(b!, 'utf8')).toBe('sess-b\n');
+      expect(readFileSync(join(native, 'sub-1', '.system_generated', 'logs', 'transcript.jsonl'), 'utf8')).toBe('sub-1\n');
+      expect(readFileSync(join(native, 'sess-a', '.system_generated', 'subagents', 'sub-1.json'), 'utf8')).toBe('{"id":"sub-1"}');
+      expect(await archive.archivedTranscript(task, 1, 'implementation', join(dir, 'elsewhere', 'transcript.jsonl'), 'antigravity')).toBeNull();
+    });
+
+    it('reads an Antigravity transcript, Subagents included, once the native files are gone', async () => {
+      const task = await tasks.create({ prompt: 'p' });
+      const archive = archiveFor();
+      const brain = join(dir, 'brain');
+      cpSync(join(import.meta.dirname, 'fixtures', 'antigravity-brain'), brain, { recursive: true });
+      const native = join(brain, '26f90767-4f68-48e8-a118-c2c6b08fc0ec', '.system_generated', 'logs', 'transcript.jsonl');
+      const read = (path: string | null) => readTranscriptLog({ harness: 'antigravity', path, startedAt: 0, finishedAt: null });
+      const before = await read(native);
+      await archive.copyNative(task, 1, 'antigravity', native);
+      rmSync(brain, { recursive: true });
+      expect((await read(native)).status).toBe('unavailable');
+      const archived = await read(await archive.archivedTranscript(task, 1, 'implementation', native, 'antigravity'));
+      expect(archived).toEqual(before);
+      expect(JSON.stringify(archived)).toContain('invoke_subagent Inner Helper');
+    });
+
     it('does not create an archive for a task that has none', async () => {
       const task = await tasks.create({ prompt: 'p' });
       const archive = archiveFor();
-      expect(await archive.archivedTranscript(task, 1, 'implementation', '/x/a.jsonl')).toBeNull();
+      expect(await archive.archivedTranscript(task, 1, 'implementation', '/x/a.jsonl', 'claude')).toBeNull();
       expect(existsSync(join(dir, 'archive'))).toBe(false);
     });
   });
