@@ -1105,6 +1105,7 @@ export interface ModelCatalogEntry {
   id: string;
   price?: ModelPrice;
   contextWindow?: number;
+  subagentOnly?: boolean;
 }
 
 export interface ModelPrice {

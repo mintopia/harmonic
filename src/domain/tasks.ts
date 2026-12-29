@@ -28,6 +28,7 @@ import {
   type EpicRow,
 } from '../db/schema.js';
 import { resolveWorkspace } from './workspaces.js';
+import { modelChoiceRefusal } from './model-catalog.js';
 import { defaultRoute, routeApplies, RoutingService, type RoutingScope } from './routing.js';
 import { resolveScoped } from './setting-override.js';
 import { harnessConfig } from './route.js';
@@ -487,6 +488,11 @@ export class TaskService {
     }
   }
 
+  private assertModelSelectable({ harness, model }: { harness: string; model: string }): void {
+    const refusal = modelChoiceRefusal(this.getConfig().harnesses, harness, model);
+    if (refusal) throw new DomainError('validation', `model: ${refusal}`);
+  }
+
   private async assertModelOptionOverrides(task: TaskRow, overrides: readonly ModelOptionOverride[]): Promise<void> {
     const config = this.getConfig();
     const workspace = await this.resolveWorkspace(task.workspaceId ?? undefined);
@@ -505,6 +511,8 @@ export class TaskService {
   async create(input: CreateTaskInput): Promise<TaskRow> {
     const workspace = await this.resolveWorkspace(input.workspaceId);
     this.assertHarnessConfigured(input.harness);
+    const target = defaultRoute(this.getConfig(), workspace, null, input.harness ?? null);
+    this.assertModelSelectable({ harness: target.harness, model: input.model ?? target.model });
     const dependsOn = [...new Set(input.dependsOn ?? [])];
     for (const depId of dependsOn) await this.get(depId);
     const now = Date.now();
@@ -925,6 +933,14 @@ export class TaskService {
     }
     this.assertHarnessConfigured(input.harness);
     const { modelOptionOverrides, ...columns } = input;
+    if (input.harness !== undefined || input.model !== undefined) {
+      const raw = await this.getRaw(id);
+      const route = {
+        harness: input.harness === undefined ? raw.harness : input.harness,
+        model: input.model === undefined ? raw.model : input.model,
+      };
+      this.assertModelSelectable(this.resolveDefaults({ ...raw, ...route }, await this.routing.scopeFor(raw.workspaceId)));
+    }
     if (modelOptionOverrides) await this.assertModelOptionOverrides(task, modelOptionOverrides);
     const row = await this.db.write((db) =>
       db

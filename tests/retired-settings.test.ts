@@ -78,7 +78,7 @@ describe('SettingsStore keeps the retired prompt keys', () => {
     await store.setOverrides(8, { maxAttempts: 6 });
     await store.setOverrides(8, { maxAttempts: null });
     await store.replaceGlobal({ ...store.getGlobal(), maxAttempts: 6 });
-    await store.setDefaultWorkflow('migrated-global');
+    await store.setDefaultWorkflowUnchecked('migrated-global');
 
     let file = onDisk(dir);
     expect(file.global[RETIRED_GLOBAL_KEY]).toEqual(retiredGlobal);

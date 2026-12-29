@@ -102,6 +102,10 @@ is `gemini-4-neon-high`.
 Append the effort to the model name to get the id, for example
 `claude-opus-5-5-high`.
 
+Antigravity also runs its own subagents on models you can't pick, such as
+`gemini-3.5-flash-lite`. They are listed in Settings as **Subagent only**, so
+their cost is still counted.
+
 Antigravity is not available on Kubernetes Execution Targets yet.
 
 ## Configuring a harness in Harmonic
@@ -113,7 +117,7 @@ the box; the settings you're likely to touch are the models:
 | --- | --- |
 | How it launches | How Harmonic starts the agent. Set correctly out of the box; change only for a custom install. |
 | Environment | Extra values passed to the agent, e.g. an API key instead of a CLI login. |
-| Models | The models you can pick for this harness. |
+| Models | The models this harness runs, with their prices. Tick **Subagent only** for one that should be priced but never offered as a choice. |
 | Default model | The one used when a ticket doesn't choose its own. |
 | Permission mode | How an unattended Attempt handles the harness's permission requests. |
 

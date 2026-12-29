@@ -68,7 +68,7 @@ export function TaskForm({
 
   const effHarness = ov.harness ?? workspace?.harness ?? config.defaults.harness;
   const inheritedModel = workspace?.model ?? config.harnesses[effHarness]?.defaultModel ?? '';
-  const models = (config.harnesses[effHarness]?.models ?? []).map((model) => model.id);
+  const models = config.harnesses[effHarness]?.models ?? [];
 
   const showWorkingDir = !!task || workspaceId === null;
 
@@ -150,7 +150,7 @@ export function TaskForm({
               onChange={(model) => set('model', model)}
             >
               {({ id, value, onChange }) => (
-                <DiscoveryModelPicker id={id ?? 'task-model'} harness={effHarness ?? config.defaults.harness ?? ''} value={value ?? inheritedModel ?? ''} onChange={onChange} options={models} />
+                <DiscoveryModelPicker id={id ?? 'task-model'} harness={effHarness ?? config.defaults.harness ?? ''} value={value ?? inheritedModel ?? ''} onChange={onChange} catalog={models} />
               )}
             </InheritField>
 

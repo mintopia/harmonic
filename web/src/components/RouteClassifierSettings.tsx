@@ -243,7 +243,7 @@ export function RouteClassifierSettings({
                 ariaLabel="Model"
                 harness={harness}
                 value={model}
-                options={(config.harnesses[harness]?.models ?? []).map((m) => m.id)}
+                catalog={config.harnesses[harness]?.models ?? []}
                 onChange={(next) => set({ classifierHarness: harness, classifierModel: next || null })}
               />
               <FieldError message={errors['classifierModel']} />

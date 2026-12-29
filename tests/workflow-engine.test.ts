@@ -561,6 +561,15 @@ describe('WorkflowEngine', () => {
       expect(driven).toEqual([]);
     });
 
+    it('refuses a Subagent only Model named without a Harness once the Harness is known', async () => {
+      const config = stubConfig();
+      config.harnesses.claude.models.push({ id: 'stub-lite', subagentOnly: true });
+      const { task, run } = await startTask(flow(`  - id: build\n    uses: agent\n    with:\n      model: stub-lite\n      prompt: hi\n`));
+      await agentEngine({ getConfig: () => config }).run(task, run);
+      expect((await stepRows(task.id))[0]).toMatchObject({ outcome: 'inconclusive', summary: "Model 'stub-lite' is Subagent only: the Claude Harness runs it for its own Subagents, so it cannot be chosen." });
+      expect(driven).toEqual([]);
+    });
+
     it('escalates with the Routing Label reason when the routed Harness is unavailable', async () => {
       const { task, run } = await startTask(flow(`  - id: build\n    uses: agent\n    with:\n      prompt: hi\n`));
       await agentEngine({ route: async () => resolveRoute(stubConfig(), 'codex', 'm', 'fast') }).run(task, run);

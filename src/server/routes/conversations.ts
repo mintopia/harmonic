@@ -6,6 +6,7 @@ import { HARNESS_IDS } from '../../domain/harness.js';
 import { CONVERSATION_PERMISSION_MODES, CONVERSATION_STATES } from '../../db/schema.js';
 import { resolveScoped } from '../../domain/setting-override.js';
 import { DomainError } from '../../domain/errors.js';
+import { modelChoiceRefusal } from '../../domain/model-catalog.js';
 import { conversationToApi } from '../serialize.js';
 import { costSchema, errorResponse, idParamsSchema, okResponseSchema, attemptUsageSchema } from '../schemas.js';
 import { listResponse, paginate, paginationQuerySchema } from '../pagination.js';
@@ -139,7 +140,7 @@ export async function conversationRoutes(fastify: FastifyInstance): Promise<void
         response: {
           201: conversationSchema.describe('The created Conversation, active and awaiting its first Turn.'),
           400: errorResponse(
-            'The payload failed validation, or the requested harness is not configured on this server.',
+            'The payload failed validation, the requested harness is not configured on this server, or the Model is Subagent only.',
           ),
         },
       },
@@ -150,10 +151,13 @@ export async function conversationRoutes(fastify: FastifyInstance): Promise<void
       const harness = req.body.harness ?? resolveScoped('chatHarness', workspace.chatHarness, config.chat.harness);
       const harnessConfig = config.harnesses[harness as keyof typeof config.harnesses];
       if (!harnessConfig) throw new DomainError('validation', `harness '${harness}' is not configured`);
+      const model = req.body.model ?? resolveScoped('chatModel', workspace.chatModel, config.chat.model);
+      const refusal = modelChoiceRefusal(config.harnesses, harness, model);
+      if (refusal) throw new DomainError('validation', `model: ${refusal}`);
       const conversation = await ctx.conversations.create({
         workspaceId: workspace.id,
         harness,
-        model: req.body.model ?? resolveScoped('chatModel', workspace.chatModel, config.chat.model),
+        model,
         workingDir: req.body.workingDir ?? workspace.workingDir,
         permissionMode: req.body.permissionMode ?? 'ask',
       });

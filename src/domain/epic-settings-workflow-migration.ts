@@ -154,6 +154,6 @@ export async function migrateEpicSettingsToWorkflows(deps: EpicSettingsMigration
   await forEachYielding(plan.workspaceWorkflows, async ({ workspaceId, workflow }) => {
     if (deps.settings.getOverrides(workspaceId).epicWorkflow === null) await deps.settings.setOverrides(workspaceId, { epicWorkflow: workflow });
   });
-  if (deps.settings.getGlobal().defaults.epicWorkflow === null) await deps.settings.setDefaultEpicWorkflow(plan.globalWorkflow);
+  if (deps.settings.getGlobal().defaults.epicWorkflow === null) await deps.settings.setDefaultEpicWorkflowUnchecked(plan.globalWorkflow);
   await deps.db.write((d) => d.insert(settings).values({ key: EPIC_SETTINGS_MIGRATION_MARKER, value: 'done' }).onConflictDoNothing().run());
 }

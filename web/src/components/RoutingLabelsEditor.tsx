@@ -179,7 +179,7 @@ export function RouteCells({
           compact
           harness={item.harness}
           value={item.model}
-          options={(config.harnesses[item.harness]?.models ?? []).map((m) => m.id)}
+          catalog={config.harnesses[item.harness]?.models ?? []}
           onChange={(model) => onChange({ ...item, model })}
         />
       </div>

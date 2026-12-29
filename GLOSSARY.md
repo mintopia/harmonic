@@ -772,7 +772,7 @@ _Avoid_: feature, plugin, extension
 
 **Model**:
 A first-class entry in a Harness's **Model catalog** —
-`{ id, price, contextWindow }` — the unit a Task, Conversation, or Subagent
+`{ id, price, contextWindow, subagentOnly }` — the unit a Task, Conversation, or Subagent
 pins. Owned by its Harness, so the same id may carry a *different* price under a
 different Harness (Copilot). The catalog is **open**: a custom id is a valid
 entry with no price / context window, so its Cost is flagged *incomplete*, never

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { harnessRows } from './harness-table-model';
 import { harnessLabel } from '../../../src/domain/harness.js';
+import { isSubagentOnly, selectableModels } from '../../../src/domain/model-catalog.js';
 import type { AppConfig, ConfigLayers, HarnessConfig, ModelCatalogEntry } from '../types';
 import { btnGhost, btnQuiet, chip, field, selectField, tableHead, touchTarget, touchTargetInline } from '../ui';
 import { FieldError, fieldLabel } from './SettingsSection';
@@ -8,8 +9,12 @@ import { Icon } from './Icon';
 import { ListEditor } from './EntryList';
 import { EnvEditor } from './EnvEditor';
 
-const catalogCols = 'grid-cols-[minmax(200px,340px)_repeat(4,minmax(0,88px))_minmax(0,104px)_auto]';
+const catalogCols = 'grid-cols-[minmax(200px,340px)_repeat(4,minmax(0,88px))_minmax(0,104px)_minmax(0,88px)_112px]';
 const numField = `${field} px-2 text-right tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none`;
+
+function withSubagentOnly({ subagentOnly: _, ...rest }: ModelCatalogEntry, marked: boolean): ModelCatalogEntry {
+  return marked ? { ...rest, subagentOnly: true } : rest;
+}
 
 function CatalogEditor({ items, baseline, onChange }: { items: ModelCatalogEntry[]; baseline: ModelCatalogEntry[]; onChange: (items: ModelCatalogEntry[]) => void }) {
   const [priceDrafts, setPriceDrafts] = useState<Record<string, NonNullable<ModelCatalogEntry['price']>>>({});
@@ -33,6 +38,7 @@ function CatalogEditor({ items, baseline, onChange }: { items: ModelCatalogEntry
           <span>Model</span>
           {PRICE_FIELDS.map((key) => <span key={key} className="text-right leading-tight">{PRICE_LABELS[key]}</span>)}
           <span className="text-right leading-tight">Context</span>
+          <span className="text-center leading-tight">Subagent only</span>
           <span aria-hidden="true" />
         </div>}
         {items.map((item, i) => {
@@ -42,6 +48,13 @@ function CatalogEditor({ items, baseline, onChange }: { items: ModelCatalogEntry
             <input aria-label="Model id" className={`${field} font-data`} value={item.id} onChange={(e) => update(i, { ...item, id: e.target.value })} />
             {PRICE_FIELDS.map((key) => <input key={key} aria-label={PRICE_LABELS[key]} type="number" min={0} step="any" placeholder={inherited?.price?.[key] != null ? String(inherited.price[key]) : undefined} className={numField} value={item.price?.[key] ?? ''} onChange={(e) => updatePrice(i, key, e.target.value)} />)}
             <input aria-label="Context window" type="number" min={1} placeholder={inherited?.contextWindow != null ? String(inherited.contextWindow) : undefined} className={numField} value={item.contextWindow ?? ''} onChange={(e) => update(i, { ...item, contextWindow: e.target.value === '' ? undefined : Number(e.target.value) })} />
+            <input
+              type="checkbox"
+              aria-label={`Subagent only: ${item.id}`}
+              className="mx-auto size-4 accent-accent"
+              checked={item.subagentOnly === true}
+              onChange={(e) => update(i, withSubagentOnly(item, e.target.checked))}
+            />
             <div className="flex items-center justify-end gap-0.5">
               {modified && <button type="button" className={`${touchTargetInline} ${btnQuiet} px-1.5 text-label`} onClick={() => onChange(inherited === undefined ? items.filter((_, index) => index !== i) : items.map((current, index) => index === i ? inherited : current))}>Revert</button>}
               <button type="button" aria-label={`Remove ${item.id || 'model'}`} onClick={() => onChange(items.filter((_, index) => index !== i))} className={`${touchTarget} ${btnQuiet}`}>✕</button>
@@ -144,13 +157,15 @@ export function HarnessCard({
               value={harness.defaultModel}
               onChange={(e) => set('defaultModel', e.target.value)}
             >
-              {harness.models.map((m) => (
+              {selectableModels(harness).map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.id}
                 </option>
               ))}
-              {harness.defaultModel && !harness.models.some((model) => model.id === harness.defaultModel) && (
-                <option value={harness.defaultModel}>{harness.defaultModel} (not in models list)</option>
+              {harness.defaultModel && !selectableModels(harness).some((model) => model.id === harness.defaultModel) && (
+                isSubagentOnly(harness, harness.defaultModel)
+                  ? <option value={harness.defaultModel} disabled>{harness.defaultModel} (Subagent only)</option>
+                  : <option value={harness.defaultModel}>{harness.defaultModel} (not in models list)</option>
               )}
             </select>
             <FieldError message={fieldErrors[`${prefix}.defaultModel`]} />

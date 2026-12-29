@@ -33,11 +33,11 @@ describe('Harness settings permission mode', () => {
     expect(html).not.toContain('id="harness-antigravity-permission-mode"');
   });
 
-  it('ships Antigravity with agy acp and its 21 effort-suffixed Model ids', () => {
+  it('ships Antigravity with agy acp and its 21 selectable, effort-suffixed Model ids', () => {
     const { antigravity } = baselineConfig().harnesses;
 
     expect(antigravity).toMatchObject({ command: 'agy', args: ['acp'], defaultModel: 'gemini-4-neon-high', cacheWarmSeconds: 300 });
-    expect(antigravity.models.map((m) => m.id)).toEqual([
+    expect(antigravity.models.filter((m) => !m.subagentOnly).map((m) => m.id)).toEqual([
       'gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-neon-xhigh',
       'gemini-4-carbon-low', 'gemini-4-carbon-medium', 'gemini-4-carbon-high',
       'gemini-4-hydrogen-low', 'gemini-4-hydrogen-medium', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh',

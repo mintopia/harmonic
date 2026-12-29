@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { logger } from '../logger.js';
 import { forEachYielding } from '../reliability/yield.js';
 import { DomainError } from './errors.js';
-import { optionCodeProblems, parseWorkflow, targetProblems, type TargetCheck, WORKFLOW_NAME_PATTERN, type WorkflowSubject } from './workflow.js';
+import { type ModelChecks, parseWorkflow, stepModelProblems, targetProblems, type TargetCheck, WORKFLOW_NAME_PATTERN, type WorkflowSubject } from './workflow.js';
 
 export interface WorkflowEntry {
   readonly name: string;
@@ -16,8 +16,7 @@ export interface WorkflowEntry {
 export interface WorkflowLibraryOptions {
   /** `<name>@<version>` refs that Tickets currently pin; those versions are never pruned. */
   referencedVersions?: () => Promise<ReadonlySet<string>>;
-  /** True when a Model Option code is enabled in the global list or some Workspace. */
-  optionCodeUsable?: (code: string) => boolean | Promise<boolean>;
+  modelChecks?: ModelChecks;
   /** The `runs_on:` checks for workflow `name`; omitted means no target is checked. */
   targetCheck?: (name: string) => TargetCheck;
   /** Fault-injection seam; production always uses the filesystem rename. */
@@ -132,7 +131,7 @@ export class WorkflowLibrary {
   private queue: Promise<void> = Promise.resolve();
   private operator = new Map<string, WorkflowEntry>();
   private readonly referenced: () => Promise<ReadonlySet<string>>;
-  private readonly optionCodeUsable: ((code: string) => boolean | Promise<boolean>) | undefined;
+  private readonly modelChecks: ModelChecks | undefined;
   private readonly targetCheck: ((name: string) => TargetCheck) | undefined;
   private readonly rename: (from: string, to: string) => Promise<void>;
 
@@ -141,7 +140,7 @@ export class WorkflowLibrary {
     this.dir = dataDir === null ? null : join(dataDir, 'workflows');
     this.referenced = options.referencedVersions ?? (async () => new Set());
     this.rename = options.rename ?? rename;
-    this.optionCodeUsable = options.optionCodeUsable;
+    this.modelChecks = options.modelChecks;
     this.targetCheck = options.targetCheck;
     if (dataDir === null) this.operator = new Map(templateEntries().map((e) => [e.name, e]));
   }
@@ -268,7 +267,7 @@ export class WorkflowLibrary {
   private async saveNow(name: string, text: string): Promise<WorkflowEntry> {
     if (this.dir === null) throw new DomainError('forbidden', 'This workflow library has no storage');
     const def = parseWorkflow(text);
-    if (this.optionCodeUsable) await optionCodeProblems(text, this.optionCodeUsable);
+    if (this.modelChecks) await stepModelProblems(text, this.modelChecks);
     if (this.targetCheck) await targetProblems(text, this.targetCheck(name));
     if (def.name !== name) throw new DomainError('validation', `the workflow's name (${def.name}) must match ${name}`, [{ message: `name must be ${name}`, line: 1, column: 1 }]);
     const version = (await this.latestVersion(name)) + 1;

@@ -6,7 +6,7 @@ Date: 2026-12-29
 Current status (2026-12-29): Decisions 1 to 3 and 8 are implemented by #1065: the `antigravity`
 Harness, the per-spawn arguments hook that adds `--dangerously-skip-permissions` to
 unattended Attempts only, and the 21 priced Models. Decision 7 is implemented for
-local runs by #1069. Decisions 4 to 6 remain, as does Kubernetes support, which
+local runs by #1069. Decision 4 is implemented by #1067. Decisions 5 and 6 remain, as does Kubernetes support, which
 includes the pod credential in decision 7.
 
 ## Context
@@ -36,7 +36,11 @@ five differences that need a decision:
    default. The two Orchestrator models are left out because no published price
    was found. There is no runtime discovery.
 4. **A catalog entry can be marked Subagent only.** It is priced, hidden from
-   pickers, and rejected wherever a Model is chosen.
+   pickers, and rejected wherever a Model is chosen. `agy` 1.6.5 records
+   `gemini-3.5-flash-lite`, `gemini-4-hydrogen-tiered-high` and
+   `gemini-helium-tiered-xhigh` for its `flash_lite`, `flash` and `pro`
+   Subagent tiers. `gemini-4-hydrogen-tiered-xhigh` was the `pro` tier in
+   earlier sessions. The tiered ids are priced as their base models.
 5. **Usage and transcripts come from the native `transcript.jsonl` files**,
    Subagents included. The totals sent over ACP omit Subagent tokens.
 6. **A turn fails when its last message starts with `⚠ agent executor error:`

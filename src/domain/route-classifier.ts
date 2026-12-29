@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { AppConfig, ModelOption } from '../config.js';
 import type { WorkspaceRow } from '../db/schema.js';
 import type { CriticHarnessDrive } from '../verification/critic.js';
+import { modelChoiceRefusal } from './model-catalog.js';
 import { defaultRoute } from './routing.js';
 import { buildClassifierPrompt } from '../execution/prompt-assembly.js';
 import type { EnginePrompts } from './bundled-prompts.js';
@@ -144,6 +145,8 @@ export function createHarnessClassifierBackend(deps: {
         : defaultRoute(config, workspace, null);
       const harness = harnessConfig(config, harnessId);
       if (!harness) throw new Error(`Harness '${harnessId}' is not configured`);
+      const refusal = modelChoiceRefusal(config.harnesses, harnessId, model);
+      if (refusal) throw new Error(refusal);
       const cwd = await mkdtemp(join(tmpdir(), 'harmonic-route-classifier-'));
       try {
         const driven = await deps.drive.run({

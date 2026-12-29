@@ -97,6 +97,10 @@ harnesses:
       - { id: claude-sonnet-5-5-low, price: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }, contextWindow: 1000000 }
       - { id: claude-sonnet-5-5-medium, price: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }, contextWindow: 1000000 }
       - { id: claude-sonnet-5-5-high, price: { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }, contextWindow: 1000000 }
+      - { id: gemini-3.5-flash-lite, price: { input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0 }, contextWindow: 1048576, subagentOnly: true }
+      - { id: gemini-4-hydrogen-tiered-high, price: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.875 }, contextWindow: 1048576, subagentOnly: true }
+      - { id: gemini-4-hydrogen-tiered-xhigh, price: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.875 }, contextWindow: 1048576, subagentOnly: true }
+      - { id: gemini-helium-tiered-xhigh, price: { input: 1.5, output: 7.5, cacheRead: 0.075, cacheWrite: 1.875 }, contextWindow: 1048576, subagentOnly: true }
     defaultModel: gemini-4-neon-high
     cacheWarmSeconds: 300
 defaults:
