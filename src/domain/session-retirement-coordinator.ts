@@ -6,6 +6,7 @@ import { forEachYielding } from '../reliability/yield.js';
 import { startOperation } from '../telemetry/operations.js';
 import { logger } from '../logger.js';
 import { DomainError } from './errors.js';
+import { describeClones, WorktreeKeptError } from '../execution/unsaved-clones.js';
 import {
   decideRetirement,
   DEFAULT_RETENTION,
@@ -15,6 +16,9 @@ import {
 
 /** Removes a git worktree (`Git.removeWorktree`), injected. */
 export type RemoveWorktree = (repoDir: string, worktreePath: string) => Promise<void>;
+
+/** `kept` names the clones whose unsaved work held the worktree back; `error` is a failed removal. */
+export type RetiredWorktree = { worktree: string; error?: never; kept?: never } | { worktree: string; error: string; kept?: never } | { worktree: string; kept: string; error?: never };
 
 /** The settle-hook `AttemptSettleCoordinator` calls on every terminal Attempt disposition. */
 export interface SessionRetirementHook {
@@ -36,9 +40,8 @@ export class SessionRetirementCoordinator {
     private readonly removeWorktree: RemoveWorktree,
     private readonly config: RetentionConfig = DEFAULT_RETENTION,
     private readonly clock: () => number = Date.now,
-    /** Notified when a worktree removal is attempted; `error` set means it
-     * failed (the Session still retires). Records the `retired` event. */
-    private readonly onRetired?: (run: AttemptRow, info: { worktree: string; error?: string }) => void,
+    /** Notified when a worktree removal is attempted. The Session retires whatever the outcome. */
+    private readonly onRetired?: (run: AttemptRow, info: RetiredWorktree) => void,
   ) {}
 
   /**
@@ -96,9 +99,15 @@ export class SessionRetirementCoordinator {
       if (await this.hasActiveRun(session.id)) return;
       if (session.worktreePath && session.worktreeRepoDir) {
         const worktreePath = session.worktreePath;
-        let removeError: string | undefined;
+        const worktree = basename(worktreePath);
+        let outcome: RetiredWorktree = { worktree };
         await this.removeWorktree(session.worktreeRepoDir, worktreePath).catch((error) => {
-          removeError = error instanceof Error ? error.message : String(error);
+          if (error instanceof WorktreeKeptError) {
+            outcome = { worktree, kept: describeClones(error.clones) };
+            return;
+          }
+          const removeError = error instanceof Error ? error.message : String(error);
+          outcome = { worktree, error: removeError };
           logger.warn('session-retirement: failed to remove worktree, marking retired anyway', {
             sessionId: session.id,
             worktreePath,
@@ -106,7 +115,7 @@ export class SessionRetirementCoordinator {
           });
         });
         const run = (await this.runs.listForSession(session.id)).at(-1);
-        if (run) this.onRetired?.(run, { worktree: basename(worktreePath), ...(removeError !== undefined ? { error: removeError } : {}) });
+        if (run) this.onRetired?.(run, outcome);
       }
       await this.sessions.markRetired(session.id, now);
       retired++;

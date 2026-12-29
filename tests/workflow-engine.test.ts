@@ -815,6 +815,22 @@ describe('WorkflowEngine', () => {
       expect(completions).toBe(1);
     });
 
+    it('cleanup keeps a worktree holding a clone with an unpushed commit, and the Ticket still finishes', async () => {
+      const wt = join(dir, 'kept-wt');
+      git(repo, 'worktree', 'add', '-q', '-b', 'harmonic/task-9', wt);
+      const clone = join(wt, 'lib');
+      git(wt, 'clone', '-q', repo, clone);
+      writeFileSync(join(clone, 'work.txt'), 'work');
+      git(clone, 'add', 'work.txt');
+      git(clone, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '-m', 'work');
+      const oid = git(clone, 'rev-parse', 'HEAD');
+      const { task, run } = await startTask(`name: flow\ndescription: test\nsteps:\n${inBlock('  - id: ok\n    run: "true"\n')}cleanup:\n  - id: tidy\n    uses: cleanup\n`);
+      await engine({ cwdFor: () => wt }).run(task, { ...run, branch: 'harmonic/task-9', baseBranch: 'main' });
+      expect(git(clone, 'cat-file', '-t', oid)).toBe('commit');
+      expect((await stepRows(task.id)).at(-1)).toMatchObject({ outcome: 'pass', summary: expect.stringContaining('lib (1 unpushed commit)') });
+      expect(completions).toBe(1);
+    });
+
     it('close-ticket and comment call the tracker with interpolated text', async () => {
       const calls: string[] = [];
       const { task, run } = await startTask(

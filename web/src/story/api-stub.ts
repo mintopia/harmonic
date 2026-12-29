@@ -233,8 +233,9 @@ const fsListing = (path?: string): FsListing => ({
 });
 
 const worktreeFixtures: WorktreeInventoryEntry[] = [
-  { id: 'wt-1', workspaceId: 1, path: '/home/workspace/.harmonic-worktrees/task-172', branch: 'harmonic/task-172', subject: { kind: 'task', taskId: 172, title: f.task.summary }, sizeBytes: 84_000_000, dirty: false, changeCount: 0, state: 'Active' },
-  { id: 'wt-2', workspaceId: 1, path: '/home/workspace/.harmonic-worktrees/epic-166', branch: 'epic/166', subject: { kind: 'epic', epicRef: '166', title: f.epic.title }, sizeBytes: 92_000_000, dirty: true, changeCount: 4, state: 'Dirty' },
+  { id: 'wt-1', workspaceId: 1, path: '/home/workspace/.harmonic-worktrees/task-172', branch: 'harmonic/task-172', subject: { kind: 'task', taskId: 172, title: f.task.summary }, sizeBytes: 84_000_000, dirty: false, changeCount: 0, unsavedClones: [], state: 'Active' },
+  { id: 'wt-2', workspaceId: 1, path: '/home/workspace/.harmonic-worktrees/epic-166', branch: 'epic/166', subject: { kind: 'epic', epicRef: '166', title: f.epic.title }, sizeBytes: 92_000_000, dirty: true, changeCount: 4, unsavedClones: [], state: 'Dirty' },
+  { id: 'wt-3', workspaceId: 1, path: '/home/workspace/.harmonic-worktrees/task-168', branch: 'harmonic/task-168', subject: { kind: 'task', taskId: 168, title: f.task.summary }, sizeBytes: 71_000_000, dirty: false, changeCount: 0, unsavedClones: [{ path: 'vendor/lib', reason: '1 unpushed commit' }], state: 'Stale' },
 ];
 
 const channelFixtures: Channel[] = [
@@ -523,8 +524,8 @@ export const api: typeof RealApi = {
   gitFileDiff: (_workspaceId: number, _path: string) => ok({ file: (f.diffFiles[0] as DiffFile | undefined) ?? null }),
   worktrees: (_opts?: { workspaceId?: number; limit?: number; offset?: number }) =>
     ok({ worktrees: worktreeFixtures, total: worktreeFixtures.length, reconciledAt: Date.now() }),
-  dirtyWorktreeFiles: (_id: string, _workspaceId?: number) => ok({ files: ['src/config.ts'] }),
-  cleanupWorktree: (_id: string, _workspaceId?: number) => ok({ removed: true }),
+  dirtyWorktreeFiles: (_id: string, _workspaceId?: number) => ok({ files: ['src/config.ts'], clones: [] }),
+  cleanupWorktree: (_id: string, _options?: { workspaceId?: number; discardClones?: boolean }) => ok({ removed: true }),
   reconcileWorktrees: (_workspaceId?: number) => ok({ removed: 0, recreated: 0, flagged: 0 }),
   workspaces: () => ok({ workspaces: f.workspaces, total: f.workspaces.length }),
   createWorkspace: (_input: { name: string; workingDir: string }) => ok(workspaceFixture),

@@ -6,6 +6,7 @@ import { bestEffort, reportFailure } from '../error-handling.js';
 import { safeSegment } from '../archive/task-archive.js';
 import { integrationBranchName } from './epic-coordinator.js';
 import { Git } from './git.js';
+import { WorktreeKeptError } from './unsaved-clones.js';
 
 /**
  * Owns the deterministic `epic-<workspace>-<ref>` worktree checkouts of an
@@ -37,7 +38,10 @@ export class EpicWorktreePool {
         level: 'debug',
         context: { workspaceId: this.deps.workspaceId, epicRef, path },
       });
-      await Git.removeWorktree(repoDir, path).catch(() => rmSync(path, { recursive: true, force: true }));
+      await Git.removeWorktree(repoDir, path).catch((error: unknown) => {
+        if (error instanceof WorktreeKeptError) throw error;
+        rmSync(path, { recursive: true, force: true });
+      });
       await Git.addWorktreeCheckout(repoDir, path, integrationBranchName(epicRef));
     }
     this.paths.set(epicRef, path);

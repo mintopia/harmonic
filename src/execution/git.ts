@@ -10,6 +10,7 @@ import { forEachYielding } from '../reliability/yield.js';
 import { logger } from '../logger.js';
 import { GitError } from '../domain/errors.js';
 import { errorMessage } from '../error-handling.js';
+import { findUnsavedClones, WorktreeKeptError } from './unsaved-clones.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -165,6 +166,16 @@ function canonicalPath(path: string): string {
     const parent = dirname(path);
     return parent === path ? path : join(canonicalPath(parent), basename(path));
   }
+}
+
+export interface RemoveWorktreeOptions {
+  /** Remove clones inside the worktree even if their work exists nowhere else. */
+  discardClones?: boolean;
+}
+
+async function assertNoUnsavedClones(worktreePath: string): Promise<void> {
+  const clones = await findUnsavedClones(worktreePath, git);
+  if (clones.length > 0) throw new WorktreeKeptError(worktreePath, clones);
 }
 
 export const Git = {
@@ -332,8 +343,12 @@ export const Git = {
   addWorktreeCheckout: (dir: string, worktreePath: string, branch: string) =>
     withRepoLock(dir, () => git(dir, 'worktree', 'add', worktreePath, branch)),
 
-  removeWorktree: (dir: string, worktreePath: string) =>
+  unsavedClones: (worktreePath: string) => findUnsavedClones(worktreePath, git),
+
+  /** Rejects with {@link WorktreeKeptError} when a clone inside holds unsaved work, unless `discardClones`. */
+  removeWorktree: (dir: string, worktreePath: string, { discardClones = false }: RemoveWorktreeOptions = {}): Promise<void> =>
     withRepoLock(dir, async () => {
+      if (!discardClones) await assertNoUnsavedClones(worktreePath);
       await git(dir, 'worktree', 'remove', '--force', worktreePath);
       // `git worktree remove` drops a worktree whose registration git considers
       // broken while leaving its directory behind.
@@ -368,10 +383,12 @@ export const Git = {
    * Clear a worktree directory that is no longer a live git worktree — present
    * on disk but deregistered — so the path is free for a fresh
    * {@link addWorktree}. `worktree remove` can't do this: git refuses to act on
-   * a path it no longer tracks.
+   * a path it no longer tracks. Rejects with {@link WorktreeKeptError} when a
+   * clone inside holds unsaved work.
    */
   discardOrphanWorktree: (dir: string, worktreePath: string) =>
     withRepoLock(dir, async () => {
+      await assertNoUnsavedClones(worktreePath);
       rmSync(worktreePath, { recursive: true, force: true });
       await git(dir, 'worktree', 'prune');
     }),
@@ -380,13 +397,16 @@ export const Git = {
    * Remove an orphaned worktree and the branch that was checked out there as
    * one repository-locked operation. `worktree remove` must happen first:
    * Git refuses to delete a branch while a worktree still checks it out.
+   * Rejects with {@link WorktreeKeptError} when a clone inside holds unsaved
+   * work, unless `discardClones`.
    */
   removeWorktreeAndDeleteBranch: (
     dir: string,
     worktreePath: string,
     branch: string | null,
     beforeRemove: () => Promise<boolean>,
-  ) =>
+    { discardClones = false }: RemoveWorktreeOptions = {},
+  ): Promise<boolean> =>
     withRepoLock(dir, async () => {
       const removeWorktreeIfRegistered = async (): Promise<void> => {
         const target = canonicalPath(worktreePath);
@@ -395,6 +415,7 @@ export const Git = {
         else await git(dir, 'worktree', 'prune');
       };
       if (!(await beforeRemove())) return false;
+      if (!discardClones) await assertNoUnsavedClones(worktreePath);
       await removeWorktreeIfRegistered();
       if (branch?.startsWith('harmonic/') && (await Git.branchExists(dir, branch))) await gitRefWrite(dir, 'branch', '-D', branch);
       return true;

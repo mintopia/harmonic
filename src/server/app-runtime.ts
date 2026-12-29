@@ -93,7 +93,8 @@ function createLifecycleTracking(
         .then(() => dropIndexForPath(worktreePath)),
     undefined,
     undefined,
-    (run, info) => recordAttemptLifecycleBestEffort(run, { event: 'retired', worktree: info.worktree, ...(info.error !== undefined ? { error: info.error } : {}) }),
+    (run, { kept, ...info }) =>
+      recordAttemptLifecycleBestEffort(run, kept === undefined ? { event: 'retired', ...info } : { event: 'worktree-kept', worktree: info.worktree, reason: kept }),
   );
   const drainRetirement = singleFlight(() => sessionRetirement.drain());
   const branchRetirement = new BranchRetirementCoordinator(attempts, tasks, Git, logger.error, (attemptId, payload) =>

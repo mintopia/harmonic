@@ -259,7 +259,7 @@ export function OperationsPage({ workspaceId = null, scheduledJobs, spanTree, ta
       ),
     ),
     confirmation && createElement(CleanupDialog, {
-      worktree: confirmation.worktree, files: confirmation.files, error, busy: busyId === confirmation.worktree.id,
+      worktree: confirmation.worktree, unsaved: confirmation.unsaved, error, busy: busyId === confirmation.worktree.id,
       onClose: inventory.dismissConfirmation, onConfirm: inventory.confirmCleanup,
     }),
   );

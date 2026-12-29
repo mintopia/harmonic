@@ -318,6 +318,13 @@ export const scheduledJobSchema = z
   })
   .meta({ id: 'ScheduledJob' });
 
+export const unsavedCloneSchema = z
+  .object({
+    path: z.string().meta({ example: 'vendor/lib' }),
+    reason: z.string().meta({ example: '1 unpushed commit' }),
+  })
+  .meta({ id: 'UnsavedClone' });
+
 export const worktreeInventorySchema = z
   .object({
     id: z.string().meta({ example: 'WzEsIi9kYXRhL3dvcmt0cmVlcy90YXNrLTQyIl0' }),
@@ -331,6 +338,7 @@ export const worktreeInventorySchema = z
     sizeBytes: z.number().int().nonnegative().nullable().meta({ example: 1048576 }),
     dirty: z.boolean().nullable().meta({ example: false }),
     changeCount: z.number().int().nonnegative().nullable().meta({ example: 3 }),
+    unsavedClones: z.array(unsavedCloneSchema).readonly(),
     state: z.enum(['Active', 'Stale', 'Dirty', 'Unreadable', 'Orphan', 'Missing']).meta({ example: 'Active' }),
   })
   .meta({ id: 'WorktreeInventoryEntry' });

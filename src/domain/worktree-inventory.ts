@@ -4,6 +4,7 @@ import { forEachYielding } from '../reliability/yield.js';
 import type { TaskOrigin, TaskState } from '../db/schema.js';
 import { GitError } from './errors.js';
 import { isEphemeralMergeWorktree } from '../execution/ephemeral-merge-worktree.js';
+import type { UnsavedClone } from '../execution/unsaved-clones.js';
 import type { WorktreeRecord } from './worktree-reconciler.js';
 
 export type WorktreeState = 'Active' | 'Stale' | 'Dirty' | 'Unreadable' | 'Orphan' | 'Missing';
@@ -20,6 +21,8 @@ export interface WorktreeInventoryEntry {
   sizeBytes: number | null;
   dirty: boolean | null;
   changeCount: number | null;
+  /** Clones inside the worktree whose work only force-cleanup may discard. */
+  unsavedClones: readonly UnsavedClone[];
   state: WorktreeState;
 }
 
@@ -48,6 +51,7 @@ export interface WorktreeInventoryRepository {
   isValidWorktree(repoDir: string, worktreePath: string): Promise<boolean>;
   pathExists(path: string): Promise<boolean>;
   worktreeSize(path: string): Promise<number | null>;
+  unsavedClones(path: string): Promise<readonly UnsavedClone[]>;
 }
 
 type WorkspaceSource = () => Promise<readonly InventoryWorkspace[]>;
@@ -127,6 +131,7 @@ export class WorktreeInventory {
           sizeBytes: null,
           dirty: null,
           changeCount: null,
+          unsavedClones: [],
           state: 'Missing',
         });
       });
@@ -145,16 +150,20 @@ export class WorktreeInventory {
     try {
       if (!(await this.git.isValidWorktree(workspace.workingDir, path))) {
         if (!(await this.git.pathExists(path))) {
-          return { workspaceId: workspace.id, path, branch: worktree.branch, subject, sizeBytes: null, dirty: null, changeCount: null, state: 'Missing' };
+          return { workspaceId: workspace.id, path, branch: worktree.branch, subject, sizeBytes: null, dirty: null, changeCount: null, unsavedClones: [], state: 'Missing' };
         }
-        return { workspaceId: workspace.id, path, branch: worktree.branch, subject, sizeBytes: null, dirty: null, changeCount: null, state: 'Unreadable' };
+        return { workspaceId: workspace.id, path, branch: worktree.branch, subject, sizeBytes: null, dirty: null, changeCount: null, unsavedClones: await this.git.unsavedClones(path), state: 'Unreadable' };
       }
-      const [sizeBytes, changeCount] = await Promise.all([this.git.worktreeSize(path).catch(() => null), this.git.changeCount(path)]);
+      const [sizeBytes, changeCount, unsavedClones] = await Promise.all([
+        this.git.worktreeSize(path).catch(() => null),
+        this.git.changeCount(path),
+        this.git.unsavedClones(path),
+      ]);
       const dirty = changeCount > 0;
       const state: WorktreeState = !task ? 'Orphan' : terminalStates.has(task.state) ? 'Stale' : dirty ? 'Dirty' : 'Active';
-      return { workspaceId: workspace.id, path, branch: worktree.branch, subject, sizeBytes, dirty, changeCount, state };
+      return { workspaceId: workspace.id, path, branch: worktree.branch, subject, sizeBytes, dirty, changeCount, unsavedClones, state };
     } catch {
-      return { workspaceId: workspace.id, path, branch: worktree.branch, subject, sizeBytes: null, dirty: null, changeCount: null, state: 'Unreadable' };
+      return { workspaceId: workspace.id, path, branch: worktree.branch, subject, sizeBytes: null, dirty: null, changeCount: null, unsavedClones: [], state: 'Unreadable' };
     }
   }
 }
