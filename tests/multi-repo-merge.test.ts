@@ -35,6 +35,7 @@ describe('mergeTicket across the repos a Task spans (#1053)', () => {
   let api: string;
   let web: string;
   let steps: RecordedStep[];
+  let syncErrors: string[];
   let turns: string[];
   let resolveTurn: (cwd: string) => void;
   let recordedMerges: Map<string, string>;
@@ -63,8 +64,9 @@ describe('mergeTicket across the repos a Task spans (#1053)', () => {
       prompts: bundledEnginePrompts,
       attempts: {
         latestMergeOidByRepoPath: async () => recordedMerges,
-        appendEvent: async (_id: number, { payload }: { payload: { event: string; repo: string; step: { step: string; mergeOid: string } } }) => {
+        appendEvent: async (_id: number, { payload }: { payload: { event: string; repo: string; step: { step: string; mergeOid: string; error?: string } } }) => {
           if (payload.event === 'merge-step') steps.push({ repo: payload.repo, step: payload.step.step });
+          if (payload.event === 'merge-step' && payload.step.step === 'checkout-synced' && payload.step.error) syncErrors.push(payload.step.error);
           if (payload.event === 'merge-step' && payload.step.step === 'merged') recordedMerges.set(payload.repo, payload.step.mergeOid);
           return {};
         },
@@ -100,6 +102,7 @@ describe('mergeTicket across the repos a Task spans (#1053)', () => {
     for (const dir of [home, api, web]) git(dir, 'branch', BRANCH);
     steps = [];
     recordedMerges = new Map();
+    syncErrors = [];
     turns = [];
     resolveTurn = () => undefined;
   });
@@ -305,6 +308,7 @@ describe('mergeTicket across the repos a Task spans (#1053)', () => {
 
     expect(git(api, 'show', 'trunk:api.txt')).toBe('api');
     expect(stepsOf('.')).toEqual(['checkout-synced']);
+    expect(syncErrors).toEqual([expect.stringContaining('index file')]);
   });
 
   it('names a Child Repo that is missing at merge time, and publishes nothing', async () => {
