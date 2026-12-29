@@ -167,6 +167,7 @@ describe('Auto-Runner operations (issue #289)', () => {
         const run = spans.find((span) => span.name === 'harmonic.attempt' && span.attributes['task.id'] === task.id);
         expect(pick).toBeDefined();
         expect(run).toBeDefined();
+        expect(spans.some((span) => span.spanContext().spanId === pick?.parentSpanContext?.spanId)).toBe(true);
       });
 
       const spans = exporter.getFinishedSpans();
