@@ -854,8 +854,8 @@ export class EpicLifecycle {
 
   private async syncMemberBases(epic: DerivedEpic, byRef: ReadonlyMap<TrackerRef, TaskRow>, defaultBranch: string): Promise<void> {
     const branch = integrationBranchName(epic.ref);
-    const readyWorktreeRefs = epic.ready.filter((ref) => byRef.get(ref)?.isolationMode === 'worktree');
-    if (readyWorktreeRefs.length > 0) await this.cutAndAssignBranch(epic, readyWorktreeRefs, byRef, defaultBranch);
+    const unfinishedReadyWorktreeRefs = epic.ready.filter((ref) => byRef.get(ref)?.isolationMode === 'worktree' && reduceMemberState(byRef.get(ref)) !== 'completed');
+    if (unfinishedReadyWorktreeRefs.length > 0) await this.cutAndAssignBranch(epic, unfinishedReadyWorktreeRefs, byRef, defaultBranch);
     else if (epic.members.some((ref) => reduceMemberState(byRef.get(ref)) !== 'completed')) await this.cutLateChildBranches(epic.ref, branch);
     for (const memberRef of epic.members) {
       const task = byRef.get(memberRef);

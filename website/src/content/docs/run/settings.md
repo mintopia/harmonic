@@ -208,6 +208,9 @@ is on by default; switch one off and save to leave it out. Submodules, linked
 worktrees and `node_modules` are not listed. The list is hidden when there are
 none.
 
+For setup, and for what a ticket does across several repos, see
+[Home Repos](/work/home-repos/).
+
 Each usable row also shows the forge detected from that repo's `origin`, or
 "None detected from the origin remote". Use the select below it to pick a
 different forge for that repo, or **Detected from origin** to go back. A
