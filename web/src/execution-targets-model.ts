@@ -1,6 +1,7 @@
+import type { HarnessId } from '../../src/domain/harness.js';
+import { providerLabel } from './components/TaskIdentity.js';
 import type {
   ConnectionTestRequest,
-  CredentialHarness,
   TargetCredential,
   ConnectionTestResult,
   DeletionImpact,
@@ -347,10 +348,8 @@ export function workspaceRows(items: WorkspaceTargetItem[], override: string[] |
 
 export const CLAUDE_TOKEN_COMMAND = 'claude setup-token';
 
-const HARNESS_LABELS: Record<CredentialHarness, string> = { claude: 'Claude', codex: 'Codex', copilot: 'Copilot', opencode: 'OpenCode' };
-
 export interface CredentialRowView {
-  harness: CredentialHarness;
+  harness: HarnessId;
   label: string;
   set: boolean;
   pillLabel: 'set' | 'not set';
@@ -364,7 +363,7 @@ export interface CredentialRowView {
 }
 
 export function credentialRowView(credential: TargetCredential): CredentialRowView {
-  const label = HARNESS_LABELS[credential.harness];
+  const label = providerLabel(credential.harness);
   const subscription = credential.kind === 'oauth-token';
   const kindLabel = credential.harness === 'claude' && subscription ? 'Claude subscription · OAuth token' : subscription ? 'OAuth token' : 'API key';
   const note = credential.set
@@ -399,7 +398,7 @@ export interface CredentialPanelCopy {
 }
 
 export function credentialPanelCopy(credential: TargetCredential): CredentialPanelCopy {
-  const label = HARNESS_LABELS[credential.harness];
+  const label = providerLabel(credential.harness);
   const claude = credential.harness === 'claude' && credential.kind === 'oauth-token';
   const noun = claude ? 'token' : 'API key';
   return {

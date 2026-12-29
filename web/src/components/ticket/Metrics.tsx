@@ -6,8 +6,8 @@ import { sumCosts } from '../../activity-model';
 import { codeChip } from '../../ui';
 import { Icon } from '../Icon';
 import { Fact } from '../Fact';
-import { formatModelLabel } from '../TaskIdentity';
-import { harnessLabel, pullRequestLink } from '../../task-detail-model';
+import { formatModelLabel, providerLabel } from '../TaskIdentity';
+import { pullRequestLink } from '../../task-detail-model';
 import { wallClockRemaining } from '../../wall-clock-model';
 import { parseWorkflowRef, snapshotNote } from '../../workflow-ref-model';
 
@@ -187,7 +187,7 @@ function ClassifierNote({ task, classifier, attempts }: { task: Task; classifier
         <span className="rounded-full bg-raised px-[7px] py-px text-[10px] font-semibold uppercase tracking-[0.03em] text-muted">abstained</span>
         <span className="text-small text-muted">
           {' '}
-          — Route Classifier abstained{classifier.reason ? ` (${classifier.reason})` : ''}; used Workspace default {harnessLabel(task.harness)} {formatModelLabel(task.model)}.
+          — Route Classifier abstained{classifier.reason ? ` (${classifier.reason})` : ''}; used Workspace default {providerLabel(task.harness)} {formatModelLabel(task.model)}.
         </span>
       </>
     );
@@ -213,7 +213,7 @@ function ClassifierNote({ task, classifier, attempts }: { task: Task; classifier
               <p className="text-small text-ink">
                 <code className={`${codeChip} bg-tool-tint text-tool`}>{classifier.optionId}</code>
                 {classifier.position !== null && classifier.optionCount !== null && ` · option ${classifier.position} of ${classifier.optionCount}`} ·{' '}
-                {harnessLabel(task.harness)} <span className="text-muted">{formatModelLabel(task.model)}</span>
+                {providerLabel(task.harness)} <span className="text-muted">{formatModelLabel(task.model)}</span>
               </p>
             </div>
           )}
@@ -246,7 +246,7 @@ export function AgentFact({ task, attempts = [] }: { task: Task; attempts?: Atte
           <span className="text-muted">Not started</span>
         ) : (
           <>
-            {harnessLabel(task.harness)} · <span className="text-muted">{formatModelLabel(task.model)}</span>
+            {providerLabel(task.harness)} · <span className="text-muted">{formatModelLabel(task.model)}</span>
           </>
         )}
         {task.routing && <RoutedByNote routing={task.routing} />}

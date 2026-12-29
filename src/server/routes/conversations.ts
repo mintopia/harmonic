@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import type { App } from '../app.js';
-import { HARNESS_IDS } from '../../config.js';
+import { HARNESS_IDS } from '../../domain/harness.js';
 import { CONVERSATION_PERMISSION_MODES, CONVERSATION_STATES } from '../../db/schema.js';
 import { resolveScoped } from '../../domain/setting-override.js';
 import { DomainError } from '../../domain/errors.js';

@@ -1,11 +1,11 @@
 import type { Attempt } from '../../types';
-import { harnessLabel, type ContentSelection } from '../../task-detail-model';
+import { type ContentSelection } from '../../task-detail-model';
 import { attemptTone } from '../../attempt-timeline-model';
 import { publishWord } from '../../attempt-rail-model';
 import { railSectionHead, railSectionCount, railNavButton, railNavSelected, railNavIdle, codeChip } from '../../ui';
 import { formatCost } from '../../cost';
 import { Icon } from '../Icon';
-import { formatModelLabel } from '../TaskIdentity';
+import { formatModelLabel, providerLabel } from '../TaskIdentity';
 import { NAV_DOT, NAV_WORD } from './shared';
 
 export function AttemptsNav({
@@ -65,7 +65,7 @@ function AttemptRoute({ attempt, harnessChanged }: { attempt: Attempt; harnessCh
     <span className="block basis-full pl-[18px] text-small text-muted">
       {attempt.harness && (
         <span className="block">
-          {harnessLabel(attempt.harness)} · {formatModelLabel(attempt.model ?? '')}
+          {providerLabel(attempt.harness)} · {formatModelLabel(attempt.model ?? '')}
           {classifier?.optionId && <code className={`${codeChip} ml-1.5 bg-tool-tint text-tool`}>{classifier.optionId}</code>}
         </span>
       )}

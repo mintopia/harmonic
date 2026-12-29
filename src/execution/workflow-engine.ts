@@ -3,7 +3,8 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AcpInitializeResult } from '../acp/driver.js';
-import type { AppConfig, HarnessConfig, HarnessId, VerificationCommand } from '../config.js';
+import type { AppConfig, HarnessConfig, VerificationCommand } from '../config.js';
+import { isHarnessId } from '../domain/harness.js';
 import type { AttemptRow, TaskOrigin, TaskRow, WorkflowStepOutcome } from '../db/schema.js';
 import type { TrackerRef } from '../tracker/adapter.js';
 import type { VarRecord } from '../domain/workflow-vars.js';
@@ -669,7 +670,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
   }
 
   private missingCredential(pod: PodSession | undefined, target: string | undefined, harness: string): StepResult | undefined {
-    const required = Object.hasOwn(HARNESS_CREDENTIALS, harness) ? HARNESS_CREDENTIALS[harness as HarnessId] : undefined;
+    const required = isHarnessId(harness) ? HARNESS_CREDENTIALS[harness] : undefined;
     if (!pod || !required || pod.hasCredential(required.envName)) return undefined;
     const label = `${harness.charAt(0).toUpperCase()}${harness.slice(1)}`;
     const summary = `Target ${target} has no credential for Harness ${label}. Add one in Execution Targets \u203a ${target} \u203a Credentials, or change the Step's Harness. Harmonic never falls back to local.`;

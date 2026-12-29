@@ -300,6 +300,11 @@ describe('resolveActivityTab', () => {
 });
 
 describe('agentCards', () => {
+  it('labels an OpenCode participant with its display name', () => {
+    const [card] = agentCards(thread('x', { participants: [participant(1, { harness: 'opencode' })] }));
+    expect(card!.harnessLabel).toBe('OpenCode');
+  });
+
   it('marks the cap rose only at sends >= cap and carries the meter ratio', () => {
     const t = thread('x', { participants: [participant(1, { sends: 7, sendCap: 10 }), participant(2, { sends: 10, sendCap: 10 }), participant(3, { sends: 12, sendCap: 10 })] });
     const [under, at_cap, over] = agentCards(t);

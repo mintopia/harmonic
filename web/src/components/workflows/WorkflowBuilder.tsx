@@ -3,7 +3,9 @@ import { DndContext, MeasuringStrategy, PointerSensor, pointerWithin, useDraggab
 import { api } from '../../api';
 import type { ModelOption } from '../../types';
 import { useAsyncResource } from '../../useAsyncResource';
+import { HARNESS_IDS, isHarnessId } from '../../../../src/domain/harness.js';
 import { WORKFLOW_ACTIONS } from '../../../../src/domain/workflow.js';
+import { providerLabel } from '../TaskIdentity';
 import { field, labelType, selectField } from '../../ui';
 import { messageParts, type WorkflowEditorIssue } from '../../workflow-editor-model';
 import {
@@ -26,7 +28,6 @@ import {
 
 type DragItem = { source: 'palette'; item: PaletteItem } | { source: 'block'; node: BuilderNode };
 
-const HARNESSES = ['claude', 'codex', 'copilot'];
 const slotId = (container: BuilderPath, index: number) => `slot|${JSON.stringify(container)}|${index}`;
 
 const kindOf = (item: DragItem): 'step' | 'parallel' | 'attempts' => {
@@ -125,7 +126,7 @@ function stepDetail(step: BuilderStep): string {
   if (step.prompt !== undefined) parts.push(step.uses === 'critic' ? '' : `prompt ${step.prompt}`);
   if (step.run !== undefined) parts.push(step.run);
   if (step.option !== undefined) parts.push(`option ${step.option}`);
-  if (step.harness !== undefined) parts.push([step.harness, step.model].filter(Boolean).join(' · '));
+  if (step.harness !== undefined) parts.push([providerLabel(step.harness), step.model].filter(Boolean).join(' · '));
   if (step.condition !== undefined) parts.push(`if: ${step.condition}`);
   return parts.filter(Boolean).join('  ');
 }
@@ -166,7 +167,7 @@ function StepForm({ step, ctx }: { step: BuilderStep; ctx: Ctx }) {
   const isRun = step.run !== undefined && step.uses === undefined;
   const prompts = step.prompt !== undefined && !ctx.prompts.includes(step.prompt) ? [...ctx.prompts, step.prompt] : ctx.prompts;
   const modelOptions = step.option !== undefined && !ctx.modelOptions.some((o) => o.id === step.option) ? [...ctx.modelOptions, { id: step.option, harness: '', model: '', description: 'not defined' }] : ctx.modelOptions;
-  const harnesses = step.harness !== undefined && !HARNESSES.includes(step.harness) ? [...HARNESSES, step.harness] : HARNESSES;
+  const harnesses = step.harness !== undefined && !isHarnessId(step.harness) ? [...HARNESS_IDS, step.harness] : HARNESS_IDS;
   return (
     <div className="mt-2 border-t border-hairline pt-1">
       <Labelled label="Step ID">
@@ -194,7 +195,7 @@ function StepForm({ step, ctx }: { step: BuilderStep; ctx: Ctx }) {
               {modelOptions.map((o) => (
                 <option key={o.id} value={o.id}>
                   {o.id}
-                  {o.harness ? ` · ${o.harness} · ${o.model}` : ''}
+                  {o.harness ? ` · ${providerLabel(o.harness)} · ${o.model}` : ''}
                 </option>
               ))}
             </select>
@@ -204,7 +205,7 @@ function StepForm({ step, ctx }: { step: BuilderStep; ctx: Ctx }) {
               <option value="">Default</option>
               {harnesses.map((h) => (
                 <option key={h} value={h}>
-                  {h}
+                  {providerLabel(h)}
                 </option>
               ))}
             </select>

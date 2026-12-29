@@ -1,7 +1,6 @@
 import type { TicketTimelineEvent } from './types.js';
 import { exportFactRows } from './task-export-model.js';
-import { formatModelLabel } from './components/TaskIdentity.js';
-import { harnessLabel } from './task-detail-model.js';
+import { formatModelLabel, providerLabel } from './components/TaskIdentity.js';
 import { mergeStepRow, type MergeStepEvent } from './merge-progress-model.js';
 import { epicLabel, issueRef, taskKey, taskLabel } from './id-format.js';
 
@@ -170,7 +169,7 @@ function lifecycleRow(payload: Record<string, unknown> | null): RowCore {
         const route = record(value);
         const harness = text(route?.harness);
         const model = text(route?.model);
-        return harness ? (model ? `${harnessLabel(harness)} ${formatModelLabel(model)}` : harnessLabel(harness)) : 'default';
+        return harness ? (model ? `${providerLabel(harness)} ${formatModelLabel(model)}` : providerLabel(harness)) : 'default';
       };
       const label = text(payload?.label);
       const session = payload?.sessionKept === true ? 'warm Session kept' : 'fresh Session started';
@@ -286,7 +285,7 @@ function agentMessageRow(data: Record<string, unknown> | null): Omit<LifecycleTi
   const sent = text(data?.direction) === 'sent';
   const peerId = num(data?.peerTaskId);
   const harness = text(data?.peerHarness);
-  const peer = `${sent ? 'to' : 'from'} ${peerId !== null ? taskKey(peerId) : 'a Task'}${harness ? ` · ${harnessLabel(harness)}` : ''}`;
+  const peer = `${sent ? 'to' : 'from'} ${peerId !== null ? taskKey(peerId) : 'a Task'}${harness ? ` · ${providerLabel(harness)}` : ''}`;
   const receipt = RECEIPT_PILL[text(data?.receipt) ?? ''] ?? { label: text(data?.receipt) ?? 'unknown', tone: 'ready' as const };
   const workspaceId = num(data?.workspaceId);
   const thread = text(data?.threadId);

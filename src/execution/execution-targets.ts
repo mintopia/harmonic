@@ -5,7 +5,7 @@ import { isUniqueViolation } from '../db/errors.js';
 import { EXECUTION_TARGET_AUTH_METHODS, executionTargets, type ExecutionTargetRow } from '../db/schema.js';
 import { DomainError } from '../domain/errors.js';
 import type { WorkspaceService } from '../domain/workspaces.js';
-import { HARNESS_IDS, type HarnessId } from '../config.js';
+import { HARNESS_IDS, type HarnessId } from '../domain/harness.js';
 import { forEachYielding } from '../reliability/yield.js';
 import { RepositoryPassService, signingKeySecretName, type ProxyKeyCheck } from '../repository-proxy/pass-service.js';
 import type { GlobalSecretService } from '../secrets/global-secret-service.js';

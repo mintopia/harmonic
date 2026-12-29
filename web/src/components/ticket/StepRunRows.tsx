@@ -4,7 +4,7 @@ import { useLiveEffect } from '../../useLiveEffect';
 import type { AttemptLogEvent, AttemptSummary, GuardrailEvent, StepRun, TaskExecution, WorkflowStepsResponse } from '../../types';
 import { checkpointView, stepTarget } from '../../step-target-model';
 import { criticVerdictWord, defaultOpenKey, eventsForStepRun, iconKind, isFailed, passTone, rowSummary, stepRunElapsedMs, type IconKind, type PassTone, type StepRowModel } from '../../step-run-model';
-import { harnessLabel } from '../../task-detail-model';
+import { providerLabel } from '../TaskIdentity';
 import { promptSentCount, stepRunPromptLocator } from '../../resolved-prompt-model';
 import { useTurnPrompts } from './useTurnPrompts';
 import { GuardrailAlert } from './ChangesPane';
@@ -142,7 +142,7 @@ export interface StepRunContext {
 }
 
 function transcriptIdentity(step: StepRun, ctx: StepRunContext) {
-  return { model: step.model ?? ctx.primaryModel, agent: step.harness ? harnessLabel(step.harness) : ctx.agent };
+  return { model: step.model ?? ctx.primaryModel, agent: step.harness ? providerLabel(step.harness) : ctx.agent };
 }
 
 function AgentBody({ step, ctx }: { step: StepRun; ctx: StepRunContext }) {

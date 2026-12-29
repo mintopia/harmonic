@@ -5,6 +5,7 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { z } from 'zod';
+import { HARNESS_IDS } from './domain/harness.js';
 import { isModelPriced, pricesForHarness } from './domain/pricing.js';
 import { unconfiguredHarnessReason } from './domain/route.js';
 import { routingLabelIssueMessage, routingLabelIssues, workflowLabelIssues } from './domain/setting-override.js';
@@ -13,9 +14,6 @@ export const excludedDirectorySchema = z.string().min(1).refine(
   (path) => path === path.split('/').filter(Boolean).join('/') && !path.includes('\\') && !path.split('/').includes('.') && !path.split('/').includes('..'),
   'excluded directory must be a canonical relative path within the workspace',
 );
-
-export const HARNESS_IDS = ['claude', 'codex', 'copilot', 'opencode'] as const;
-export type HarnessId = (typeof HARNESS_IDS)[number];
 
 export const ISOLATION_MODES = ['direct', 'worktree'] as const;
 export type IsolationMode = (typeof ISOLATION_MODES)[number];

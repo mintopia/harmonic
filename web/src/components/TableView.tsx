@@ -3,7 +3,8 @@ import { useEffect, useState } from 'react';
 import { formatCost } from '../cost';
 import { isEpicListRow, type EpicListRow, type Task, type TaskListItem, type Workspace } from '../types';
 import { TASK_STATES } from '../types';
-import { TABLE_HARNESSES, TABLE_PRIORITIES, type TableFilters, type SortKey } from '../router-model';
+import { HARNESS_IDS } from '../../../src/domain/harness.js';
+import { TABLE_PRIORITIES, type TableFilters, type SortKey } from '../router-model';
 import {
   btnGhost,
   btnPrimary,
@@ -24,7 +25,7 @@ import { issueRef } from '../id-format.js';
 import { TicketRowId } from './TicketRowId';
 import { EmptyState } from './EmptyState';
 import { FilterSelect } from './FilterSelect';
-import { ModelLabel, ProviderChip, TaskIdentity } from './TaskIdentity';
+import { ModelLabel, ProviderChip, providerLabel, TaskIdentity } from './TaskIdentity';
 import { WorkspaceBadge } from './WorkspaceSwitcher';
 
 /** The dropped header + row cells hide together (`hidden md:*`/`hidden lg:*`) so
@@ -311,7 +312,8 @@ export function TableView({
         <FilterSelect
           label="Harness"
           allLabel="All harnesses"
-          options={TABLE_HARNESSES}
+          options={HARNESS_IDS}
+          optionLabel={providerLabel}
           selected={harness}
           onChange={(next) => onFiltersChange({ ...filters, harness: next })}
         />

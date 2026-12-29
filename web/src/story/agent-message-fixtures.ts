@@ -81,7 +81,7 @@ export const agentMessageThreads: AgentMessageThread[] = [
       person(412, 'Session refactor', 'claude', false, { model: 'sonnet-5.5', attemptNumber: 2, sends: 7, lastMessageAt: today(14, 11) }),
       person(413, 'Merge policy', 'codex', false, { model: 'gpt-5-codex', sends: 2, lastMessageAt: today(14, 4) }),
       person(414, 'Retry backoff', 'copilot', false, { model: 'gpt-5', sends: 1, lastMessageAt: today(14, 7) }),
-      person(416, 'Docs sweep', 'claude', false, { model: 'sonnet-5.5', betweenAttempts: true }),
+      person(416, 'Docs sweep', 'opencode', false, { model: 'sonnet-5.5', betweenAttempts: true }),
       person(411, 'Config schema', 'codex', false, { model: 'gpt-5-codex', state: 'done', attemptNumber: 3, sends: 10, lastMessageAt: today(13, 40) }),
     ],
   },
