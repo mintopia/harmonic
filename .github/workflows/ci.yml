@@ -1,10 +1,7 @@
 name: CI
 
-# Typecheck + tests on every PR and on pushes to the integration branches.
-# A feature branch is tested through its PR, which also covers the merge with
-# its base; running its pushes too would test every commit twice. main is
-# absent because release.yml calls this workflow for it. No job reads the
-# ignored prose paths; website/ stays in because its OpenAPI snapshot is checked.
+# Feature branches are tested through their PR; main through release.yml's workflow_call.
+# website/ is not ignored because CI checks its OpenAPI snapshot.
 on:
   push:
     branches: [develop, 'epic/**']
