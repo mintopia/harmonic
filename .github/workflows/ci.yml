@@ -78,6 +78,9 @@ jobs:
 
       - run: npm ci
 
+      # Upgrade tests flush the filesystem holding /tmp; on disk that waits for everything npm ci and the suite wrote.
+      - run: sudo mount -t tmpfs -o size=8g,mode=1777 tmpfs /tmp
+
       - if: matrix.node != 22
         run: npm test -- --shard=${{ matrix.shard }}/5
 

@@ -332,7 +332,7 @@ describe('systemd upgrades', () => {
       ['npm', ['pack', '--pack-destination', stagingDir, `@mintopia/harmonic@${target}`]],
       ['tar', ['-xzf', `${stagingDir}/mintopia-harmonic-${target}.tgz`, '--strip-components=1', '-C', stagingDir]],
       ['npm', ['pkg', 'delete', 'devDependencies', 'scripts.prepare', '--prefix', stagingDir]],
-      ['npm', ['i', '--prefix', stagingDir, '--omit=dev']],
+      ['npm', ['i', '--prefix', stagingDir, '--omit=dev', '--no-audit', '--no-fund']],
       ['sync', ['-f', versionDir]],
     ]);
     expect(run.mock.calls.some(([command]) => command === 'ln')).toBe(false);
