@@ -13,7 +13,7 @@ import { AutoRunner } from '../src/execution/auto-runner.js';
 import { EventBus } from '../src/server/bus.js';
 import { initializeTelemetry, resolveTelemetryOptions } from '../src/telemetry.js';
 import { OperationRegistry, startOperation } from '../src/telemetry/operations.js';
-import { allWorkspaces, makeSettingsStore, startServer, stubHarness, seedWorkspace } from './helpers.js';
+import { allWorkspaces, DEFAULT_WAITFOR_TIMEOUT_MS, makeSettingsStore, startServer, stubHarness, seedWorkspace } from './helpers.js';
 import type { CriticHarnessDrive } from '../src/verification/critic.js';
 
 const providers: NodeTracerProvider[] = [];
@@ -169,7 +169,7 @@ describe('Auto-Runner operations (issue #289)', () => {
         const tick = spans.find((span) => span.spanContext().spanId === pick.parentSpanContext?.spanId);
         if (!tick) throw new Error('Expected scheduler tick Operation');
         return { pick, run, tick };
-      });
+      }, { timeout: DEFAULT_WAITFOR_TIMEOUT_MS });
 
       expect(tick.name).toBe('harmonic.auto-runner.tick');
       expect(pick.parentSpanContext?.spanId).toBe(tick.spanContext().spanId);
