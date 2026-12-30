@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { Git, isAutostashSaveRace } from '../src/execution/git.js';
+import { Git, gitLockWait, isAutostashSaveRace } from '../src/execution/git.js';
 import { OperationRegistry, startOperation } from '../src/telemetry/operations.js';
 import { trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
@@ -23,6 +23,16 @@ describe('isAutostashSaveRace (rebaseOnto retries a hook-induced autostash-save 
 });
 
 describe('git-branch', () => {
+  const withShortLockWait = async (run: () => Promise<void>): Promise<void> => {
+    const { ms } = gitLockWait;
+    gitLockWait.ms = 500;
+    try {
+      await run();
+    } finally {
+      gitLockWait.ms = ms;
+    }
+  };
+
   const raw = (dir: string, ...args: string[]) =>
     execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
 
@@ -138,7 +148,9 @@ describe('git-branch', () => {
         try {
           raw(dir, 'branch', 'harmonic/task-2-run-1');
           writeFileSync(join(dir, '.git', 'refs', 'heads', 'harmonic', 'task-2-run-1.lock'), '');
-          await expect(Git.deleteBranch(dir, 'harmonic/task-2-run-1')).rejects.toThrow(/lock/);
+          await withShortLockWait(async () => {
+            await expect(Git.deleteBranch(dir, 'harmonic/task-2-run-1')).rejects.toThrow(/lock/);
+          });
           expect(await Git.branchExists(dir, 'harmonic/task-2-run-1')).toBe(true);
         } finally {
           rmSync(dir, { recursive: true, force: true });
@@ -176,8 +188,10 @@ describe('git-branch', () => {
       const dir = setup();
       try {
         writeFileSync(join(dir, '.git', 'index.lock'), '');
-        const result = await Git.mergeNoFf(dir, 'feature');
-        expect(result).toMatchObject({ ok: false, conflict: false });
+        await withShortLockWait(async () => {
+          const result = await Git.mergeNoFf(dir, 'feature');
+          expect(result).toMatchObject({ ok: false, conflict: false });
+        });
         expect(existsSync(join(dir, 'f.txt'))).toBe(false);
       } finally {
         rmSync(dir, { recursive: true, force: true });

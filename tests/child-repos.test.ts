@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -269,9 +269,23 @@ describe('Child Repo settings through the API', () => {
   const disabledIn = async (server: TestServer, id: number) =>
     (await server.api('GET', `/api/workspaces/${id}`)).body.disabledChildRepos;
 
+  let shared: Promise<TestServer> | undefined;
+  const sharedDirs: string[] = [];
+  const sharedWorkspace = async (name: string, repos: string[]) => {
+    const server = await (shared ??= startServer());
+    const id = await workspaceWith(server, name, repos);
+    sharedDirs.push(...tempDirs.splice(0));
+    return { server, id };
+  };
+  let rejections: ReturnType<typeof sharedWorkspace> | undefined;
+  const rejectionTarget = () => (rejections ??= sharedWorkspace('rejections', ['a']));
+  afterAll(async () => {
+    await (await shared)?.close();
+    for (const dir of sharedDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
   it('lists every Child Repo on by default', async () => {
-    const server = await start();
-    const id = await workspaceWith(server, 'home', ['b', 'a']);
+    const { server, id } = await sharedWorkspace('listed', ['b', 'a']);
     const { body } = await server.api('GET', `/api/workspaces/${id}/child-repos`);
     expect(body).toEqual({
       childRepos: [
@@ -283,8 +297,7 @@ describe('Child Repo settings through the API', () => {
   });
 
   it('detects each Child Repo\'s forge from its origin, null without one', async () => {
-    const server = await start();
-    const id = await workspaceWith(server, 'home', ['a', 'b']);
+    const { server, id } = await sharedWorkspace('forges', ['a', 'b']);
     const wd = (await server.api('GET', `/api/workspaces/${id}`)).body.workingDir as string;
     git(join(wd, 'a'), 'remote', 'add', 'origin', 'https://github.com/octo/api.git');
     const { body } = await server.api('GET', `/api/workspaces/${id}/child-repos`);
@@ -295,9 +308,8 @@ describe('Child Repo settings through the API', () => {
   });
 
   it('round-trips childCodeRepositories per Workspace and clears with null', async () => {
-    const server = await start();
-    const first = await workspaceWith(server, 'first', ['a']);
-    const second = await workspaceWith(server, 'second', ['a']);
+    const { server, id: first } = await sharedWorkspace('forge-kinds-first', ['a']);
+    const { id: second } = await sharedWorkspace('forge-kinds-second', ['a']);
     const patched = await server.api('PATCH', `/api/workspaces/${first}`, { childCodeRepositories: { a: 'forgejo' } });
     expect(patched.status).toBe(200);
     expect(patched.body.childCodeRepositories).toEqual({ a: 'forgejo' });
@@ -312,15 +324,13 @@ describe('Child Repo settings through the API', () => {
     ['a trailing slash path', { 'a/': 'github' }],
     ['an array', ['github']],
   ])('rejects childCodeRepositories with %s with 400', async (_name, value) => {
-    const server = await start();
-    const id = await workspaceWith(server, 'home', ['a']);
+    const { server, id } = await rejectionTarget();
     expect((await server.api('PATCH', `/api/workspaces/${id}`, { childCodeRepositories: value })).status).toBe(400);
   });
 
   it('switches one off, keeps it per Workspace, and clears with null', async () => {
-    const server = await start();
-    const first = await workspaceWith(server, 'first', ['a', 'b']);
-    const second = await workspaceWith(server, 'second', ['a', 'b']);
+    const { server, id: first } = await sharedWorkspace('switches-first', ['a', 'b']);
+    const { id: second } = await sharedWorkspace('switches-second', ['a', 'b']);
     const patched = await server.api('PATCH', `/api/workspaces/${first}`, { disabledChildRepos: ['a'] });
     expect(patched.status).toBe(200);
     expect(patched.body.disabledChildRepos).toEqual(['a']);
@@ -350,13 +360,12 @@ describe('Child Repo settings through the API', () => {
     ['an empty path', ['']],
     ['a non-string entry', [1]],
   ])('rejects %s with 400', async (_name, value) => {
-    const server = await start();
-    const id = await workspaceWith(server, 'home', ['a']);
+    const { server, id } = await rejectionTarget();
     expect((await server.api('PATCH', `/api/workspaces/${id}`, { disabledChildRepos: value })).status).toBe(400);
   });
 
   it('answers 404 for an unknown Workspace', async () => {
-    const server = await start();
+    const { server } = await rejectionTarget();
     expect((await server.api('GET', '/api/workspaces/9999/child-repos')).status).toBe(404);
   });
 });

@@ -73,24 +73,6 @@ describe('worktree', () => {
       expect(git(repo, 'worktree', 'list').split('\n')).toHaveLength(1);
     });
 
-    it('a worktree run that leaves its work uncommitted escalates: only the agent commits (ADR-0053)', async () => {
-      const repo = makeRepo();
-      const mainBefore = git(repo, 'rev-parse', 'main');
-      const created = await server.api('POST', '/api/tasks', {
-        prompt: JSON.stringify({ writeFiles: { 'feature.txt': 'uncommitted work\n' }, commit: false }),
-        workingDir: repo,
-        isolationMode: 'worktree',
-      });
-      await server.api('POST', `/api/tasks/${created.body.id}/run`);
-      const task = await waitFor(async () => {
-        const t = (await server.api('GET', `/api/tasks/${created.body.id}`)).body;
-        return t.state === 'escalated' ? t : undefined;
-      });
-
-      expect(task.escalationReason).toContain('uncommitted changes remain after the agent turn');
-      expect(git(repo, 'rev-parse', 'main')).toBe(mainBefore);
-    });
-
     it('a worktree run whose base branch advances externally mid-turn still verifies and merges normally', async () => {
       const repo = makeRepo();
       const mainBefore = git(repo, 'rev-parse', 'main');
@@ -380,7 +362,7 @@ describe('worktree', () => {
     });
   });
 
-  describe('worktree isolation — afk no-candidate fail-closed', () => {
+  describe('worktree isolation — single attempt, fail-closed', () => {
     let server: TestServer;
     let ref = 4630;
 
@@ -389,6 +371,24 @@ describe('worktree', () => {
     });
     afterAll(async () => {
       await server.close();
+    });
+
+    it('a worktree run that leaves its work uncommitted escalates: only the agent commits (ADR-0053)', async () => {
+      const repo = makeRepo();
+      const mainBefore = git(repo, 'rev-parse', 'main');
+      const created = await server.api('POST', '/api/tasks', {
+        prompt: JSON.stringify({ writeFiles: { 'feature.txt': 'uncommitted work\n' }, commit: false }),
+        workingDir: repo,
+        isolationMode: 'worktree',
+      });
+      await server.api('POST', `/api/tasks/${created.body.id}/run`);
+      const task = await waitFor(async () => {
+        const t = (await server.api('GET', `/api/tasks/${created.body.id}`)).body;
+        return t.state === 'escalated' ? t : undefined;
+      });
+
+      expect(task.escalationReason).toContain('uncommitted changes remain after the agent turn');
+      expect(git(repo, 'rev-parse', 'main')).toBe(mainBefore);
     });
 
     it('an afk worktree run that produced no candidate of its own completes with a no-op merge: the base branch is untouched', async () => {

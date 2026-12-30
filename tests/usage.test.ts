@@ -682,7 +682,8 @@ describe('usage collection and statistics', () => {
   });
 
   it('serves stats aggregated over a time range', async () => {
-    server = await startServer(stubHarness());
+    server = await sharedServer();
+    const since = Date.now();
     await runTask({
       prompt: JSON.stringify({
         updates: [
@@ -698,7 +699,7 @@ describe('usage collection and statistics', () => {
       }),
     });
 
-    const all = await server.api('GET', `/api/stats?from=0&to=${Date.now() + 1000}`);
+    const all = await server.api('GET', `/api/stats?from=${since}&to=${Date.now() + 1000}`);
     expect(all.status).toBe(200);
     expect(all.body.totals.inputTokens).toBe(5);
     expect(all.body.toolCalls).toEqual({ Bash: 1 });

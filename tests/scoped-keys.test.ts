@@ -38,6 +38,14 @@ describe('attempt-scoped key restrictions', () => {
     expect(await asAgent('GET', '/api/tasks/1/attempts')).toBe(200);
   });
 
+  it('denies an attempt-scoped Attempt Key on GET /api/workspaces/:id/epics', async () => {
+    expect(await asAgent('GET', '/api/workspaces/1/epics')).toBe(403);
+  });
+
+  it('denies an attempt-scoped Attempt Key on GET /api/workspaces/:id/epics/:ref', async () => {
+    expect(await asAgent('GET', '/api/workspaces/1/epics/42')).toBe(403);
+  });
+
   it('denies the operator surface: keys, config, channels', async () => {
     expect(await asAgent('GET', '/api/keys')).toBe(403);
     expect(await asAgent('POST', '/api/keys', { name: 'escalate' })).toBe(403);
@@ -98,6 +106,7 @@ describe('read-scoped key (issue #35)', () => {
   it('allows GET Workspaces and their Epics but not Epic mutations', async () => {
     expect(await asRead('GET', '/api/workspaces')).toBe(200);
     expect(await asRead('GET', '/api/workspaces/1/epics')).toBe(200);
+    expect(await asRead('GET', '/api/workspaces/1/epics/42')).toBe(404);
     expect(await asRead('POST', '/api/workspaces', { name: 'x' })).toBe(403);
     expect(await asRead('POST', '/api/workspaces/1/epics/a/retry')).toBe(403);
     expect(await asRead('GET', '/api/workspaces/1/epics/a/diff/files')).toBe(403);

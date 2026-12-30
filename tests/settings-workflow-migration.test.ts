@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, beforeAll } from 'vitest';
 import { eq } from 'drizzle-orm';
-import { readFileSync, readdirSync, writeFileSync, existsSync, mkdirSync, readlinkSync, symlinkSync } from 'node:fs';
+import { copyFileSync, readFileSync, readdirSync, writeFileSync, existsSync, mkdirSync, readlinkSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { settings, tasks } from '../src/db/schema.js';
@@ -275,7 +275,11 @@ describe('settings migration in a built Harmonic process', () => {
   const UNCONVERTIBLE_SETTINGS = 'global:\n  maxAttempts: 25\nworkspaces: {}\n';
 
   beforeAll(() => {
-    execFileSync('npm', ['run', 'build'], { cwd: repoRoot, stdio: 'ignore' });
+    execFileSync('npx', ['tsc', '-p', 'tsconfig.json'], { cwd: repoRoot, stdio: 'ignore' });
+    mkdirSync(join(repoRoot, 'dist', 'upgrade'), { recursive: true });
+    for (const asset of ['baseline.yaml', 'upgrade/boot-guard.cjs', 'upgrade/startup-watcher.cjs']) {
+      copyFileSync(join(repoRoot, 'src', asset), join(repoRoot, 'dist', asset));
+    }
   }, 180_000);
 
   interface Finished {
@@ -336,7 +340,7 @@ describe('settings migration in a built Harmonic process', () => {
       symlinkSync('versions/2.0.0', join(appDir, 'current'));
       writeFileSync(join(appDir, 'boot-guard.cjs'), readFileSync(guardSourcePath, 'utf8'));
       writeFileSync(join(appDir, 'pre-2.0.0.db'), '');
-      writeFileSync(join(appDir, 'pending.json'), JSON.stringify({ version: '2.0.0', previous: '1.0.0', snapshot: join(appDir, 'pre-2.0.0.db'), boots: 0 }));
+      writeFileSync(join(appDir, 'pending.json'), JSON.stringify({ version: '2.0.0', previous: '1.0.0', snapshot: join(appDir, 'pre-2.0.0.db'), boots: 2 }));
       writeFileSync(join(dataDir, 'settings.yaml'), UNCONVERTIBLE_SETTINGS);
 
       const exitCode = await runRelauncher(dataDir);

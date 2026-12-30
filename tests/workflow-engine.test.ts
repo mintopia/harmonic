@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { resolveVars } from '../src/domain/workflow-vars.js';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -19,7 +19,7 @@ import { resolveRoute } from '../src/domain/route.js';
 import { resolveModelOption } from '../src/domain/model-options.js';
 import type { ModelOption } from '../src/config.js';
 import { createChildProcessSpawn } from '../src/verification/command-verifier.js';
-import { allWorkspaces, inBlock, makeSettingsStore, seedWorkspace, STUB_HARNESS, testSpawnProcessGroup } from './helpers.js';
+import { allWorkspaces, inBlock, makeSettingsStore, migratedDbTemplate, seedWorkspace, STUB_HARNESS, testSpawnProcessGroup } from './helpers.js';
 import { bundledEnginePrompts } from '../src/domain/bundled-prompts.js';
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -66,6 +66,7 @@ describe('WorkflowEngine', () => {
     git(repo, 'config', 'user.email', 't@t');
     git(repo, 'config', 'user.name', 't');
     git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
+    copyFileSync(await migratedDbTemplate(), join(dir, 'harmonic.db'));
     db = await openAsyncDb(dir);
     await seedWorkspace(db, repo);
     const settings = await makeSettingsStore(dir);

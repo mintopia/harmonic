@@ -119,21 +119,11 @@ describe('worktree-mode Tasks get a worktree of every Child Repo (#1050)', () =>
     expect(git(api, 'symbolic-ref', '--short', 'HEAD')).toBe('trunk');
   });
 
-  it('runs commands with relative paths between repos, merges Home Repo work, and leaves no worktree or branch in any repo', async () => {
+  it('runs commands with relative paths between repos, tells them which changed, merges Home Repo work and leaves no worktree or branch', async () => {
     const command = verificationCommandSchema.parse({ id: 'cross', command: 'sh', args: ['-c', 'cd services/api && test -f ../web/shared.txt && test -f ../../feature.txt'], timeoutSeconds: 30 });
-    await server.legacy.setWorkspace(workspaceId, { taskPreMergeCommands: [{ kind: 'local', enabled: true, command }] });
-    const id = await run({ writeFiles: { 'feature.txt': 'work\n' } });
-    await waitState(id, 'done');
-
-    expect(git(home, 'show', 'main:feature.txt')).toBe('work');
-    await waitFor(async () => (branches(web).includes(`harmonic/task-${id}`) || branches(home).includes(`harmonic/task-${id}`) ? undefined : true));
-    expectNothingLeft(id);
-  });
-
-  it('tells commands which repos changed, before the merge and in the post-merge-check', async () => {
     const print = (id: string, tail: string) => ({ kind: 'local' as const, enabled: true, command: verificationCommandSchema.parse({ id, command: 'sh', args: ['-c', `printf "[%s]" "$HARMONIC_CHANGED_REPOS"; ${tail}`], timeoutSeconds: 30 }) });
     await server.legacy.setWorkspace(workspaceId, {
-      taskPreMergeCommands: [print('pre', 'true')],
+      taskPreMergeCommands: [{ kind: 'local', enabled: true, command }, print('pre', 'true')],
       taskPostMergeCommands: [print('post', 'test -f feature.txt && test -f services/api/shared.txt && test -f services/web/shared.txt')],
     });
     const id = await run({ writeFiles: { 'feature.txt': 'work\n' } });
@@ -141,7 +131,8 @@ describe('worktree-mode Tasks get a worktree of every Child Repo (#1050)', () =>
 
     const { body } = await server.api('GET', `/api/tasks/${id}/workflow-steps`);
     const printed = body.steps.filter((step: { action: string }) => ['run', 'command', 'post-merge-check'].includes(step.action)).map((step: { action: string; outcome: string; outputs: { stdout: string } }) => [step.action, step.outcome, step.outputs.stdout]);
-    expect(printed).toEqual([[expect.stringMatching(/^(run|command)$/), 'pass', '[.]'], ['post-merge-check', 'pass', '[.]']]);
+    expect(printed).toEqual([[expect.stringMatching(/^(run|command)$/), 'pass', ''], [expect.stringMatching(/^(run|command)$/), 'pass', '[.]'], ['post-merge-check', 'pass', '[.]']]);
+    expect(git(home, 'show', 'main:feature.txt')).toBe('work');
     await waitFor(async () => (branches(web).includes(`harmonic/task-${id}`) || branches(home).includes(`harmonic/task-${id}`) ? undefined : true));
     expectNothingLeft(id);
   });

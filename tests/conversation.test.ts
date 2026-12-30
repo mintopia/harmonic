@@ -33,10 +33,14 @@ describe('conversation-chat-defaults', () => {
   describe('Conversation chat defaults (ADR-0012)', () => {
     let server: TestServer;
 
-    beforeEach(async () => {
+    beforeAll(async () => {
       server = await startServer(twoHarnessConfig);
     });
-    afterEach(async () => {
+    beforeEach(async () => {
+      const ws = await server.app.ctx.workspaces.resolve();
+      await server.app.ctx.workspaces.update(ws.id, { chatHarness: null, chatModel: null });
+    });
+    afterAll(async () => {
       await server.close();
     });
 
@@ -467,12 +471,20 @@ describe('conversation-keys', () => {
 
   describe('conversation key lifecycle (issue 16)', () => {
     let server: TestServer;
+    beforeAll(async () => {
+      server = await startServer(stubHarness());
+    });
     afterEach(async () => {
-      await server?.close();
+      const { body } = await server.api('GET', '/api/conversations');
+      for (const convo of body.conversations as any[]) {
+        if (convo.state !== 'ended') await server.api('POST', `/api/conversations/${convo.id}/end`);
+      }
+    });
+    afterAll(async () => {
+      await server.close();
     });
 
     it('mints and injects a Conversation Key + MCP endpoint on spawn', async () => {
-      server = await startServer(stubHarness());
       const { env } = await echoTurn(server);
       expect(env.HARMONIC_API_KEY).toMatch(/^adk_/);
       expect(env.HARMONIC_MCP_URL).toContain('/mcp');
@@ -482,7 +494,6 @@ describe('conversation-keys', () => {
     });
 
     it('lets the chatting agent create a Task over MCP with zero setup', async () => {
-      server = await startServer(stubHarness());
       const { body: convo } = await server.api('POST', '/api/conversations', {});
       await server.api('POST', `/api/conversations/${convo.id}/turns`, {
         text: JSON.stringify({ mcpCreateTask: { prompt: 'scheduled from a conversation' }, updates: [] }),
@@ -494,7 +505,6 @@ describe('conversation-keys', () => {
     });
 
     it('never lists Conversation Keys among operator API keys, even while active', async () => {
-      server = await startServer(stubHarness());
       await server.api('POST', '/api/keys', { name: 'ops' });
       await echoTurn(server);
       expect((await conversationKeyRows(server)).length).toBe(1);
@@ -504,7 +514,6 @@ describe('conversation-keys', () => {
     });
 
     it('deletes the Conversation Key when the Conversation ends; the token stops authenticating', async () => {
-      server = await startServer(stubHarness());
       const { convo, env } = await echoTurn(server);
       expect((await conversationKeyRows(server)).length).toBe(1);
 
@@ -517,7 +526,6 @@ describe('conversation-keys', () => {
     });
 
     it('scopes the key to the agent surface — operator endpoints are forbidden', async () => {
-      server = await startServer(stubHarness());
       const { env } = await echoTurn(server);
       const token = env.HARMONIC_API_KEY;
       const tasks = await fetch(`${server.baseUrl}/api/tasks`, { headers: { authorization: `Bearer ${token}` } });
@@ -526,6 +534,13 @@ describe('conversation-keys', () => {
       expect(config.status).toBe(403);
       const convos = await fetch(`${server.baseUrl}/api/conversations`, { headers: { authorization: `Bearer ${token}` } });
       expect(convos.status).toBe(403);
+    });
+  });
+
+  describe('conversation key startup sweep (issue 16)', () => {
+    let server: TestServer;
+    afterEach(async () => {
+      await server?.close();
     });
 
     it('startup sweep deletes orphaned conversation keys, not operator keys', async () => {

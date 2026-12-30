@@ -18,7 +18,7 @@ import { closeIntegratedEpic, recordAndCloseIntegratedEpic } from '../src/tracke
 import { TrackerPollerManager } from '../src/tracker/manager.js';
 import { TrackerEpicService } from '../src/tracker/epic-service.js';
 import { type VerificationDecision } from '../src/verification/combine.js';
-import { executionPlumbing, allWorkspaces, captureRunEnv, makeSettingsStore, startServer, stubHarness, type TestServer, seedWorkspace } from './helpers.js';
+import { executionPlumbing, allWorkspaces, makeSettingsStore, startServer, stubHarness, type TestServer, seedWorkspace } from './helpers.js';
 import { eq } from 'drizzle-orm';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -335,11 +335,14 @@ describe('epic-routes', () => {
     describe('Epic read model operator surface (issue #167)', () => {
       let server: TestServer;
 
-      beforeEach(async () => {
+      beforeAll(async () => {
         server = await startServer(stubHarness());
       });
-      afterEach(async () => {
+      afterAll(async () => {
         await server.close();
+      });
+      afterEach(() => {
+        vi.restoreAllMocks();
       });
 
       const ctx = () => server.app.ctx;
@@ -477,40 +480,12 @@ describe('epic-routes', () => {
       });
 
       describe('operator-only gating', () => {
-        it('denies an attempt-scoped Attempt Key on GET /api/workspaces/:id/epics', async () => {
-          const { env } = await captureRunEnv(server, ['HARMONIC_API_KEY']);
-          const token = env.HARMONIC_API_KEY as string;
-
-          const res = await fetch(`${server.baseUrl}/api/workspaces/${(await defaultWorkspaceId())}/epics`, {
-            headers: { authorization: `Bearer ${token}` },
-          });
-          expect(res.status).toBe(403);
-        });
-
-        it('denies an attempt-scoped Attempt Key on GET /api/workspaces/:id/epics/:ref', async () => {
-          const { env } = await captureRunEnv(server, ['HARMONIC_API_KEY']);
-          const token = env.HARMONIC_API_KEY as string;
-
-          const res = await fetch(`${server.baseUrl}/api/workspaces/${(await defaultWorkspaceId())}/epics/42`, {
-            headers: { authorization: `Bearer ${token}` },
-          });
-          expect(res.status).toBe(403);
-        });
-
         it('lets a read-scoped key GET /api/workspaces/:id/epics', async () => {
           const { body } = await server.api('POST', '/api/keys', { name: 'viz', scope: 'read' });
           const res = await fetch(`${server.baseUrl}/api/workspaces/${(await defaultWorkspaceId())}/epics`, {
             headers: { authorization: `Bearer ${body.token}` },
           });
           expect(res.status).toBe(200);
-        });
-
-        it('lets a read-scoped key past the gate on GET /api/workspaces/:id/epics/:ref', async () => {
-          const { body } = await server.api('POST', '/api/keys', { name: 'viz', scope: 'read' });
-          const res = await fetch(`${server.baseUrl}/api/workspaces/${(await defaultWorkspaceId())}/epics/42`, {
-            headers: { authorization: `Bearer ${body.token}` },
-          });
-          expect(res.status).toBe(404);
         });
       });
     });

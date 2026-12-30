@@ -28,19 +28,22 @@ const gone = (pid: number): Promise<true> => waitFor(async () => (alive(pid) ? u
 
 const FOREVER = 'setInterval(() => {}, 1e9)';
 
-/** Boot Harmonic in a new process, as a restart after a crash would, so its own start time postdates the crashed groups. */
-async function bootInFreshProcess(dataDir: string): Promise<void> {
-  const appUrl = pathToFileURL(fileURLToPath(new URL('../src/server/app.ts', import.meta.url))).href;
+/** Run the boot reap in a new process, as a restart after a crash would, so its own start time postdates the crashed groups. */
+async function reapInFreshProcess(dataDir: string): Promise<void> {
+  const srcUrl = (path: string): string => pathToFileURL(fileURLToPath(new URL(`../src/${path}`, import.meta.url))).href;
   const script = [
-    `import { buildApp } from '${appUrl}';`,
-    `const app = await buildApp({ dataDir: ${JSON.stringify(dataDir)}, reliabilityTuning: { eventLoop: { enabled: false } } });`,
-    'await app.close();',
+    `import { openAsyncDb } from '${srcUrl('db/async.ts')}';`,
+    `import { ProcessGroupJournal } from '${srcUrl('execution/process-groups.ts')}';`,
+    `import { BackgroundWork } from '${srcUrl('error-handling.ts')}';`,
+    `const db = await openAsyncDb(${JSON.stringify(dataDir)});`,
+    'await new ProcessGroupJournal(db, new BackgroundWork().fireAndForget).reapOrphans();',
+    'await db.close();',
   ].join('\n');
   const child = spawn(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', script], { stdio: ['ignore', 'ignore', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
   const [code] = (await once(child, 'exit')) as [number | null];
-  if (code !== 0) throw new Error(`fresh boot exited ${code}: ${stderr}`);
+  if (code !== 0) throw new Error(`fresh reap exited ${code}: ${stderr}`);
 }
 
 describe('harness process groups', () => {
@@ -147,10 +150,7 @@ describe('harness process groups', () => {
   });
 
   it('boot reaps the surviving grandchild of a crash-left group whose leader already exited', async () => {
-    server = await startServer(stubHarness());
-    const dataDir = server.dataDir;
-    await server.app.close();
-    server = undefined;
+    const dataDir = scratch();
 
     const pidFile = join(scratch(), 'grandchild.pid');
     const script = `const c = require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(FOREVER)}], { stdio: 'ignore' }); c.unref(); require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); setTimeout(() => process.exit(0), 300);`;
@@ -163,7 +163,7 @@ describe('harness process groups', () => {
     await gone(leader.pid!);
     expect(alive(grandchild)).toBe(true);
 
-    await bootInFreshProcess(dataDir);
+    await reapInFreshProcess(dataDir);
 
     await gone(grandchild);
     const reopened = await openAsyncDb(dataDir);

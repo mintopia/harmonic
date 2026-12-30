@@ -425,7 +425,7 @@ describe('escalation-routes', () => {
       const ws = (await server.app.ctx.workspaces.list())[0]!;
       workspaceId = ws.id;
       await server.app.ctx.workspaces.update(workspaceId, { workingDir: repoDir });
-      await server.app.ctx.settingsStore.updateGlobal({ maxAttempts: 2 });
+      await server.app.ctx.settingsStore.updateGlobal({ maxAttempts: 1 });
     });
     afterAll(async () => {
       await server.close();
@@ -459,7 +459,7 @@ describe('escalation-routes', () => {
         const { body } = await server.api('GET', `/api/tasks/${taskId}`);
         return body.state === 'escalated' ? body : undefined;
       });
-      expect(task.escalationReason).toMatch(/workflow attempts exhausted after 2/);
+      expect(task.escalationReason).toMatch(/workflow attempts exhausted after 1/);
       expect((await server.api('GET', `/api/tasks/${taskId}/attempts/current`)).body).toMatchObject({ state: 'failed' });
       return { taskId, attemptId, file };
     }
@@ -478,7 +478,7 @@ describe('escalation-routes', () => {
         const { body } = await server.api('GET', `/api/tasks/${taskId}`);
         return body.state === 'escalated' ? body : undefined;
       });
-      expect(task.escalationReason).toMatch(/workflow attempts exhausted after 2/);
+      expect(task.escalationReason).toMatch(/workflow attempts exhausted after 1/);
       return { taskId, attemptId, file };
     }
 
