@@ -1,13 +1,18 @@
 name: CI
 
-# Typecheck + tests on every branch push and PR, except main (release.yml
-# calls this workflow for main so the matrix runs once per push there, not
-# twice). Tag pushes are intentionally excluded (the `branches-ignore` filter
-# never matches a tag) — releases run their own gated checks in release.yml.
+# Feature branches are tested through their PR; main through release.yml's workflow_call.
+# website/ is not ignored because CI checks its OpenAPI snapshot.
 on:
   push:
-    branches-ignore: [main]
+    branches: [develop, 'epic/**']
+    paths-ignore: &prose
+      - 'docs/**'
+      - 'openspec/**'
+      - '.claude/**'
+      - '.notes/**'
+      - '*.md'
   pull_request:
+    paths-ignore: *prose
   workflow_call:
 
 permissions:
