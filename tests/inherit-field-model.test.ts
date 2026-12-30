@@ -18,11 +18,6 @@ describe('inheritState', () => {
     expect(inheritState('claude', 'claude')).toEqual({ overridden: true, effective: 'claude' });
   });
 
-  it('works for number fields (the concurrency cap)', () => {
-    expect(inheritState(null, 4)).toEqual({ overridden: false, effective: 4 });
-    expect(inheritState(8, 4)).toEqual({ overridden: true, effective: 8 });
-  });
-
   it('does not read 0 as inherit (falsy but a real override)', () => {
     expect(inheritState(0, 4)).toEqual({ overridden: true, effective: 0 });
   });

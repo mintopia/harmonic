@@ -338,7 +338,7 @@ export async function captureRunEnv(
 }
 
 let dbTemplatePath: string | undefined;
-async function migratedDbTemplate(): Promise<string> {
+export async function migratedDbTemplate(): Promise<string> {
   if (!dbTemplatePath) {
     const dir = mkdtempSync(join(tmpdir(), 'harmonic-db-template-'));
     const handle = await openAsyncDb(dir);

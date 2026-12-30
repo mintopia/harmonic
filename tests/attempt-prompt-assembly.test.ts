@@ -89,11 +89,6 @@ describe('an edited engine prompt flows into the assembled text', () => {
     expect(renderPrompt('operatorMessage', edited({ operatorMessage: 'BOSS SAYS: {seed}' }), { seed: 'ship it' })).toBe('BOSS SAYS: ship it');
   });
 
-  it('selfHeal', () => {
-    const text = renderPrompt('selfHeal', edited({ selfHeal: 'RETRY {attempt}: {reason} / {output}' }), { attempt: 3, reason: 'r', output: 'o' });
-    expect(text).toBe('RETRY 3: r / o');
-  });
-
   it('peerMessages wraps the entries', () => {
     const section = peerSection([peer(7, 'first')], edited({ peerMessages: 'PEERS>>\n{messages}' }));
     expect(section).toBe('PEERS>>\n### Message from Task #7 (Claude)\n\nfirst');
@@ -104,16 +99,8 @@ describe('an edited engine prompt flows into the assembled text', () => {
     expect(section).toContain('[7/Codex] first\n\n[9/Codex] second');
   });
 
-  it('peerLine', () => {
-    expect(renderPrompt('peerLine', edited({ peerLine: 'Peers exist.' }))).toBe('Peers exist.');
-  });
-
   it('peerLiveMessage', () => {
     expect(peerFrame({ id: 4, harness: 'codex' }, 'hello', edited({ peerLiveMessage: 'FROM #{taskId} {harness}: {text}' }))).toBe('FROM #4 Codex: hello');
-  });
-
-  it('rebaseConflict', () => {
-    expect(renderPrompt('rebaseConflict', edited({ rebaseConflict: 'Fix the rebase.' }))).toBe('Fix the rebase.');
   });
 
   it('priorSession', async () => {

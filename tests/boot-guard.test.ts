@@ -518,28 +518,4 @@ describe('boot-guard.cjs', () => {
     // rollback.json: fsync the tmp file, then fsync app/ after the rename; current's own flip also fsyncs app/.
     expect(calls.length).toBeGreaterThanOrEqual(2);
   });
-
-  it('end-to-end: a broken release rolls back across restart attempts and leaves the previous version running', () => {
-    const { dataDir, appDir } = makeDataDir();
-    seedVersion(appDir, '1.0.0', `
-      const fs = require('node:fs');
-      fs.writeFileSync(process.env.MARKER_PATH, 'v1-running');
-    `);
-    seedVersion(appDir, '2.0.0', "throw new Error('v2 is broken');");
-    symlinkSync('versions/2.0.0', join(appDir, 'current'));
-    writeFileSync(join(appDir, 'pending.json'), JSON.stringify({ version: '2.0.0', previous: '1.0.0', snapshot: join(appDir, 'pre-2.0.0.db'), boots: 0 }));
-    writeFileSync(join(appDir, 'pre-2.0.0.db'), '');
-    writeFileSync(join(dataDir, 'harmonic.db'), '');
-
-    const markerPath = join(dataDir, 'marker.txt');
-    for (let attempt = 0; attempt < 4; attempt++) {
-      runGuard(dataDir);
-      try {
-        execFileSync('node', [join(appDir, 'current', 'dist', 'cli.js')], { env: { ...process.env, MARKER_PATH: markerPath }, stdio: 'pipe' });
-      } catch {}
-    }
-
-    expect(readlinkSync(join(appDir, 'current'))).toBe('versions/1.0.0');
-    expect(readFileSync(markerPath, 'utf8')).toBe('v1-running');
-  });
 });

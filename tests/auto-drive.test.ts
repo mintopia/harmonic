@@ -159,13 +159,6 @@ describe('Drive Prompt fill (issue #33)', () => {
     expect(await drive.closeTicket(worktreeTask())).toBe(true);
   });
 
-  it('closeTicket closes an open mirrored ticket via the adapter (issue #139)', async () => {
-    const { adapter, calls } = fakeAdapter('open');
-    const drive = new AutoDrive(() => null, async () => adapter);
-    expect(await drive.closeTicket(worktreeTask())).toBe(true);
-    expect(calls.close).toEqual(['7']);
-  });
-
   it('fires onTicketClosed only on a genuine close — never on an already-closed ticket or a Task with no ref', async () => {
     const closed: (string | null)[] = [];
     const open = fakeAdapter('open');

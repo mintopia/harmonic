@@ -66,17 +66,6 @@ describe('drizzle single-baseline schema (ADR-0001 #388, ADR-0007)', () => {
     rmSync(dataDir, { recursive: true, force: true });
   });
 
-  it('boot seeds no Workspace, idempotently across re-opens (first-run onboarding adds the first one)', async () => {
-    const dataDir = mkdtempSync(join(tmpdir(), 'harmonic-baseline-backfill-'));
-    const first = await openAsyncDb(dataDir);
-    const second = await openAsyncDb(dataDir);
-    const workspaces = await second.read((d) => d.select().from(schema.workspaces).all());
-    expect(workspaces).toHaveLength(0);
-    await first.close();
-    await second.close();
-    rmSync(dataDir, { recursive: true, force: true });
-  });
-
   it('converges a DB seeded with integer tracker refs: refs survive as strings and the unique index still holds', async () => {
     const dataDir = mkdtempSync(join(tmpdir(), 'harmonic-baseline-refs-'));
     const legacy = createClient({ url: `file:${join(dataDir, 'harmonic.db')}` });

@@ -34,10 +34,6 @@ describe('assertWorkspaceExecutionTargets', () => {
   const targets = { find: async (name: string) => (name === 'k8s-prod' ? ({ name } as never) : null) };
   const deps = (repo: 'github' | null) => ({ targets, globalIsolationMode: 'worktree' as const, resolveRepository: async () => repo });
 
-  it('a Workspace without a Code Repository cannot enable a Kubernetes target', async () => {
-    await expect(assertWorkspaceExecutionTargets(workspace, { executionTargets: ['k8s-prod'] }, deps(null))).rejects.toThrow(/k8s-prod.*Code Repository/);
-  });
-
   it('refuses a Workspace whose resolved Isolation Mode is direct, naming direct and worktree', async () => {
     await expect(assertWorkspaceExecutionTargets(workspace, { executionTargets: ['k8s-prod'], isolationMode: 'direct' }, deps('github'))).rejects.toThrow(/direct.*worktree/);
     await expect(

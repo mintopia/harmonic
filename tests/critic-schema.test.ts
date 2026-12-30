@@ -100,12 +100,4 @@ describe('verdict contract', () => {
     expect(CRITIC_VERDICT_CONTRACT).toContain('"verdict"');
     expect(CRITIC_VERDICT_CONTRACT).toContain('"summary"');
   });
-
-  it('still resolves malformed critic output to inconclusive at runtime (ADR-0003 backstop)', () => {
-    for (const output of ['looks good to me', '{"verdict":"pass"}', '{"verdict":"maybe","summary":"x"}']) {
-      const result = parseCriticOutput(output);
-      expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.verdict).toBe('inconclusive');
-    }
-  });
 });

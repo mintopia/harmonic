@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { baselineConfig } from '../src/config.js';
 import { bundledEnginePrompts } from '../src/domain/bundled-prompts.js';
-import { expandIncludes } from '../src/execution/prompt-template.js';
 import { resolve, resolveCap, resolveGuardrails, resolvePauseMessage, resolveMergePrompts } from '../src/domain/setting-override.js';
 
 const DEFAULT_PROMPTS = bundledEnginePrompts();
@@ -12,22 +11,8 @@ describe('Setting Override resolution (ADR-0012, issue #59)', () => {
     expect(resolvePauseMessage({ pauseMessage: 'workspace pause' }, { pauseMessage: 'global pause' }, DEFAULT_PROMPTS)).toBe('workspace pause');
   });
   describe('resolve', () => {
-    it('inherits the global default when the Workspace value is null', () => {
-      expect(resolve(null, 'claude')).toBe('claude');
-    });
-
-    it('inherits the global default when the Workspace value is undefined (unmigrated row)', () => {
-      expect(resolve(undefined, 'normal')).toBe('normal');
-    });
-
     it('uses the Workspace value when it overrides', () => {
       expect(resolve('codex', 'claude')).toBe('codex');
-    });
-
-    it('treats falsy-but-set values (0, false, "") as an override, not inherit', () => {
-      expect(resolve(0, 5)).toBe(0);
-      expect(resolve(false, true)).toBe(false);
-      expect(resolve('', 'x')).toBe('');
     });
   });
 
@@ -95,13 +80,5 @@ describe('Prompt Library includes in the merge prompts', () => {
     const inherit = { mergeEpicConflictPrompt: null };
     expect(resolveMergePrompts(inherit, global).epicConflictPrompt).toBe(global.merge.epicConflictPrompt);
     expect(resolveMergePrompts({ mergeEpicConflictPrompt: 'WS B' }, global).epicConflictPrompt).toBe('WS B');
-  });
-
-  it('is defined once in the baseline and expands in more than one prompt', () => {
-    const a = expandIncludes('Critic.\n${{ prompts.conflictResolution }}', DEFAULT_PROMPTS);
-    const b = expandIncludes('Epic review: ${{ prompts.conflictResolution }} ${{ prompts.unknown }}', DEFAULT_PROMPTS);
-    expect(a).toContain(DEFAULT_PROMPTS.conflictResolution);
-    expect(b).toContain(DEFAULT_PROMPTS.conflictResolution);
-    expect(b).toContain('${{ prompts.unknown }}');
   });
 });

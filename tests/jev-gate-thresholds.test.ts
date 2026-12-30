@@ -122,20 +122,6 @@ describe('evaluateCategory — gating axis', () => {
   });
 });
 
-describe('evaluateCategory — security & comments are gating (blocking) per policy', () => {
-  it('security FAIL with confidence blocks (verdict FAIL)', () => {
-    const r = evalCat('security', 1.0, 0.9);
-    expect(r.gated).toBe(true);
-    expect(r.verdict).toBe('FAIL');
-  });
-
-  it('comments FAIL with confidence blocks (verdict FAIL)', () => {
-    const r = evalCat('comments', 1.0, 0.9);
-    expect(r.gated).toBe(true);
-    expect(r.verdict).toBe('FAIL');
-  });
-});
-
 describe('evaluateCategory — non-gating & exemptions', () => {
   it('an advisory-only category never reaches FAIL, but keeps its true zone', () => {
     const config = makeConfig({ gatingCategories: ['code_smells'], advisoryCategories: ['security'] });

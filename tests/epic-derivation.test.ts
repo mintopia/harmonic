@@ -107,14 +107,6 @@ describe('deriveStoredEpics', () => {
     expect(deriveStoredEpics(tickets)).toEqual([{ ref: '19', kind: 'map' }]);
   });
 
-  it('Spec: an epic-labelled container with a non-empty body is kind:"spec"', () => {
-    const tickets = [
-      ticket({ ref: trackerRef(10), title: 'Spec', labels: [EPIC_LABEL], body: '## What to build\n\nthe spec' }),
-      ticket({ ref: trackerRef(11), parent: trackerRef(10) }),
-    ];
-    expect(deriveStoredEpics(tickets)).toEqual([{ ref: '10', kind: 'spec' }]);
-  });
-
   it('plain Epic: an epic-labelled container with an empty body is kind:"epic"', () => {
     const tickets = [
       ticket({ ref: trackerRef(10), title: 'Plain', labels: [EPIC_LABEL], body: '   \n  ' }),

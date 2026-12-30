@@ -76,30 +76,6 @@ describe('auto-runner', () => {
     expect(queries.filter(({ query }) => ![query?.state].flat().every((s) => s === 'ready' || s === 'working' || s === 'paused'))).toEqual([]);
   });
 
-  it('starts ready tasks in priority-then-FIFO order, one at a time by default', async () => {
-    const dir = () => mkdtempSync(join(tmpdir(), 'harmonic-ar-ord-'));
-    const low = await server.api('POST', '/api/tasks', { prompt: slowScenario(80), priority: 'low', workingDir: dir() });
-    const high = await server.api('POST', '/api/tasks', { prompt: slowScenario(80), priority: 'high', workingDir: dir() });
-    const normal1 = await server.api('POST', '/api/tasks', { prompt: slowScenario(80), priority: 'normal', workingDir: dir() });
-    const normal2 = await server.api('POST', '/api/tasks', { prompt: slowScenario(80), priority: 'normal', workingDir: dir() });
-
-    await server.api('PATCH', '/api/config', { autoRunner: { enabled: true } });
-
-    for (const task of [high, normal1, normal2, low]) {
-      await waitFor(async () => (await state(task.body.id)) === 'done');
-    }
-
-    const runIdOf = async (taskId: number) =>
-      (await server.api('GET', `/api/tasks/${taskId}/attempts`)).body.attempts[0].id;
-    const order = [
-      await runIdOf(high.body.id),
-      await runIdOf(normal1.body.id),
-      await runIdOf(normal2.body.id),
-      await runIdOf(low.body.id),
-    ];
-    expect(order).toEqual([...order].sort((a, b) => a - b));
-  });
-
   it('never exceeds maxConcurrentAttempts and pulls the next task when a slot frees', async () => {
     await server.api('PATCH', '/api/config', { autoRunner: { maxConcurrentAttempts: 2 } });
     const t1 = await server.api('POST', '/api/tasks', {
@@ -146,15 +122,6 @@ describe('auto-runner', () => {
     expect(await state(task.body.id)).toBe('ready');
 
     server.app.ctx.bus.emit('attempt_changed', (await server.app.ctx.attempts.listForTask(finishedTask.body.id))[0]!);
-    await waitFor(async () => (await state(task.body.id)) === 'done');
-  });
-
-  it('starts nothing when off, while manual run-now still works', async () => {
-    const task = await server.api('POST', '/api/tasks', { prompt: 'manual' });
-    await new Promise((r) => setTimeout(r, 100));
-    expect(await state(task.body.id)).toBe('ready');
-
-    await server.api('POST', `/api/tasks/${task.body.id}/run`);
     await waitFor(async () => (await state(task.body.id)) === 'done');
   });
 

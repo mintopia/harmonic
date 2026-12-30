@@ -25,6 +25,13 @@ const API = 'services/api';
 const WEB = 'services/web';
 const BRANCH = 'harmonic/task-1';
 
+// Real git refuses the update at once, where a held ref lock would cost core.filesRefLockTimeout per attempt.
+const refuseTrunkUpdates = (repo: string): (() => void) => {
+  const hook = join(repo, '.git/hooks/reference-transaction');
+  writeFileSync(hook, '#!/bin/sh\n[ "$1" = prepared ] && grep -q " refs/heads/trunk$" && exit 1\nexit 0\n', { mode: 0o755 });
+  return () => rmSync(hook);
+};
+
 interface RecordedStep {
   repo: string;
   step: string;
@@ -203,8 +210,7 @@ describe('mergeTicket across the repos a Task spans (#1053)', () => {
     commitOnBranch(api, 'api.txt', 'api\n');
     commitOnBranch(web, 'web.txt', 'web\n');
     const [, apiBase, webBase] = tips();
-    const lock = join(api, '.git/refs/heads/trunk.lock');
-    writeFileSync(lock, '');
+    const allowTrunkUpdates = refuseTrunkUpdates(api);
 
     const detail = await detailOf(merge());
 
@@ -215,7 +221,7 @@ describe('mergeTicket across the repos a Task spans (#1053)', () => {
 
     expect(await detailOf(merge())).toContain('Merged: Home Repo (into main). Not merged:');
 
-    rmSync(lock);
+    allowTrunkUpdates();
     steps = [];
     expect(await merge()).toMatchObject({ ok: true, repos: [{ path: '.' }, { path: API }, { path: WEB }] });
     expect(git(home, 'rev-parse', 'main')).toBe(homeMerge);
@@ -241,14 +247,13 @@ describe('mergeTicket across the repos a Task spans (#1053)', () => {
   it('still lists a merged repo after a rebase moved its branch onto the merge', async () => {
     commitOnBranch(home, 'home.txt', 'home\n');
     commitOnBranch(api, 'api.txt', 'api\n');
-    const lock = join(api, '.git/refs/heads/trunk.lock');
-    writeFileSync(lock, '');
+    const allowTrunkUpdates = refuseTrunkUpdates(api);
     await merge();
     git(home, 'branch', '-f', BRANCH, 'main');
 
     expect(await detailOf(merge())).toContain('Merged: Home Repo (into main). Not merged: Child Repo services/api (into trunk).');
 
-    rmSync(lock);
+    allowTrunkUpdates();
     expect(await merge()).toMatchObject({ ok: true, repos: [{ path: '.' }, { path: API }] });
   });
 
@@ -273,10 +278,9 @@ describe('mergeTicket across the repos a Task spans (#1053)', () => {
   it('leaves a merge the operator has staged a revert of alone on a rerun', async () => {
     commitOnBranch(home, 'home.txt', 'home\n');
     commitOnBranch(api, 'api.txt', 'api\n');
-    const lock = join(api, '.git/refs/heads/trunk.lock');
-    writeFileSync(lock, '');
+    const allowTrunkUpdates = refuseTrunkUpdates(api);
     await merge();
-    rmSync(lock);
+    allowTrunkUpdates();
     git(home, 'revert', '-n', '-m', '1', 'HEAD');
 
     expect(await merge()).toMatchObject({ ok: true });
@@ -324,7 +328,7 @@ describe('mergeTicket across the repos a Task spans (#1053)', () => {
   it('lists what already merged when a Child Repo goes missing before the rerun', async () => {
     commitOnBranch(home, 'home.txt', 'home\n');
     commitOnBranch(api, 'api.txt', 'api\n');
-    writeFileSync(join(api, '.git/refs/heads/trunk.lock'), '');
+    refuseTrunkUpdates(api);
     await merge();
     rmSync(web, { recursive: true });
 

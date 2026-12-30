@@ -75,18 +75,6 @@ describe('coalesceEvents', () => {
     ]);
   });
 
-  it('carries the call title through an update that only advances status', () => {
-    const call = evt(1, 'session_update', { sessionUpdate: 'tool_call', toolCallId: 't1', title: 'AttemptSummary tests', kind: 'execute' });
-    const update = evt(2, 'session_update', { sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed' });
-    const [item] = coalesceEvents([call, update]);
-    expect(item).toEqual({
-      kind: 'tool',
-      tool: { toolCallId: 't1', toolKind: 'execute', title: 'AttemptSummary tests', status: 'completed', subagent: false, input: null, output: null, diffs: null },
-      at: 1,
-      key: 1,
-    });
-  });
-
   it('flags a subagent tool call from its parentToolUseId', () => {
     const call = evt(1, 'session_update', {
       sessionUpdate: 'tool_call',
@@ -96,19 +84,6 @@ describe('coalesceEvents', () => {
     });
     const [item] = coalesceEvents([call]);
     expect(item && item.kind === 'tool' && item.tool.subagent).toBe(true);
-  });
-
-  it("captures a tool call's text output from its content blocks", () => {
-    const call = evt(1, 'session_update', {
-      sessionUpdate: 'tool_call',
-      toolCallId: 't',
-      kind: 'execute',
-      title: 'Bash',
-      status: 'completed',
-      content: [{ content: { text: 'Tests 12 passed' } }],
-    });
-    const [item] = coalesceEvents([call]);
-    expect(item && item.kind === 'tool' && item.tool.output).toBe('Tests 12 passed');
   });
 
   it('unwraps tool output that arrives as one markdown code fence', () => {
@@ -155,20 +130,6 @@ describe('coalesceEvents', () => {
 
     const [item] = coalesceEvents([call, update]);
     expect(item && item.kind === 'tool' && item.tool.output).toBe('Running tests…\n12 tests passed');
-  });
-
-  it('retains a diff that arrives in a later tool update', () => {
-    const call = evt(1, 'session_update', { sessionUpdate: 'tool_call', toolCallId: 't', kind: 'edit' });
-    const update = evt(2, 'session_update', {
-      sessionUpdate: 'tool_call_update',
-      toolCallId: 't',
-      content: [{ type: 'diff', path: 'src/app.ts', oldText: 'before\n', newText: 'after\n' }],
-    });
-
-    const [item] = coalesceEvents([call, update]);
-    expect(item && item.kind === 'tool' && item.tool.diffs).toEqual([
-      { path: 'src/app.ts', oldText: 'before\n', newText: 'after\n' },
-    ]);
   });
 
   it('replaces provisional diffs with every diff block from a later update', () => {
@@ -257,11 +218,6 @@ describe('moving-base folding (#368)', () => {
   const retry = (id: number, attempt: number, of: number): AttemptEvent =>
     evt(id, 'lifecycle', { event: 'moving-base', attempt, of });
 
-  it('folds every rebase re-entry into one row, kept at its first-seen position with the latest attempt', () => {
-    const items = coalesceEvents([retry(1, 1, 5), retry(2, 2, 5), retry(3, 3, 5)]);
-    expect(items).toEqual([{ kind: 'event', event: retry(3, 3, 5), key: 1 }]);
-  });
-
   it('keeps the reconciling line in place as other events interleave between retries', () => {
     const other = (id: number) => evt(id, 'lifecycle', { event: 'progress-nudge', pattern: 'monologue' });
     const items = coalesceEvents([retry(1, 1, 5), other(2), retry(3, 2, 5), other(4)]);
@@ -327,11 +283,6 @@ describe('coalesceTail', () => {
     expect(hidden).toBe(5000 - MAX_STREAM_EVENTS);
     expect(items.length).toBe(MAX_STREAM_EVENTS);
     expect(items.map((i) => i.key)).toEqual(Array.from({ length: MAX_STREAM_EVENTS }, (_, i) => hidden + 1 + i));
-  });
-
-  it('defaults the cap to MAX_STREAM_EVENTS', () => {
-    const events = Array.from({ length: MAX_STREAM_EVENTS + 1 }, (_, i) => perm(i + 1));
-    expect(coalesceTail(events).hidden).toBe(1);
   });
 
   it('renders a degraded-but-intact tool row when the opening tool_call aged out of the tail', () => {

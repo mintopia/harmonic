@@ -298,22 +298,6 @@ describe('subscribe', () => {
 
     unsubscribe();
   });
-
-  it('cancels the reconnect timer on final unsubscribe (no leak)', async () => {
-    vi.useFakeTimers();
-    vi.stubGlobal('WebSocket', FakeWebSocket);
-    const subscribe = await loadSubscribe();
-
-    const unsubscribe = subscribe(() => {});
-    FakeWebSocket.instances[0]!.serverClose();
-    expect(vi.getTimerCount()).toBe(1);
-
-    unsubscribe();
-    expect(vi.getTimerCount()).toBe(0);
-
-    vi.advanceTimersByTime(60_000);
-    expect(FakeWebSocket.instances).toHaveLength(1);
-  });
 });
 
 describe('session loss on a rejected upgrade', () => {

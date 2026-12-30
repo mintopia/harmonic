@@ -1,6 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { baselineConfig } from '../src/config.js';
@@ -23,7 +23,7 @@ import { WorkspaceProvisioner } from '../src/execution/workspace-provisioner.js'
 import { createWorktreeServices } from '../src/server/app-worktrees.js';
 import { worktreeId } from '../src/domain/worktree-inventory.js';
 import { createChildProcessSpawn } from '../src/verification/command-verifier.js';
-import { allWorkspaces, makeSettingsStore, seedWorkspace, testSpawnProcessGroup } from './helpers.js';
+import { allWorkspaces, makeSettingsStore, migratedDbTemplate, seedWorkspace, testSpawnProcessGroup } from './helpers.js';
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync('git', ['-C', cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -96,16 +96,26 @@ describe('a Task worktree of a Home Repo (#1050)', () => {
       complete: async () => undefined,
     });
 
+  let template: string;
+
+  beforeAll(() => {
+    template = mkdtempSync(join(tmpdir(), 'harmonic-task-worktree-template-'));
+    initRepo(template, 'main');
+    commitFile(template, '.gitignore', '/services/api/\n/services/web/\n');
+    initRepo(join(template, API), 'trunk');
+    initRepo(join(template, WEB), 'stable');
+  });
+  afterAll(() => rmSync(template, { recursive: true, force: true }));
+
   beforeEach(async () => {
     dir = realpathSync(mkdtempSync(join(tmpdir(), 'harmonic-task-worktree-')));
     home = join(dir, 'home');
     api = join(home, API);
     web = join(home, WEB);
     worktreesDir = join(dir, 'worktrees');
-    initRepo(home, 'main');
-    commitFile(home, '.gitignore', '/services/api/\n/services/web/\n');
-    initRepo(api, 'trunk');
-    initRepo(web, 'stable');
+    cpSync(template, home, { recursive: true });
+    mkdirSync(join(dir, 'data'));
+    copyFileSync(await migratedDbTemplate(), join(dir, 'data', 'harmonic.db'));
     db = await openAsyncDb(join(dir, 'data'));
     await seedWorkspace(db, home);
     tasks = new TaskService(db, () => baselineConfig(), allWorkspaces(db, await makeSettingsStore(join(dir, 'data'))));

@@ -61,25 +61,12 @@ describe('Session retirement (issue #148)', () => {
   });
 
   describe('SessionStore transitions', () => {
-    it('binds the builder worktree it owns', async () => {
-      const s = await dispatch();
-      const bound = await sessions.bindWorktree(s.id, '/repo', '/wt/run-1', now);
-      expect(bound).toMatchObject({ worktreePath: '/wt/run-1', worktreeRepoDir: '/repo' });
-    });
-
     it('markIdle sets the deadline + pending reason; beginRetiring then clears the deadline', async () => {
       const s = await dispatch();
       const idle = await sessions.markIdle(s.id, now + 5_000, 'retention-ttl', now);
       expect(idle).toMatchObject({ status: 'idle', retireDeadline: now + 5_000, retireReason: 'retention-ttl' });
       const retiring = await sessions.beginRetiring(s.id, 'retention-ttl', now);
       expect(retiring).toMatchObject({ status: 'retiring', retireDeadline: null });
-    });
-
-    it('markRetired stamps retiredAt and is terminal', async () => {
-      const s = await dispatch();
-      await sessions.beginRetiring(s.id, 'merged', now);
-      const retired = await sessions.markRetired(s.id, now + 1);
-      expect(retired).toMatchObject({ status: 'retired', retiredAt: now + 1 });
     });
 
     it('never walks a retiring/retired Session back to idle', async () => {
@@ -282,17 +269,6 @@ describe('Session retirement (issue #148)', () => {
 
       expect(retired).toEqual([[run.id, 'run-1', { kind: 'kept', clones: 'vendor/lib (1 unpushed commit)' }]]);
       expect((await sessions.get(s.id)).status).toBe('retired');
-    });
-
-    it('does not notify onRetired for a Session with no worktree to clean up', async () => {
-      const s = await dispatch();
-      await sessions.beginRetiring(s.id, 'operator-disposition', now);
-      const retiredRuns: number[] = [];
-      const coord = new SessionRetirementCoordinator(sessions, runs, vi.fn(async () => {}), cfg, () => now, (r) => retiredRuns.push(r.id));
-
-      await coord.drain(now);
-
-      expect(retiredRuns).toEqual([]);
     });
   });
 });

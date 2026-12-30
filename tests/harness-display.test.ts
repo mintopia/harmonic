@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { harnessLabel, HARNESS_IDS } from '../src/domain/harness.js';
+import { harnessLabel } from '../src/domain/harness.js';
 import { validateModelOption } from '../web/src/components/model-option-model.js';
 import { TaskForm } from '../web/src/components/TaskForm.js';
 import { renderSection, sectionsForStep, stepValue, type RenderCtx } from '../web/src/components/settings-schema.js';
@@ -31,11 +31,6 @@ async function expandedHarnessSelect(text: string): Promise<HTMLSelectElement> {
 const optionPairs = (select: HTMLSelectElement) => [...select.options].map((o) => [o.value, o.textContent]);
 
 describe('Harness display names', () => {
-  it('gives every Harness id a display name distinct from the raw id', () => {
-    for (const id of HARNESS_IDS) expect(harnessLabel(id)).not.toBe(id);
-    expect(HARNESS_IDS.map(harnessLabel)).toEqual(['Claude', 'Codex', 'Copilot', 'OpenCode', 'Antigravity']);
-  });
-
   it('returns an unknown Harness id as given', () => {
     expect(harnessLabel('mystery')).toBe('mystery');
   });

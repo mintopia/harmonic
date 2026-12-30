@@ -72,7 +72,7 @@ export type { LiveAttemptEvent } from './live-events.js';
 export type { RunnerEvents, RunnerOptions, Workspace } from './runner-options.js';
 import type { RunnerEvents, RunnerOptions } from './runner-options.js';
 
-const LIFECYCLE_SETTLE_GRACE_MS = 15_000;
+export const runnerTimings = { lifecycleSettleGraceMs: 15_000 };
 
 export class Runner {
   private readonly activeRuns = new ActiveRuns();
@@ -976,7 +976,7 @@ export class Runner {
   markAgentFinished(taskId: number): boolean {
     return this.forActiveTask(taskId, (active) => {
       active.agentFinished = true;
-      active.driver.expectCompletion(LIFECYCLE_SETTLE_GRACE_MS);
+      active.driver.expectCompletion(runnerTimings.lifecycleSettleGraceMs);
     });
   }
 
@@ -988,7 +988,7 @@ export class Runner {
   markEscalate(taskId: number, reason: string): boolean {
     return this.forActiveTask(taskId, (active) => {
       active.escalateReason = reason;
-      active.driver.expectCompletion(LIFECYCLE_SETTLE_GRACE_MS);
+      active.driver.expectCompletion(runnerTimings.lifecycleSettleGraceMs);
     });
   }
 

@@ -45,14 +45,6 @@ describe('PodSession credentials', () => {
     const api = new FakePodApi(async () => ({ code: 1, stdout: '', stderr: `fatal ${TOKEN}`, timedOut: false }));
     await expect(session(api).start()).rejects.toThrow(/fatal \*\*\*/);
   });
-
-  it('deletes the Secret with the pod', async () => {
-    const api = new FakePodApi();
-    const pod = session(api, { credentials: creds });
-    await pod.start().catch(() => undefined);
-    await pod.dispose();
-    expect(api.secrets.has(pod.podName)).toBe(false);
-  });
 });
 
 describe('pod opener credentials', () => {

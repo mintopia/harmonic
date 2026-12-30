@@ -22,7 +22,9 @@ const DU_TIMEOUT_MS = 30_000;
 const NO_OPTIONAL_LOCKS = { GIT_OPTIONAL_LOCKS: '0' };
 
 // Agents commit (and auto-gc pack refs) in sibling worktrees outside our locks; git's 100ms default fails a ref write on any overlap.
-const WAIT_FOR_REF_LOCK = ['-c', 'core.filesRefLockTimeout=3000'];
+export const gitLockWait = { ms: 3000 };
+
+const waitForRefLock = () => ['-c', `core.filesRefLockTimeout=${gitLockWait.ms}`];
 
 const INDEX_LOCK_FAILURE = /index\.lock|Unable to write index/;
 
@@ -37,7 +39,7 @@ export function isAutostashSaveRace(message: string): boolean {
 
 // git has no wait option for index.lock; another git process (an agent, an IDE) may hold it briefly.
 async function retryOnIndexLock<T>(op: () => Promise<T>): Promise<T> {
-  const deadline = Date.now() + 3000;
+  const deadline = Date.now() + gitLockWait.ms;
   for (;;) {
     try {
       return await op();
@@ -81,7 +83,7 @@ export type ChildRepoHead = { kind: 'branch'; name: string } | { kind: 'detached
 const splitNul = (output: string): string[] => output.split('\0').filter((record) => record.length > 0);
 
 function gitRefWrite(cwd: string, ...args: string[]): Promise<string> {
-  return git(cwd, ...WAIT_FOR_REF_LOCK, ...args);
+  return git(cwd, ...waitForRefLock(), ...args);
 }
 
 async function gitEnv(cwd: string, env: Record<string, string>, ...args: string[]): Promise<string> {

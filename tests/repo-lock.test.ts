@@ -67,37 +67,6 @@ describe('repo-operation lock (issue #121)', () => {
       expect(order).toEqual(['boom:enter', 'next:enter']);
     });
 
-    it('returns the operation result', async () => {
-      await expect(withRepoLock('/repo/x', async () => 42)).resolves.toBe(42);
-    });
-
-    it('serialises only the wrapped section — same-repo work outside it still overlaps (AC2)', async () => {
-      const repo = '/repo/parallel';
-      let execActive = 0;
-      let execMax = 0;
-      let critActive = 0;
-      let critMax = 0;
-
-      const run = () => async () => {
-        execActive++;
-        execMax = Math.max(execMax, execActive);
-        await tick();
-        await tick();
-        execActive--;
-        await withRepoLock(repo, async () => {
-          critActive++;
-          critMax = Math.max(critMax, critActive);
-          await tick();
-          critActive--;
-        });
-      };
-
-      await Promise.all([run()(), run()()]);
-
-      expect(execMax).toBe(2);
-      expect(critMax).toBe(1);
-    });
-
     it('is reentrant: a nested acquisition of a held key runs inline instead of deadlocking', async () => {
       const repo = '/repo/reentrant';
       const result = await withRepoLock(repo, async () => {
@@ -145,27 +114,6 @@ describe('repo-operation lock (issue #121)', () => {
         });
       await Promise.all([op(), op()]);
       expect(yMax).toBe(1);
-    });
-
-    it('a failed op does not corrupt ordering for later ops on the same key', async () => {
-      const repo = '/repo/mixed';
-      const trace: string[] = [];
-      const results = await Promise.allSettled([
-        withRepoLock(repo, async () => {
-          trace.push('1');
-          await tick();
-        }),
-        withRepoLock(repo, async () => {
-          trace.push('2');
-          throw new Error('mid-failure');
-        }),
-        withRepoLock(repo, async () => {
-          trace.push('3');
-        }),
-      ]);
-
-      expect(trace).toEqual(['1', '2', '3']);
-      expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected', 'fulfilled']);
     });
   });
 

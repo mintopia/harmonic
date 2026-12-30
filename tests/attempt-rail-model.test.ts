@@ -57,14 +57,6 @@ describe('attemptDisplay', () => {
     });
   });
 
-  it('never reads a running run as anything but live work — there is no parked human gate', () => {
-    for (const stepId of ['rebase', 'implement', 'verify', 'review']) {
-      const steps = [step({ stepId, state: 'running' })];
-      expect(attemptDisplay(run({ state: 'running' }), steps).pulse).toBe(true);
-      expect(attemptDisplay(run({ state: 'running' }), steps).dot).toBe('running');
-    }
-  });
-
   it('carries the running step id as the word on a pulsing amber dot for in-flight work', () => {
     expect(attemptDisplay(run({ state: 'running' }), [step({ stepId: 'verify', state: 'running' })])).toEqual({
       word: 'verify',

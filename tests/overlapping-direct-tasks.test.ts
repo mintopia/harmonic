@@ -1,9 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { cancelRunningTasks, startServer, stubHarness, waitFor, type TestServer } from './helpers.js';
+import { startServer, stubHarness, waitFor, type TestServer } from './helpers.js';
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync('git', ['-C', cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { encoding: 'utf8' });
@@ -22,25 +22,38 @@ describe('direct-mode Tasks whose repo sets overlap take turns (#1061)', () => {
   let childDir: string;
   let home: number;
   let child: number;
+  const homeDirs: string[] = [];
+
+  beforeAll(async () => {
+    server = await startServer(stubHarness());
+  });
 
   beforeEach(async () => {
     homeDir = mkdtempSync(join(tmpdir(), 'harmonic-overlap-'));
+    homeDirs.push(homeDir);
     childDir = join(homeDir, 'services/api');
     initRepo(homeDir);
     writeFileSync(join(homeDir, '.gitignore'), '/services/api/\n');
     git(homeDir, 'add', '.gitignore');
     git(homeDir, 'commit', '-q', '-m', 'ignore the child');
     initRepo(childDir);
-    server = await startServer(stubHarness());
-    home = await createWorkspace('Home', homeDir);
-    child = await createWorkspace('Child', childDir);
+    home = await createWorkspace(`Home ${homeDirs.length}`, homeDir);
+    child = await createWorkspace(`Child ${homeDirs.length}`, childDir);
   });
 
   afterEach(async () => {
     await server.api('PATCH', '/api/config', { autoRunner: { enabled: false } });
-    await cancelRunningTasks(server);
+    // Ready and escalated Tasks go too, so a later test's Auto-Runner finds none.
+    for (const { id } of await server.app.ctx.tasks.list({ state: ['draft', 'ready', 'working', 'paused', 'escalated'] })) {
+      const { status } = await server.api('POST', `/api/tasks/${id}/cancel`);
+      // 409 means the Task settled between the list and the cancel.
+      if (status !== 200 && status !== 409) throw new Error(`cancelling task ${id} failed with ${status}`);
+    }
+  });
+
+  afterAll(async () => {
     await server.close();
-    rmSync(homeDir, { recursive: true, force: true });
+    for (const dir of homeDirs) rmSync(dir, { recursive: true, force: true });
   });
 
   const createWorkspace = async (name: string, workingDir: string): Promise<number> => {
@@ -121,7 +134,7 @@ describe('direct-mode Tasks whose repo sets overlap take turns (#1061)', () => {
   it('runs two Child Repos of one Home Repo side by side', async () => {
     const siblingDir = join(homeDir, 'services/web');
     initRepo(siblingDir);
-    const sibling = await createWorkspace('Sibling', siblingDir);
+    const sibling = await createWorkspace(`Sibling ${homeDirs.length}`, siblingDir);
     expect((await start(await createTask(child))).status).toBe(201);
     expect((await start(await createTask(sibling))).status).toBe(201);
   });

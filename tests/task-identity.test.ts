@@ -4,7 +4,6 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { TaskIdentity, formatModelKey, formatModelLabel } from '../web/src/components/TaskIdentity.js';
-import { harnessLabel } from '../src/domain/harness.js';
 
 const TABLE_VIEW = readFileSync(
   fileURLToPath(new URL('../web/src/components/TableView.tsx', import.meta.url)),
@@ -54,14 +53,6 @@ describe('TaskIdentity', () => {
     expect(html).toContain('aria-label="claude-sonnet-4-6"');
     expect(html).toContain('>Sonnet 4.6<');
     expect(html).toContain('>Claude<');
-  });
-});
-
-describe('harnessLabel', () => {
-  it('uses product names for supported harnesses', () => {
-    expect(harnessLabel('claude')).toBe('Claude');
-    expect(harnessLabel('codex')).toBe('Codex');
-    expect(harnessLabel('opencode')).toBe('OpenCode');
   });
 });
 

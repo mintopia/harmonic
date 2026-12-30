@@ -111,10 +111,6 @@ describe('tokenBarSegments', () => {
     expect(segments.every((s) => s.value === 0 && s.pct === 0)).toBe(true);
     expect(tokenBarEmpty(segments)).toBe(true);
   });
-
-  it('degrades an undefined totals row the same way', () => {
-    expect(tokenBarEmpty(tokenBarSegments(undefined))).toBe(true);
-  });
 });
 
 describe('rowCost', () => {

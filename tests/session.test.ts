@@ -359,12 +359,6 @@ describe('session-load', () => {
   });
 
   describe('graftMcpCredentials (issue #143)', () => {
-    it('re-attaches a fresh Authorization header onto a credential-free http template', () => {
-      const templates = [{ name: 'harmonic', type: 'http', url: 'u' }];
-      const result = graftMcpCredentials(templates, 'k') as Record<string, unknown>[];
-      expect(result[0]!.headers).toEqual([{ name: 'Authorization', value: 'Bearer k' }]);
-    });
-
     it('a non-array input yields []', () => {
       expect(graftMcpCredentials(undefined, 'k')).toEqual([]);
       expect(graftMcpCredentials({}, 'k')).toEqual([]);

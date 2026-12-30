@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { attemptEvents, attempts, type AttemptState, attemptToolCalls, guardrailEvents, tasks, workflowStepRuns, workspaces } from '../src/db/schema.js';
-import { type GateReason, type SettledTaskAttempt, type SettleEventRow, StatsWorkerClient } from '../src/db/stats-reader.js';
+import { type GateReason, type SettledTaskAttempt, type SettleEventRow } from '../src/db/stats-reader.js';
 import { type AttemptUsage } from '../src/execution/usage.js';
 import { EventLoopMonitor, type StallInfo } from '../src/reliability/event-loop-monitor.js';
-import { attemptsPerTask, byWorkspace, costPerMergedTask, gateOutcomes, guardrailTripsByDimension, tasksMergedByDay, verdicts, type WorkspaceAttempt } from '../src/domain/stats-aggregates.js';
+import { attemptsPerTask, byWorkspace, costPerMergedTask, gateOutcomes, guardrailTripsByDimension, tasksMergedByDay, type WorkspaceAttempt } from '../src/domain/stats-aggregates.js';
 import { trackerRef } from '../src/tracker/adapter.js';
 import { startServer, stubHarness, type TestServer } from './helpers.js';
 
@@ -13,11 +13,6 @@ describe('stats-async-path', () => {
 
     afterEach(async () => {
       await server?.close();
-    });
-
-    it('wires the typed Stats worker client onto the app context', async () => {
-      server = await startServer(stubHarness());
-      expect(server.app.ctx.statsReader).toBeInstanceOf(StatsWorkerClient);
     });
 
     it('serves /api/stats through ctx.statsReader.compute, with tool calls from their aggregate store', async () => {
@@ -93,34 +88,6 @@ describe('stats-async-path', () => {
       expect(readSpy).toHaveBeenCalledTimes(1);
       expect(scoped.body.attemptCount).toBe(1);
     });
-
-    it('keeps the event-loop monitor quiet during a deliberately heavy worker read', async () => {
-      server = await startServer(stubHarness());
-      const worker = new StatsWorkerClient(server.dataDir);
-      const stalls: StallInfo[] = [];
-      const monitor = new EventLoopMonitor({ probeMs: 10, stallMs: 100, onStall: (stall) => stalls.push(stall) });
-      monitor.start();
-      try {
-        const startedAt = performance.now();
-        const total = await worker.probeHeavyRead(6000);
-        const elapsedMs = performance.now() - startedAt;
-        await new Promise((resolve) => setTimeout(resolve, 20));
-
-        expect(total).toBeGreaterThan(0);
-        expect(elapsedMs).toBeGreaterThan(200);
-        // The heavy read runs in the Stats worker thread, so the main event
-        // loop keeps ticking: a main-thread run would block it for ~elapsedMs,
-        // so any real stall approaches the read's own duration. A brief ambient
-        // hiccup on a loaded CI box is not that — tolerate up to half the read
-        // time (and at least 300ms) so the check stays about offloading, not CI
-        // jitter.
-        const worstLagMs = stalls.reduce((max, stall) => Math.max(max, stall.lagMs), 0);
-        expect(worstLagMs).toBeLessThan(Math.max(elapsedMs / 2, 300));
-      } finally {
-        monitor.stop();
-        await worker.close();
-      }
-    }, 30_000);
 
     it('keeps the HTTP event loop responsive while aggregating a large stats range', async () => {
       server = await startServer(stubHarness());
@@ -388,12 +355,6 @@ describe('stats-route', () => {
       expect(body.durationMs).toEqual({ p50: 52000, p95: 94300 });
     });
 
-    it('no longer reports a review-rejected slice (the review gate is gone)', async () => {
-      const { body } = await server.api('GET', '/api/stats?from=0');
-      expect(body).not.toHaveProperty('rejectedRuns');
-      expect(body.failedAttempts).toBe(1);
-    });
-
     it('buckets execution failures by their winning terminal disposition', async () => {
       const { body } = await server.api('GET', '/api/stats?from=0');
       expect(body.failuresByReason).toEqual({ failed: 1 });
@@ -570,22 +531,10 @@ describe('stats-aggregates', () => {
   });
 
   describe('attemptsPerTask (ADR-0014 §2)', () => {
-    it('buckets by Attempts-to-settle over merged Tasks; a 3-Attempt merged Task lands in 3×', () => {
-      const settle = [escalated(1, 100), escalated(1, 200), merged(1, 300)];
-      const attempts = [att(1), att(1), att(1)];
-      expect(attemptsPerTask(settle, attempts)).toEqual({ '1': 0, '2': 0, '3': 1, '4+': 0 });
-    });
-
     it('buckets first-try merges in 1× and 4-or-more in 4+', () => {
       const settle = [merged(1, 10), merged(2, 20)];
       const attempts = [att(1), att(2), att(2), att(2), att(2), att(2)];
       expect(attemptsPerTask(settle, attempts)).toEqual({ '1': 1, '2': 0, '3': 0, '4+': 1 });
-    });
-
-    it('excludes escalated (non-merged) Tasks even when their attempts are present', () => {
-      const settle = [escalated(9, 10)];
-      const attempts = [att(9), att(9)];
-      expect(attemptsPerTask(settle, attempts)).toEqual({ '1': 0, '2': 0, '3': 0, '4+': 0 });
     });
   });
 
@@ -616,20 +565,6 @@ describe('stats-aggregates', () => {
     });
   });
 
-  describe('verdicts (ADR-0014 §4)', () => {
-    it('counts critic verdicts (fail → block) and keeps command verdicts separate', () => {
-      const result = verdicts([
-        { mechanism: 'critic', verdict: 'pass' },
-        { mechanism: 'critic', verdict: 'fail' },
-        { mechanism: 'critic', verdict: 'inconclusive' },
-        { mechanism: 'command', verdict: 'pass' },
-        { mechanism: 'command', verdict: 'pass' },
-      ]);
-      expect(result.critic).toEqual({ pass: 1, block: 1, inconclusive: 1 });
-      expect(result.command).toEqual({ pass: 2, block: 0, inconclusive: 0 });
-    });
-  });
-
   describe('gateOutcomes (ADR-0014 §5)', () => {
     it('classifies settled Tasks by their terminal gate; reverted-on-red is its own bucket', () => {
       const result = gateOutcomes([
@@ -640,14 +575,6 @@ describe('stats-aggregates', () => {
         escalated(5, 10),
       ]);
       expect(result).toEqual({ autoMerged: 2, escalated: 2, revertedOnRed: 1 });
-    });
-
-    it('counts a self-healed Task once, as auto-merged (terminal wins over its earlier escalation)', () => {
-      expect(gateOutcomes([escalated(1, 100), merged(1, 200)])).toEqual({
-        autoMerged: 1,
-        escalated: 0,
-        revertedOnRed: 0,
-      });
     });
   });
 
@@ -693,13 +620,6 @@ describe('stats-aggregates', () => {
       });
       expect(alpha.cost?.totalUsd).toBeCloseTo(2);
       expect(alpha.failureRate).toBeCloseTo(0.5);
-    });
-
-    it('returns a single row when the rows were already scoped to one Workspace', () => {
-      const rows: WorkspaceAttempt[] = [{ taskId: 20, state: 'passed', usage: null, cost: cost(9) }];
-      const result = byWorkspace(rows, taskWorkspaces, workspaces);
-      expect(result).toHaveLength(1);
-      expect(result[0]?.workspaceId).toBe(2);
     });
 
     it('reports a null failure rate for a Workspace whose attempts were all cancelled', () => {

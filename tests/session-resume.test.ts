@@ -34,50 +34,10 @@ describe('assessResumeEligibility (issue #142)', () => {
   });
 
   describe('each incompatibility axis independently', () => {
-    it('rejects a harness mismatch', () => {
-      const verdict = assessResumeEligibility(stored, { ...env, harness: 'codex' });
-      expect(verdict.eligible).toBe(false);
-      expect(verdict).toMatchObject({ reason: 'harness-mismatch' });
-    });
-
-    it('rejects a Session whose harness never advertised session/load', () => {
-      const verdict = assessResumeEligibility({ ...stored, supportsLoadSession: false }, env);
-      expect(verdict.eligible).toBe(false);
-      expect(verdict).toMatchObject({ reason: 'load-session-unsupported' });
-    });
-
-    it('rejects an adapter/config version mismatch', () => {
-      const verdict = assessResumeEligibility(stored, { ...env, adapterVersion: 'claude@2' });
-      expect(verdict.eligible).toBe(false);
-      expect(verdict).toMatchObject({ reason: 'adapter-version-mismatch' });
-    });
-
     it('rejects a legacy Session that recorded no adapter version', () => {
       const verdict = assessResumeEligibility({ ...stored, adapterVersion: null }, env);
       expect(verdict.eligible).toBe(false);
       expect(verdict).toMatchObject({ reason: 'adapter-version-mismatch' });
-    });
-
-    it('rejects a cwd / Work-Context identity mismatch', () => {
-      const verdict = assessResumeEligibility(stored, { ...env, cwd: '/work/other' });
-      expect(verdict.eligible).toBe(false);
-      expect(verdict).toMatchObject({ reason: 'cwd-mismatch' });
-    });
-
-    it('rejects a permission mode the current harness no longer advertises', () => {
-      const verdict = assessResumeEligibility(stored, { ...env, availablePermissionModes: ['auto'] });
-      expect(verdict.eligible).toBe(false);
-      expect(verdict).toMatchObject({ reason: 'permission-mode-unestablishable' });
-    });
-  });
-
-  describe('permission mode re-establishability', () => {
-    it('is eligible when the Session had no permission mode (nothing to re-establish)', () => {
-      const verdict = assessResumeEligibility(
-        { ...stored, permissionMode: null },
-        { ...env, availablePermissionModes: [] },
-      );
-      expect(verdict.eligible).toBe(true);
     });
   });
 

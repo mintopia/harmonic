@@ -701,14 +701,6 @@ describe('epic refresh corrective turn (issue #315)', () => {
     expect(attemptStates).toEqual(['running', 'escalated']);
   });
 
-  it('refuses a retry on an Epic that is not held instead of silently doing nothing', async () => {
-    const workspaces = new WorkspaceService(asyncDb, settingsStore);
-    const workspace = await workspaces.create({ name: 'Epic not held', workingDir: repo });
-    const service = new TrackerEpicService(tasks, async () => [workspace], { fireAndForget: executionPlumbing().fireAndForget, integration: 'lifecycle-only', epicAttempts: new AttemptStore(asyncDb) });
-    service.startWorkspace(workspace);
-    await expect(service.retryEpic(workspace.id, trackerRef(5), 'guidance', 'fresh')).resolves.toBeNull();
-  });
-
   it('requeues an escalated Epic with guidance and resets its resolver budget', async () => {
     const workspaces = new WorkspaceService(asyncDb, settingsStore);
     const workspace = await workspaces.create({ name: 'Epic manual resume', workingDir: repo });

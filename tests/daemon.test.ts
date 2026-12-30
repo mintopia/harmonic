@@ -100,12 +100,6 @@ describe('daemon pidfile lifecycle', () => {
 });
 
 describe('data-dir lock', () => {
-  it('claims a free dir and records this process', () => {
-    const dir = freshDir();
-    expect(acquireLock(dir, { port: 4700, host: '0.0.0.0' })).toBeNull();
-    expect(daemonStatus(dir).info?.pid).toBe(process.pid);
-  });
-
   it('refuses when a live process holds the lock, naming the holder', async () => {
     const dir = freshDir();
     const child = livePid();

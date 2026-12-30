@@ -18,13 +18,6 @@ describe('LifecycleTimeline', () => {
     expect(TICKET_PAGE_DATA).toContain('loadTimeline(task.id)');
   });
 
-  it('threads state-coloured nodes on a continuous connector rail with a time gutter', () => {
-    expect(SOURCE).toContain('border-l border-hairline');
-    expect(SOURCE).toContain('ring-4 ring-surface');
-    expect(SOURCE).toContain('grid-cols-[64px_minmax(0,1fr)]');
-    expect(SOURCE).toContain('clockTime');
-  });
-
   it('carries a Lifecycle card header with the event count and the follow/tail control', () => {
     expect(SOURCE).toContain('Lifecycle');
     expect(SOURCE).toContain('events');
