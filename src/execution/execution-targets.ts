@@ -5,7 +5,7 @@ import { isUniqueViolation } from '../db/errors.js';
 import { EXECUTION_TARGET_AUTH_METHODS, executionTargets, type ExecutionTargetRow } from '../db/schema.js';
 import { DomainError } from '../domain/errors.js';
 import type { WorkspaceService } from '../domain/workspaces.js';
-import { HARNESS_IDS, type HarnessId } from '../config.js';
+import { POD_HARNESS_IDS, type HarnessId, type PodHarnessId } from '../domain/harness.js';
 import { forEachYielding } from '../reliability/yield.js';
 import { RepositoryPassService, signingKeySecretName, type ProxyKeyCheck } from '../repository-proxy/pass-service.js';
 import type { GlobalSecretService } from '../secrets/global-secret-service.js';
@@ -72,7 +72,7 @@ export interface KubeconfigStatus {
 export type CredentialKind = 'oauth-token' | 'api-key';
 
 export interface HarnessCredentialStatus {
-  harness: HarnessId;
+  harness: PodHarnessId;
   kind: CredentialKind;
   harnessConfigured: boolean;
   set: boolean;
@@ -85,14 +85,14 @@ export interface PodCredential {
   value: string;
 }
 
-export const HARNESS_CREDENTIALS: Record<HarnessId, { kind: CredentialKind; envName: string }> = {
+export const HARNESS_CREDENTIALS: Record<PodHarnessId, { kind: CredentialKind; envName: string }> = {
   claude: { kind: 'oauth-token', envName: 'CLAUDE_CODE_OAUTH_TOKEN' },
   codex: { kind: 'api-key', envName: 'OPENAI_API_KEY' },
   copilot: { kind: 'api-key', envName: 'COPILOT_GITHUB_TOKEN' },
   opencode: { kind: 'api-key', envName: 'OPENCODE_API_KEY' },
 };
 
-export const credentialSecretName = (target: string, harness: HarnessId): string =>
+export const credentialSecretName = (target: string, harness: PodHarnessId): string =>
   harness === 'claude' ? `${target}-claude-token` : `${target}-${harness}-key`;
 
 export const credentialValueSchema = z.string().min(1).max(8192);
@@ -217,7 +217,7 @@ export class ExecutionTargetService {
     const keyName = signingKeySecretName(row.name);
     const key = await this.secrets.status(keyName);
     const credentials = await Promise.all(
-      HARNESS_IDS.map(async (harness): Promise<HarnessCredentialStatus> => {
+      POD_HARNESS_IDS.map(async (harness): Promise<HarnessCredentialStatus> => {
         const secretName = credentialSecretName(row.name, harness);
         const credential = await this.secrets.status(secretName);
         return {
@@ -278,13 +278,13 @@ export class ExecutionTargetService {
     return { target: { name: row.name, namespace, cpu, memory, repositoryProxyUrl, defaultImage }, access: { authMethod: row.authMethod, kubeconfig } };
   }
 
-  async credentialFor(target: string, harness: HarnessId): Promise<PodCredential | null> {
+  async credentialFor(target: string, harness: PodHarnessId): Promise<PodCredential | null> {
     const value = await this.secrets.reveal(credentialSecretName(target, harness));
     return value === null ? null : { envName: HARNESS_CREDENTIALS[harness].envName, value };
   }
 
   async podCredentials(target: string): Promise<PodCredential[]> {
-    const found = await Promise.all(HARNESS_IDS.filter((harness) => this.harnessConfigured(harness)).map((harness) => this.credentialFor(target, harness)));
+    const found = await Promise.all(POD_HARNESS_IDS.filter((harness) => this.harnessConfigured(harness)).map((harness) => this.credentialFor(target, harness)));
     return found.filter((credential): credential is PodCredential => credential !== null);
   }
 
@@ -354,7 +354,7 @@ export class ExecutionTargetService {
         await this.secrets.set(signingKeySecretName(newName), proxyKey);
         await this.secrets.clear(oldKey);
       }
-      for (const harness of HARNESS_IDS) {
+      for (const harness of POD_HARNESS_IDS) {
         const oldCredential = credentialSecretName(current.name, harness);
         const value = await this.secrets.reveal(oldCredential);
         if (value === null) continue;
@@ -397,21 +397,21 @@ export class ExecutionTargetService {
     return { set: false, secretName: null, updatedAt: null };
   }
 
-  async setCredential(name: string, harness: HarnessId, value: string): Promise<HarnessCredentialStatus> {
+  async setCredential(name: string, harness: PodHarnessId, value: string): Promise<HarnessCredentialStatus> {
     const current = await this.row(name);
     const secretName = credentialSecretName(current.name, harness);
     const status = await this.secrets.set(secretName, value);
     return this.credentialStatus(harness, secretName, status.updatedAt);
   }
 
-  async clearCredential(name: string, harness: HarnessId): Promise<HarnessCredentialStatus> {
+  async clearCredential(name: string, harness: PodHarnessId): Promise<HarnessCredentialStatus> {
     const current = await this.row(name);
     const secretName = credentialSecretName(current.name, harness);
     await this.secrets.clear(secretName);
     return this.credentialStatus(harness, secretName, null);
   }
 
-  private credentialStatus(harness: HarnessId, secretName: string, updatedAt: number | null): HarnessCredentialStatus {
+  private credentialStatus(harness: PodHarnessId, secretName: string, updatedAt: number | null): HarnessCredentialStatus {
     return {
       harness,
       kind: HARNESS_CREDENTIALS[harness].kind,
@@ -445,7 +445,7 @@ export class ExecutionTargetService {
     await this.db.write((db) => db.delete(executionTargets).where(eq(executionTargets.id, current.id)).run());
     if (current.kubeconfigSecret) await this.secrets.clear(current.kubeconfigSecret);
     await this.secrets.clear(signingKeySecretName(name));
-    for (const harness of HARNESS_IDS) await this.secrets.clear(credentialSecretName(name, harness));
+    for (const harness of POD_HARNESS_IDS) await this.secrets.clear(credentialSecretName(name, harness));
     await this.rewriteWorkspaceLists(name, null);
     const fix = 'Change `runs_on` in the workflow, or add the target back in Settings > Running Tickets.';
     await forEachYielding(running, (id) => this.tickets?.escalate(id, `Execution Target '${name}' was deleted. Its running Attempt was stopped. ${fix}`));

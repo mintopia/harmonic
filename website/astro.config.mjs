@@ -19,7 +19,7 @@ export default defineConfig({
         dark: './src/assets/harmonic-mark-dark.svg',
       },
       description:
-        'Point Harmonic at your issue tracker and it works through your backlog on its own — driving Claude Code, Codex, Copilot, and OpenCode over ACP.',
+        'Point Harmonic at your issue tracker and it works through your backlog on its own — driving Claude Code, Codex, Copilot, OpenCode, and Antigravity over ACP.',
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/mintopia/harmonic' },
       ],

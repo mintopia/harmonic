@@ -8423,7 +8423,8 @@
                                 "claude",
                                 "codex",
                                 "copilot",
-                                "opencode"
+                                "opencode",
+                                "antigravity"
                               ],
                               "example": "claude"
                             },
@@ -9519,7 +9520,8 @@
                 "claude",
                 "codex",
                 "copilot",
-                "opencode"
+                "opencode",
+                "antigravity"
               ]
             },
             "additionalProperties": {
@@ -9599,6 +9601,10 @@
                             "type": "integer",
                             "exclusiveMinimum": 0,
                             "maximum": 9007199254740991
+                          },
+                          "subagentOnly": {
+                            "example": false,
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -9657,6 +9663,10 @@
                                 "type": "integer",
                                 "exclusiveMinimum": 0,
                                 "maximum": 9007199254740991
+                              },
+                              "subagentOnly": {
+                                "example": false,
+                                "type": "boolean"
                               }
                             }
                           },
@@ -9709,7 +9719,8 @@
                   "claude",
                   "codex",
                   "copilot",
-                  "opencode"
+                  "opencode",
+                  "antigravity"
                 ],
                 "example": "claude"
               },
@@ -9782,7 +9793,8 @@
                     "claude",
                     "codex",
                     "copilot",
-                    "opencode"
+                    "opencode",
+                    "antigravity"
                   ],
                   "example": "claude"
                 },
@@ -9877,7 +9889,8 @@
                   "claude",
                   "codex",
                   "copilot",
-                  "opencode"
+                  "opencode",
+                  "antigravity"
                 ],
                 "example": "claude"
               },
@@ -10135,7 +10148,8 @@
                                 "claude",
                                 "codex",
                                 "copilot",
-                                "opencode"
+                                "opencode",
+                                "antigravity"
                               ],
                               "example": "claude"
                             },
@@ -20542,7 +20556,8 @@
                                 "claude",
                                 "codex",
                                 "copilot",
-                                "opencode"
+                                "opencode",
+                                "antigravity"
                               ],
                               "example": "claude"
                             },
@@ -21659,7 +21674,8 @@
                 "claude",
                 "codex",
                 "copilot",
-                "opencode"
+                "opencode",
+                "antigravity"
               ]
             },
             "additionalProperties": {
@@ -21740,6 +21756,10 @@
                             "type": "integer",
                             "exclusiveMinimum": 0,
                             "maximum": 9007199254740991
+                          },
+                          "subagentOnly": {
+                            "example": false,
+                            "type": "boolean"
                           }
                         },
                         "required": [
@@ -21800,6 +21820,10 @@
                                 "type": "integer",
                                 "exclusiveMinimum": 0,
                                 "maximum": 9007199254740991
+                              },
+                              "subagentOnly": {
+                                "example": false,
+                                "type": "boolean"
                               }
                             },
                             "additionalProperties": false
@@ -21854,7 +21878,8 @@
                   "claude",
                   "codex",
                   "copilot",
-                  "opencode"
+                  "opencode",
+                  "antigravity"
                 ],
                 "example": "claude"
               },
@@ -21928,7 +21953,8 @@
                     "claude",
                     "codex",
                     "copilot",
-                    "opencode"
+                    "opencode",
+                    "antigravity"
                   ],
                   "example": "claude"
                 },
@@ -22026,7 +22052,8 @@
                   "claude",
                   "codex",
                   "copilot",
-                  "opencode"
+                  "opencode",
+                  "antigravity"
                 ],
                 "example": "claude"
               },
@@ -22295,7 +22322,8 @@
                                 "claude",
                                 "codex",
                                 "copilot",
-                                "opencode"
+                                "opencode",
+                                "antigravity"
                               ],
                               "example": "claude"
                             },
@@ -24246,7 +24274,8 @@
                       "claude",
                       "codex",
                       "copilot",
-                      "opencode"
+                      "opencode",
+                      "antigravity"
                     ]
                   },
                   "model": {
@@ -24578,7 +24607,8 @@
                           "claude",
                           "codex",
                           "copilot",
-                          "opencode"
+                          "opencode",
+                          "antigravity"
                         ]
                       },
                       {
@@ -26284,7 +26314,8 @@
                       "claude",
                       "codex",
                       "copilot",
-                      "opencode"
+                      "opencode",
+                      "antigravity"
                     ]
                   },
                   "model": {
@@ -29335,7 +29366,8 @@
                                         "claude",
                                         "codex",
                                         "copilot",
-                                        "opencode"
+                                        "opencode",
+                                        "antigravity"
                                       ],
                                       "example": "claude"
                                     },
@@ -30710,7 +30742,8 @@
                       "claude",
                       "codex",
                       "copilot",
-                      "opencode"
+                      "opencode",
+                      "antigravity"
                     ]
                   },
                   "model": {
@@ -30756,7 +30789,7 @@
             }
           },
           "400": {
-            "description": "The payload failed validation, or the requested harness is not configured on this server.",
+            "description": "The payload failed validation, the requested harness is not configured on this server, or the Model is Subagent only.",
             "content": {
               "application/json": {
                 "schema": {
@@ -33046,7 +33079,8 @@
                           "claude",
                           "codex",
                           "copilot",
-                          "opencode"
+                          "opencode",
+                          "antigravity"
                         ]
                       },
                       "additionalProperties": {
@@ -33124,6 +33158,10 @@
                                   "type": "integer",
                                   "exclusiveMinimum": 0,
                                   "maximum": 9007199254740991
+                                },
+                                "subagentOnly": {
+                                  "example": false,
+                                  "type": "boolean"
                                 }
                               },
                               "required": [
@@ -33173,7 +33211,8 @@
                         "claude",
                         "codex",
                         "copilot",
-                        "opencode"
+                        "opencode",
+                        "antigravity"
                       ],
                       "example": {
                         "claude": {
@@ -33204,7 +33243,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -33282,7 +33322,8 @@
                               "claude",
                               "codex",
                               "copilot",
-                              "opencode"
+                              "opencode",
+                              "antigravity"
                             ],
                             "example": "claude"
                           },
@@ -33388,7 +33429,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -33708,7 +33750,8 @@
                                           "claude",
                                           "codex",
                                           "copilot",
-                                          "opencode"
+                                          "opencode",
+                                          "antigravity"
                                         ],
                                         "example": "claude"
                                       },
@@ -34158,7 +34201,8 @@
                           "claude",
                           "codex",
                           "copilot",
-                          "opencode"
+                          "opencode",
+                          "antigravity"
                         ]
                       },
                       "additionalProperties": {
@@ -34236,6 +34280,10 @@
                                   "type": "integer",
                                   "exclusiveMinimum": 0,
                                   "maximum": 9007199254740991
+                                },
+                                "subagentOnly": {
+                                  "example": false,
+                                  "type": "boolean"
                                 }
                               },
                               "required": [
@@ -34285,7 +34333,8 @@
                         "claude",
                         "codex",
                         "copilot",
-                        "opencode"
+                        "opencode",
+                        "antigravity"
                       ],
                       "example": {
                         "claude": {
@@ -34316,7 +34365,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -34394,7 +34444,8 @@
                               "claude",
                               "codex",
                               "copilot",
-                              "opencode"
+                              "opencode",
+                              "antigravity"
                             ],
                             "example": "claude"
                           },
@@ -34500,7 +34551,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -34820,7 +34872,8 @@
                                           "claude",
                                           "codex",
                                           "copilot",
-                                          "opencode"
+                                          "opencode",
+                                          "antigravity"
                                         ],
                                         "example": "claude"
                                       },
@@ -35251,7 +35304,8 @@
                         "claude",
                         "codex",
                         "copilot",
-                        "opencode"
+                        "opencode",
+                        "antigravity"
                       ]
                     },
                     "additionalProperties": {
@@ -35328,6 +35382,10 @@
                                 "type": "integer",
                                 "exclusiveMinimum": 0,
                                 "maximum": 9007199254740991
+                              },
+                              "subagentOnly": {
+                                "example": false,
+                                "type": "boolean"
                               }
                             },
                             "required": [
@@ -35375,7 +35433,8 @@
                       "claude",
                       "codex",
                       "copilot",
-                      "opencode"
+                      "opencode",
+                      "antigravity"
                     ],
                     "example": {
                       "claude": {
@@ -35406,7 +35465,8 @@
                           "claude",
                           "codex",
                           "copilot",
-                          "opencode"
+                          "opencode",
+                          "antigravity"
                         ],
                         "example": "claude"
                       },
@@ -35483,7 +35543,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -35586,7 +35647,8 @@
                           "claude",
                           "codex",
                           "copilot",
-                          "opencode"
+                          "opencode",
+                          "antigravity"
                         ],
                         "example": "claude"
                       },
@@ -35895,7 +35957,8 @@
                                         "claude",
                                         "codex",
                                         "copilot",
-                                        "opencode"
+                                        "opencode",
+                                        "antigravity"
                                       ],
                                       "example": "claude"
                                     },
@@ -36304,7 +36367,8 @@
                           "claude",
                           "codex",
                           "copilot",
-                          "opencode"
+                          "opencode",
+                          "antigravity"
                         ]
                       },
                       "additionalProperties": {
@@ -36382,6 +36446,10 @@
                                   "type": "integer",
                                   "exclusiveMinimum": 0,
                                   "maximum": 9007199254740991
+                                },
+                                "subagentOnly": {
+                                  "example": false,
+                                  "type": "boolean"
                                 }
                               },
                               "required": [
@@ -36431,7 +36499,8 @@
                         "claude",
                         "codex",
                         "copilot",
-                        "opencode"
+                        "opencode",
+                        "antigravity"
                       ],
                       "example": {
                         "claude": {
@@ -36462,7 +36531,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -36540,7 +36610,8 @@
                               "claude",
                               "codex",
                               "copilot",
-                              "opencode"
+                              "opencode",
+                              "antigravity"
                             ],
                             "example": "claude"
                           },
@@ -36646,7 +36717,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -36966,7 +37038,8 @@
                                           "claude",
                                           "codex",
                                           "copilot",
-                                          "opencode"
+                                          "opencode",
+                                          "antigravity"
                                         ],
                                         "example": "claude"
                                       },
@@ -37411,7 +37484,8 @@
                               "claude",
                               "codex",
                               "copilot",
-                              "opencode"
+                              "opencode",
+                              "antigravity"
                             ]
                           },
                           "additionalProperties": {
@@ -37489,6 +37563,10 @@
                                       "type": "integer",
                                       "exclusiveMinimum": 0,
                                       "maximum": 9007199254740991
+                                    },
+                                    "subagentOnly": {
+                                      "example": false,
+                                      "type": "boolean"
                                     }
                                   },
                                   "required": [
@@ -37538,7 +37616,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": {
                             "claude": {
@@ -37569,7 +37648,8 @@
                                 "claude",
                                 "codex",
                                 "copilot",
-                                "opencode"
+                                "opencode",
+                                "antigravity"
                               ],
                               "example": "claude"
                             },
@@ -37647,7 +37727,8 @@
                                   "claude",
                                   "codex",
                                   "copilot",
-                                  "opencode"
+                                  "opencode",
+                                  "antigravity"
                                 ],
                                 "example": "claude"
                               },
@@ -37753,7 +37834,8 @@
                                 "claude",
                                 "codex",
                                 "copilot",
-                                "opencode"
+                                "opencode",
+                                "antigravity"
                               ],
                               "example": "claude"
                             },
@@ -38073,7 +38155,8 @@
                                               "claude",
                                               "codex",
                                               "copilot",
-                                              "opencode"
+                                              "opencode",
+                                              "antigravity"
                                             ],
                                             "example": "claude"
                                           },
@@ -38489,7 +38572,8 @@
                               "claude",
                               "codex",
                               "copilot",
-                              "opencode"
+                              "opencode",
+                              "antigravity"
                             ]
                           },
                           "additionalProperties": {
@@ -38567,6 +38651,10 @@
                                       "type": "integer",
                                       "exclusiveMinimum": 0,
                                       "maximum": 9007199254740991
+                                    },
+                                    "subagentOnly": {
+                                      "example": false,
+                                      "type": "boolean"
                                     }
                                   },
                                   "required": [
@@ -38616,7 +38704,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": {
                             "claude": {
@@ -38647,7 +38736,8 @@
                                 "claude",
                                 "codex",
                                 "copilot",
-                                "opencode"
+                                "opencode",
+                                "antigravity"
                               ],
                               "example": "claude"
                             },
@@ -38725,7 +38815,8 @@
                                   "claude",
                                   "codex",
                                   "copilot",
-                                  "opencode"
+                                  "opencode",
+                                  "antigravity"
                                 ],
                                 "example": "claude"
                               },
@@ -38831,7 +38922,8 @@
                                 "claude",
                                 "codex",
                                 "copilot",
-                                "opencode"
+                                "opencode",
+                                "antigravity"
                               ],
                               "example": "claude"
                             },
@@ -39151,7 +39243,8 @@
                                               "claude",
                                               "codex",
                                               "copilot",
-                                              "opencode"
+                                              "opencode",
+                                              "antigravity"
                                             ],
                                             "example": "claude"
                                           },
@@ -39629,7 +39722,8 @@
                           "claude",
                           "codex",
                           "copilot",
-                          "opencode"
+                          "opencode",
+                          "antigravity"
                         ]
                       },
                       "additionalProperties": {
@@ -39707,6 +39801,10 @@
                                   "type": "integer",
                                   "exclusiveMinimum": 0,
                                   "maximum": 9007199254740991
+                                },
+                                "subagentOnly": {
+                                  "example": false,
+                                  "type": "boolean"
                                 }
                               },
                               "required": [
@@ -39756,7 +39854,8 @@
                         "claude",
                         "codex",
                         "copilot",
-                        "opencode"
+                        "opencode",
+                        "antigravity"
                       ],
                       "example": {
                         "claude": {
@@ -39787,7 +39886,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -39865,7 +39965,8 @@
                               "claude",
                               "codex",
                               "copilot",
-                              "opencode"
+                              "opencode",
+                              "antigravity"
                             ],
                             "example": "claude"
                           },
@@ -39971,7 +40072,8 @@
                             "claude",
                             "codex",
                             "copilot",
-                            "opencode"
+                            "opencode",
+                            "antigravity"
                           ],
                           "example": "claude"
                         },
@@ -40291,7 +40393,8 @@
                                           "claude",
                                           "codex",
                                           "copilot",
-                                          "opencode"
+                                          "opencode",
+                                          "antigravity"
                                         ],
                                         "example": "claude"
                                       },

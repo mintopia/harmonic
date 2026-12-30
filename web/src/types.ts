@@ -1,3 +1,4 @@
+import type { PodHarnessId } from '../../src/domain/harness.js';
 import type { PromptCategory } from '../../src/domain/prompt-library.js';
 import type { PromptStepKind } from '../../src/execution/prompt-assembly.js';
 import type { TrackerResolveFailureCode } from '../../src/tracker/adapter.js';
@@ -1151,6 +1152,7 @@ export interface ModelCatalogEntry {
   id: string;
   price?: ModelPrice;
   contextWindow?: number;
+  subagentOnly?: boolean;
 }
 
 export interface ModelPrice {
@@ -1398,11 +1400,10 @@ export interface ConfigLayers {
   harnessPermissionModes: Record<string, { modes: Record<string, string>; defaultMode: string }>;
 }
 
-export type CredentialHarness = 'claude' | 'codex' | 'copilot' | 'opencode';
 export type CredentialKind = 'oauth-token' | 'api-key';
 
 export interface TargetCredential {
-  harness: CredentialHarness;
+  harness: PodHarnessId;
   kind: CredentialKind;
   harnessConfigured: boolean;
   set: boolean;

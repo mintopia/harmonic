@@ -3,7 +3,8 @@ import { useEffect, useState } from 'react';
 import { formatCost } from '../cost';
 import { isEpicListRow, type EpicListRow, type Task, type TaskListItem, type Workspace } from '../types';
 import { TASK_STATES } from '../types';
-import { TABLE_HARNESSES, TABLE_PRIORITIES, type TableFilters, type SortKey } from '../router-model';
+import { harnessLabel, HARNESS_IDS } from '../../../src/domain/harness.js';
+import { TABLE_PRIORITIES, type TableFilters, type SortKey } from '../router-model';
 import {
   btnGhost,
   btnPrimary,
@@ -311,7 +312,8 @@ export function TableView({
         <FilterSelect
           label="Harness"
           allLabel="All harnesses"
-          options={TABLE_HARNESSES}
+          options={HARNESS_IDS}
+          optionLabel={harnessLabel}
           selected={harness}
           onChange={(next) => onFiltersChange({ ...filters, harness: next })}
         />

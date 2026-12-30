@@ -139,7 +139,7 @@ export class MergeCoordinator {
     const runConflictTurn = async (ctx: ConflictResolveContext, repoDir: string, repo?: string): Promise<void> => {
       try {
         if (!route.ok) {
-          logger.warn('epic conflict turn skipped: harness not configured', { epicRef: input.epicRef, harness: route.harness, routingLabel: route.label ?? '' });
+          logger.warn(`epic conflict turn skipped: ${route.reason}`, { epicRef: input.epicRef, harness: route.harness, routingLabel: route.label ?? '' });
           return;
         }
         const { harness: harnessId, model, config: harness } = route;

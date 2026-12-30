@@ -2,7 +2,8 @@ import type { ReactNode } from 'react';
 import type { AppConfig } from '../types';
 import { field, selectField } from '../ui';
 import { FieldError, fieldLabel } from './SettingsSection';
-import { providerLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
+import { isSubagentOnly, selectableModels } from '../../../src/domain/model-catalog.js';
 import { defaultHarnessId } from './verification-override-model';
 
 type Classifier = AppConfig['classifier'];
@@ -31,7 +32,7 @@ export function GlobalClassifierSettings({
   const set = (patch: Partial<Classifier>) => onChange({ ...config, classifier: { ...classifier, ...patch } });
   const harness = classifier.harness ?? defaultHarnessId(config);
   const model = classifier.model ?? config.harnesses[harness]?.defaultModel ?? '';
-  const pairs = Object.entries(config.harnesses).flatMap(([id, h]) => h.models.map((m) => ({ harness: id, model: m.id })));
+  const pairs = Object.entries(config.harnesses).flatMap(([id, h]) => selectableModels(h).map((m) => ({ harness: id, model: m.id })));
   if (!pairs.some((p) => p.harness === harness && p.model === model)) pairs.push({ harness, model });
   return (
     <div className="flex flex-col gap-3.5">
@@ -58,7 +59,9 @@ export function GlobalClassifierSettings({
               }}
             >
               {pairs.map((p) => (
-                <option key={pairValue(p.harness, p.model)} value={pairValue(p.harness, p.model)}>{providerLabel(p.harness)} · {p.model}</option>
+                <option key={pairValue(p.harness, p.model)} value={pairValue(p.harness, p.model)} disabled={isSubagentOnly(config.harnesses[p.harness], p.model)}>
+                  {harnessLabel(p.harness)} · {p.model}{isSubagentOnly(config.harnesses[p.harness], p.model) ? ' (Subagent only)' : ''}
+                </option>
               ))}
             </select>
             <FieldError message={errors['classifier.harness'] ?? errors['classifier.model']} />

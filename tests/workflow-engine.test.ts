@@ -446,6 +446,21 @@ describe('WorkflowEngine', () => {
       expect(JSON.parse(row!.usage!)).toMatchObject({ models: { 'stub-model': { inputTokens: 10, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 } } });
     });
 
+    it('never reads a verdict from a critic whose turn ended in an Antigravity error, and keeps its usage', async () => {
+      const agent = join(import.meta.dirname, 'fixtures', 'antigravity-turn-agent.mjs');
+      const getConfig = () => {
+        const config = baselineConfig();
+        config.harnesses.antigravity = { ...config.harnesses.antigravity, command: process.execPath, args: [agent], env: { FAKE_BRAIN: dir, FAKE_TURN: 'work-then-error' }, sessionLogDir: dir };
+        return config;
+      };
+      const { task, run } = await startTask(flow(`  - id: review\n    uses: critic\n    with:\n      harness: antigravity\n      model: gemini-4-neon-high\n      prompt: hi\n`));
+      await engine({ agent: { drive: createAcpCriticDrive(testSpawnProcessGroup), getConfig, prompts: bundledEnginePrompts, route: async () => { throw new Error('none'); }, resolveOption: async () => { throw new Error('none'); }, resolvePrompt: async (text) => text, promptFields: async () => ({}) as never } }).run(task, run);
+      const [row] = await stepRows(task.id);
+      expect(row).toMatchObject({ outcome: 'inconclusive', summary: expect.stringMatching(/^⚠ agent executor error: .*API key not valid/) });
+      expect(completions).toBe(0);
+      expect(JSON.parse(row!.usage!)).toMatchObject({ models: { 'gemini-4-neon-high': { inputTokens: 100, outputTokens: 10 } } });
+    });
+
     it.each(['paused', 'settled'] as const)('halts on a %s turn: the step row stays unfinished, nothing escalates or completes, later steps do not run', async (halt) => {
       const { task, run } = await startTask(flow(twoSteps));
       await agentEngine(scripted({ halt })).run(task, run);
@@ -558,6 +573,15 @@ describe('WorkflowEngine', () => {
       await agentEngine().run(task, run);
       expect((await stepRows(task.id))[0]).toMatchObject({ outcome: 'inconclusive', summary: "Harness 'codex' is not configured." });
       expect(escalations[0]).toContain("Harness 'codex' is not configured.");
+      expect(driven).toEqual([]);
+    });
+
+    it('refuses a Subagent only Model named without a Harness once the Harness is known', async () => {
+      const config = stubConfig();
+      config.harnesses.claude.models.push({ id: 'stub-lite', subagentOnly: true });
+      const { task, run } = await startTask(flow(`  - id: build\n    uses: agent\n    with:\n      model: stub-lite\n      prompt: hi\n`));
+      await agentEngine({ getConfig: () => config }).run(task, run);
+      expect((await stepRows(task.id))[0]).toMatchObject({ outcome: 'inconclusive', summary: "Model 'stub-lite' is Subagent only: the Claude Harness runs it for its own Subagents, so it cannot be chosen." });
       expect(driven).toEqual([]);
     });
 

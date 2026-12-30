@@ -9,7 +9,7 @@ import { useAsyncResource } from '../useAsyncResource';
 import { DiscoveryModelPicker } from './DiscoveryModelPicker';
 import { modelOptionRows } from './model-option-model';
 import { FieldError, fieldLabel } from './SettingsSection';
-import { providerLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import { defaultHarnessId } from './verification-override-model';
 
 type Backend = NonNullable<Workspace['classifierBackend']>;
@@ -232,7 +232,7 @@ export function RouteClassifierSettings({
                 onChange={(e) => set({ classifierHarness: e.target.value, classifierModel: config.harnesses[e.target.value]?.defaultModel ?? null })}
               >
                 {Object.keys(config.harnesses).map((h) => (
-                  <option key={h} value={h}>{providerLabel(h)}</option>
+                  <option key={h} value={h}>{harnessLabel(h)}</option>
                 ))}
               </select>
             </Labeled>
@@ -243,7 +243,7 @@ export function RouteClassifierSettings({
                 ariaLabel="Model"
                 harness={harness}
                 value={model}
-                options={(config.harnesses[harness]?.models ?? []).map((m) => m.id)}
+                catalog={config.harnesses[harness]?.models ?? []}
                 onChange={(next) => set({ classifierHarness: harness, classifierModel: next || null })}
               />
               <FieldError message={errors['classifierModel']} />

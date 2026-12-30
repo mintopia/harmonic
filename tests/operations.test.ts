@@ -159,25 +159,18 @@ describe('Auto-Runner operations (issue #289)', () => {
     try {
       const task = await server.app.ctx.tasks.create({ prompt: 'trace a scheduled pick', isolationMode: 'worktree' });
       server.app.ctx.autoRunner.poke();
-      await vi.waitFor(() => {
+      const { pick, run, tick } = await vi.waitFor(() => {
         const spans = exporter.getFinishedSpans();
         const pick = spans.find(
           (span) => span.name === 'harmonic.auto-runner.pick-start' && span.attributes['task.id'] === task.id,
         );
         const run = spans.find((span) => span.name === 'harmonic.attempt' && span.attributes['task.id'] === task.id);
-        expect(pick).toBeDefined();
-        expect(run).toBeDefined();
-        expect(spans.find((span) => span.spanContext().spanId === pick?.parentSpanContext?.spanId)).toBeDefined();
+        if (!pick || !run) throw new Error('Expected pick/start and Run Operations for the scheduled task');
+        const tick = spans.find((span) => span.spanContext().spanId === pick.parentSpanContext?.spanId);
+        if (!tick) throw new Error('Expected scheduler tick Operation');
+        return { pick, run, tick };
       });
 
-      const spans = exporter.getFinishedSpans();
-      const pick = spans.find(
-        (span) => span.name === 'harmonic.auto-runner.pick-start' && span.attributes['task.id'] === task.id,
-      );
-      const run = spans.find((span) => span.name === 'harmonic.attempt' && span.attributes['task.id'] === task.id);
-      if (!pick || !run) throw new Error('Expected pick/start and Run Operations for the scheduled task');
-      const tick = spans.find((span) => span.spanContext().spanId === pick.parentSpanContext?.spanId);
-      if (!tick) throw new Error('Expected scheduler tick Operation');
       expect(tick.name).toBe('harmonic.auto-runner.tick');
       expect(pick.parentSpanContext?.spanId).toBe(tick.spanContext().spanId);
       expect(run.parentSpanContext?.spanId).toBe(pick.spanContext().spanId);

@@ -779,7 +779,7 @@ _Avoid_: feature, plugin, extension
 
 **Model**:
 A first-class entry in a Harness's **Model catalog** —
-`{ id, price, contextWindow }` — the unit a Task, Conversation, or Subagent
+`{ id, price, contextWindow, subagentOnly }` — the unit a Task, Conversation, or Subagent
 pins. Owned by its Harness, so the same id may carry a *different* price under a
 different Harness (Copilot). The catalog is **open**: a custom id is a valid
 entry with no price / context window, so its Cost is flagged *incomplete*, never
@@ -965,8 +965,8 @@ _Avoid_: root process (fine inside Process-Tree internals; the UI term is Agent)
 **Subagent**:
 A nested agent a Harness spawns within an Attempt or Conversation — itself a
 token-spending session with its own model and Usage. Discovered from the
-Harness's native logs; its Usage rolls up into the parent's. Claude and
-Copilot spawn them; Codex does not.
+Harness's native logs; its Usage rolls up into the parent's. Claude,
+Codex, Copilot and Antigravity spawn them.
 _Avoid_: helper, child task
 
 **Process Tree**:
@@ -990,8 +990,8 @@ _Avoid_: plugin, driver
 **Usage Collector**:
 The per-Harness mechanism that parses the Harness's native session logs into
 Usage and the Process Tree — a per-model token breakdown across the parent and
-every Subagent session. Claude and Codex read jsonl transcripts; Copilot and
-OpenCode read their SQLite session stores. Each Harness has exactly one. ACP result metadata and OTel
+every Subagent session. Claude, Codex and Antigravity read jsonl transcripts;
+Copilot and OpenCode read their SQLite session stores. Each Harness has exactly one. ACP result metadata and OTel
 are no longer the source (see ADR 0009).
 _Avoid_: log parser (it is more than one log)
 

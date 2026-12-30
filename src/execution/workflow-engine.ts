@@ -1,8 +1,10 @@
+import { AcpTurnFailedError } from '../acp/driver.js';
 import { usageFromAcp } from './usage.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AcpInitializeResult } from '../acp/driver.js';
-import type { AppConfig, HarnessConfig, HarnessId, VerificationCommand } from '../config.js';
+import type { AppConfig, HarnessConfig, VerificationCommand } from '../config.js';
+import { harnessLabel, isHarnessId, isPodHarness } from '../domain/harness.js';
 import { HOME_REPO_PATH, type AttemptRow, type TaskOrigin, type TaskRepo, type TaskRow, type WorkflowStepOutcome } from '../db/schema.js';
 import type { TrackerRef } from '../tracker/adapter.js';
 import type { VarRecord } from '../domain/workflow-vars.js';
@@ -766,8 +768,14 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       await this.recordStepPrompt(ctx, stepRunId, route, prompt);
       const before = await markRepos(repos, pod);
       const dirtyBefore = await dirtyRepos(repos, pod);
-      const result = await this.driveCritic({ ctx, step, stepRunId, pass, pod, route, cwd }, prompt);
-      if (result.usage) await this.deps.stepRuns.setUsage(stepRunId, usageFromAcp(result.usage, route.model));
+      const recordUsage = async (usage: Record<string, unknown> | undefined): Promise<void> => {
+        if (usage) await this.deps.stepRuns.setUsage(stepRunId, usageFromAcp(usage, route.model));
+      };
+      const result = await this.driveCritic({ ctx, step, stepRunId, pass, pod, route, cwd }, prompt).catch(async (error: unknown) => {
+        if (error instanceof AcpTurnFailedError) await recordUsage(error.result.usage);
+        throw error;
+      });
+      await recordUsage(result.usage);
       const output = mask(result.output);
       const moved = movedRepos(before, await markRepos(repos, pod));
       const dirtied = (await dirtyRepos(repos, pod)).filter((path) => !dirtyBefore.includes(path));
@@ -851,7 +859,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
       route = picked.route;
     }
     if (!route.ok) return { failure: inconclusiveStep(route.reason, mask) };
-    const missing = this.missingCredential(pod, ctx.podTarget, route.harness);
+    const missing = this.podRefusal(pod, ctx.podTarget, route.harness);
     return missing ? { failure: missing } : { route };
   }
 
@@ -895,12 +903,15 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     return renderAgentPrompt(await this.deps.agent.resolvePrompt(text), fields, context);
   }
 
-  private missingCredential(pod: PodSession | undefined, target: string | undefined, harness: string): StepResult | undefined {
-    const required = Object.hasOwn(HARNESS_CREDENTIALS, harness) ? HARNESS_CREDENTIALS[harness as HarnessId] : undefined;
-    if (!pod || !required || pod.hasCredential(required.envName)) return undefined;
-    const label = `${harness.charAt(0).toUpperCase()}${harness.slice(1)}`;
-    const summary = `Target ${target} has no credential for Harness ${label}. Add one in Execution Targets \u203a ${target} \u203a Credentials, or change the Step's Harness. Harmonic never falls back to local.`;
-    return { outcome: 'inconclusive', summary, stdout: '', exitCode: null, output: '', configFailure: true };
+  private podRefusal(pod: PodSession | undefined, target: string | undefined, harness: string): StepResult | undefined {
+    if (!pod) return undefined;
+    const refuse = (summary: string): StepResult => ({ outcome: 'inconclusive', summary, stdout: '', exitCode: null, output: '', configFailure: true });
+    if (isHarnessId(harness) && !isPodHarness(harness)) {
+      return refuse(`Target ${target} cannot run Harness ${harnessLabel(harness)}: it is not supported on Kubernetes Execution Targets yet. Change the Step's Harness, or run the Step on local. Harmonic never falls back to local.`);
+    }
+    const required = isPodHarness(harness) ? HARNESS_CREDENTIALS[harness] : undefined;
+    if (!required || pod.hasCredential(required.envName)) return undefined;
+    return refuse(`Target ${target} has no credential for Harness ${harnessLabel(harness)}. Add one in Execution Targets \u203a ${target} \u203a Credentials, or change the Step's Harness. Harmonic never falls back to local.`);
   }
 
   private async promptFields(task: S, context: ExpressionContext, route: { harness: string; model: string }, workingDir: string = this.deps.cwdFor(task)): Promise<Record<string, string | number>> {
@@ -1086,7 +1097,7 @@ export class WorkflowEngine<S extends EngineSubject = TaskRow> {
     } finally {
       await transcript?.finish();
     }
-    return { outcome: 'pass', summary: `agent turn finished on ${route.harness}/${route.model}`, stdout: mask(output), exitCode: null, output: mask(output) };
+    return { outcome: 'pass', summary: `agent turn finished on ${harnessLabel(route.harness)} · ${route.model}`, stdout: mask(output), exitCode: null, output: mask(output) };
   }
 
   private async postMergeCheck(ctx: RunContext<S>, step: WorkflowStepDefinition, env: Record<string, string>): Promise<StepResult> {

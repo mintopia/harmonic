@@ -50,7 +50,7 @@ describe('SettingsStore (issue #391)', () => {
 
     const store = await SettingsStore.create(dir);
     const base = baselineConfig();
-    const harnessIds = ['claude', 'codex', 'copilot', 'opencode'] satisfies Array<keyof typeof base.harnesses>;
+    const harnessIds = ['claude', 'codex', 'copilot', 'opencode', 'antigravity'] satisfies Array<keyof typeof base.harnesses>;
     for (const id of harnessIds) {
       for (const baseModel of base.harnesses[id].models) {
         const resolved = store.getGlobal().harnesses[id].models.find((m) => m.id === baseModel.id);
@@ -382,7 +382,7 @@ describe('SettingsStore (issue #391)', () => {
       await store.updateGlobal({ maxAttempts: 5, drive: { prompt: 'Changed.' } });
       await store.setOverrides(1, { priority: 'low' });
       await store.setOverrides(3, { priority: 'high' });
-      await store.setDefaultWorkflow('implement');
+      await store.setDefaultWorkflowUnchecked('implement');
       await store.replaceGlobal({ ...store.getGlobal(), maxAttempts: 6 });
 
       const written = onDisk();

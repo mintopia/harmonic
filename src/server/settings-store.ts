@@ -8,7 +8,7 @@ import type { WorkspaceOverrides, ResolvedOverrides, WorkspaceSettingsStore } fr
 import {
   appConfigSchema,
   baselineConfig,
-  criticModelIssues,
+  saveTimeModelChoiceIssues,
   mergeConfig,
   type AppConfig,
   type DeepPartial,
@@ -249,9 +249,8 @@ function migrateWorkspaceCriticHarnesses(entry: unknown, catalog: HarnessCatalog
   return migrated;
 }
 
-/** Save-time check (not a load-time one, so a migrated Critic with an unmatched Model never blocks boot). */
-function assertCriticModels(config: AppConfig): AppConfig {
-  const [first] = criticModelIssues(config.verify, config.harnesses);
+function assertModelChoicesOnSave(config: AppConfig): AppConfig {
+  const [first] = saveTimeModelChoiceIssues(config);
   if (first) throw new DomainError('validation', `${first.path.join('.')}: ${first.message}`);
   return config;
 }
@@ -398,21 +397,20 @@ export class SettingsStore implements WorkspaceSettingsStore {
 
   async updateGlobal(patch: DeepPartial<AppConfig>): Promise<AppConfig> {
     this.reloadIfChanged();
-    this.global = assertCriticModels(mergeConfig(this.global, restoreConfigSecrets(patch, this.global)));
+    this.global = assertModelChoicesOnSave(mergeConfig(this.global, restoreConfigSecrets(patch, this.global)));
     this.globalPatch = deepDiff(baselineConfig(), this.global) ?? {};
     this.persist();
     return this.global;
   }
 
-  /** Sets the global default workflow without the save-time Critic Model check, which must never block a boot. */
-  async setDefaultWorkflow(name: string): Promise<void> {
+  async setDefaultWorkflowUnchecked(name: string): Promise<void> {
     this.reloadIfChanged();
     this.global = mergeConfig(this.global, { defaults: { workflow: name } });
     this.globalPatch = deepDiff(baselineConfig(), this.global) ?? {};
     this.persist();
   }
 
-  async setDefaultEpicWorkflow(name: string): Promise<void> {
+  async setDefaultEpicWorkflowUnchecked(name: string): Promise<void> {
     this.reloadIfChanged();
     this.global = mergeConfig(this.global, { defaults: { epicWorkflow: name } });
     this.globalPatch = deepDiff(baselineConfig(), this.global) ?? {};
@@ -421,7 +419,7 @@ export class SettingsStore implements WorkspaceSettingsStore {
 
   async replaceGlobal(config: AppConfig): Promise<AppConfig> {
     this.reloadIfChanged();
-    this.global = assertCriticModels(appConfigSchema.parse(restoreConfigSecrets(config, this.global)));
+    this.global = assertModelChoicesOnSave(appConfigSchema.parse(restoreConfigSecrets(config, this.global)));
     this.globalPatch = deepDiff(baselineConfig(), this.global) ?? {};
     this.persist();
     return this.global;

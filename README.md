@@ -15,7 +15,7 @@ needs you.
 
 It's built to run alongside **Matt Pocock's Skills**, which turn a spec
 into labelled tickets in your tracker; Harmonic is the layer that runs
-them. It drives agent harnesses (Claude Code, Codex, Copilot, OpenCode)
+them. It drives agent harnesses (Claude Code, Codex, Copilot, OpenCode, Antigravity)
 over [ACP](https://agentclientprotocol.com), so they're interchangeable
 with no vendor lock-in. You can also queue a one-off task by hand. Tasks
 finish automatically after configured verification; work that needs a human

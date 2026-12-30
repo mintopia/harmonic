@@ -52,6 +52,7 @@ describe('the bundled engine prompts at defaults reproduce the prior Attempt pro
 
   it('peerLiveMessage', () => {
     expect(peerFrame({ id: 4, harness: 'claude' }, 'use the helper', defaults())).toBe('Message from Task #4 (Claude):\n\nuse the helper');
+    expect(peerFrame({ id: 5, harness: 'opencode' }, 'use the helper', defaults())).toBe('Message from Task #5 (OpenCode):\n\nuse the helper');
   });
 
   it('rebaseConflict', () => {

@@ -302,7 +302,7 @@ async function handlePrompt(msg) {
       ],
     });
     // `writeIfPermitted` scripts a write that happens only when the permission was granted.
-    if (outcome?.outcome === 'selected' && outcome.optionId !== 'reject') {
+    if (outcome?.outcome?.outcome === 'selected' && outcome.outcome.optionId !== 'reject') {
       for (const [rel, content] of Object.entries(scenario.writeIfPermitted ?? {})) {
         const path = resolve(process.cwd(), rel);
         mkdirSync(dirname(path), { recursive: true });

@@ -6,7 +6,6 @@ import { z } from 'zod';
 import type { ExecutionContext } from '../app.js';
 import { adapterFor } from '../../execution/harness/registry.js';
 import {
-  HARNESS_IDS,
   ISOLATION_MODES,
   PRIORITIES,
   appConfigSchema,
@@ -18,6 +17,7 @@ import {
   workflowLabelSchema,
   modelOptionsSchema,
 } from '../../config.js';
+import { HARNESS_IDS } from '../../domain/harness.js';
 import { directWorkspaceRefusal, workspaceMixedRefusal } from '../../execution/workspace-execution-targets.js';
 import { workflowReferenceProblems } from '../../domain/workflow-labels.js';
 import type { WorkflowLibrary } from '../../domain/workflow-library-store.js';

@@ -169,7 +169,6 @@ const taskWithDepsSchema = z
     id: z.number().meta({ example: 4821 }),
     prompt: z.string().meta({ example: 'Add rate limiting to POST /api/tasks' }),
     workspaceId: z.number().meta({ example: 1 }),
-    /** One of config.ts's HARNESS_IDS; stored as plain text. */
     harness: z.string().meta({ example: 'claude' }),
     model: z.string().meta({ example: 'sonnet-5' }),
     workingDir: z.string().meta({ example: '/home/dev/harmonic' }),
@@ -1188,7 +1187,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
     }
     if (log.status !== 'available' && !adapter.exportTranscript) {
       const owner = await archiveOwner(run);
-      const archived = owner ? await ctx.archive.archivedTranscript(owner, run.number, 'implementation', nativePath) : null;
+      const archived = owner ? await ctx.archive.archivedTranscript(owner, run.number, 'implementation', nativePath, session.harness) : null;
       if (archived) {
         log = await readTranscriptLog({ harness: session.harness, path: archived, ...range });
         fromArchive = log.status === 'available';

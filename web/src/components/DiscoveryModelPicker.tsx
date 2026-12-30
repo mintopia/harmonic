@@ -1,4 +1,6 @@
 import { useState } from 'react';
+import type { ModelCatalogEntry } from '../types.js';
+import { selectableModels } from '../../../src/domain/model-catalog.js';
 import { api } from '../api.js';
 import { labelType, selectField } from '../ui.js';
 import { LoadErrorNote } from './LoadError.js';
@@ -8,13 +10,15 @@ import { useLiveEffect } from '../useLiveEffect.js';
 
 const fieldLabel = `mb-1 block ${labelType} text-muted`;
 
-export function DiscoveryModelPicker({ harness, value, options, id, onChange, compact, ariaLabel }: { harness: string; value: string; options: string[]; id: string; onChange: (model: string) => void; compact?: boolean; ariaLabel?: string }) {
+export function DiscoveryModelPicker({ harness, value, catalog, id, onChange, compact, ariaLabel }: { harness: string; value: string; catalog: readonly ModelCatalogEntry[]; id: string; onChange: (model: string) => void; compact?: boolean; ariaLabel?: string }) {
   const [provider, setProvider] = useState('');
   const providers = useAsyncResource(() => api.harnessProviders(harness), [harness]);
   const models = useAsyncResource(provider ? () => api.harnessModels(harness, provider) : null, [harness, provider]);
   useLiveEffect(() => setProvider(''), [harness]);
   const providerList = providers.data?.providers ?? [];
   const modelList = models.data?.models ?? [];
+  const selectable = selectableModels({ models: catalog }).map((model) => model.id);
+  const hidden = new Set(catalog.filter((model) => model.subagentOnly).map((model) => model.id));
   return (
     <>
       {(providerList.length > 0 || providers.error) && (
@@ -31,7 +35,7 @@ export function DiscoveryModelPicker({ harness, value, options, id, onChange, co
           {providers.error && <LoadErrorNote message={providers.error} onRetry={providers.reload} />}
         </div>
       )}
-      <ModelCombobox id={id} compact={compact} ariaLabel={ariaLabel} value={value} onChange={onChange} options={[...new Set([...options, ...modelList.map((model) => model.id)])]} />
+      <ModelCombobox id={id} compact={compact} ariaLabel={ariaLabel} value={value} onChange={onChange} options={[...new Set([...selectable, ...modelList.map((model) => model.id).filter((model) => !hidden.has(model))])]} />
       {models.error && <LoadErrorNote message={`${models.error} — only curated models are listed`} onRetry={models.reload} />}
     </>
   );

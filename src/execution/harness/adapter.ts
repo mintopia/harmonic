@@ -1,3 +1,4 @@
+import type { AcpLogin, FindTurnError } from '../../acp/driver.js';
 import type { ModelPrice } from '../../domain/pricing.js';
 import type { ModelUsage } from '../../domain/usage.js';
 import type { ParsedSession } from '../usage.js';
@@ -12,11 +13,13 @@ export interface SpawnInput {
   cwd: string;
   /** Operator override for the harness's session-log root (config). */
   sessionLogDir?: string | undefined;
+  /** The `env` from the harness's own settings, without anything inherited from Harmonic's environment. */
+  harnessEnv?: Readonly<Record<string, string>> | undefined;
   /**
    * True when no human is on the turn (autonomous task run), so a harness with
-   * no ACP permission mode must be pushed into auto-approve some other way. An
-   * operator-driven Conversation leaves this unset so its permission prompts
-   * still surface.
+   * no ACP permission mode must be pushed into auto-approve some other way
+   * (spawn env or `spawnArgs`). An operator-driven Conversation leaves this
+   * unset so its permission prompts still surface.
    */
   unattended?: boolean | undefined;
 }
@@ -39,9 +42,12 @@ export interface SessionTailReader {
 /**
  * The per-Harness Usage source: how to read a per-model breakdown, either
  * straight off the ACP prompt result (codex) or out of the native session
- * log (claude). Aggregate totals come from the generic ACP `usage` path.
+ * log (claude). Aggregate totals come from the generic ACP
+ * `usage` path unless `acpTotalsArePerTurn` is set or the Session has Subagents.
  */
 export interface UsageCollector {
+  /** Set when ACP totals cover one turn while the session log covers the whole Session, so totals must come from the log. */
+  acpTotalsArePerTurn?: true;
   /** Discover the actual native transcript a Harness wrote for a Session.
    * Unlike {@link sessionLogFile}, this must not reconstruct a path from cwd. */
   resolveTranscriptPath?(input: { sessionLogDir?: string | undefined; sessionId: string }): Promise<string | null>;
@@ -87,6 +93,12 @@ export interface TranscriptCollector {
   events(entry: unknown, firstId: number, parentToolUseId?: string): TranscriptLogEvent[];
   isDuplicateMessage?(entry: unknown, previousEntry: unknown): boolean;
   subagents?(rootPath: string): Promise<Array<{ path: string; parentToolUseId: string }>>;
+  /**
+   * For a harness whose transcripts share a basename or link to files outside
+   * their own directory: `files` lists every file to archive, transcript
+   * included, and each keeps its path relative to `root`.
+   */
+  archive?: { root(transcriptPath: string): string; files(transcriptPath: string): Promise<string[]> };
 }
 
 /** A provider the harness discovered from its current local configuration. */
@@ -145,6 +157,12 @@ export interface HarnessAdapter {
    * from Harmonic's own environment.
    */
   spawnEnv(input: SpawnInput): Record<string, string | undefined>;
+  /** The ACP login for one spawn, from the harness's own settings `env`; absent when the harness logs in by itself. */
+  login?(harnessEnv: Readonly<Record<string, string>>): AcpLogin;
+  /** Recognises a failed turn the harness ends as a success; absent when it reports failures over ACP. */
+  turnErrorFinder?(input: { sessionLogDir?: string | undefined }): FindTurnError;
+  /** Extra command-line arguments for one spawn, appended after the configured harness args. */
+  spawnArgs?(input: SpawnInput): string[];
   /**
    * ACP modelId to pin via `session/set_model` immediately after
    * `session/new`, for harnesses with no reliable spawn-time pin
