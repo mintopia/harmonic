@@ -216,10 +216,7 @@ async function handlePrompt(msg) {
     notify('session/update', { sessionId: msg.params.sessionId, update });
   }
 
-  // `waitForSteer: true` keeps the turn in flight until a `_session/steering`
-  // injection lands (bounded so a broken test still exits), making the
-  // mid-turn-steer test independent of scheduler timing. `releaseFile` ends the
-  // wait once that file exists, for tests where no injection can land.
+  // Bounded so a broken test exits; `releaseFile` ends the wait where no steer can land.
   if (scenario.waitForSteer) {
     const deadline = Date.now() + 15_000;
     while (!steerInjectedThisTurn && !cancelRequested && Date.now() < deadline && !(scenario.releaseFile && existsSync(scenario.releaseFile))) {

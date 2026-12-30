@@ -60,7 +60,6 @@ describe('Session re-use on Retry (worktree isolation)', () => {
     await server?.close();
   });
 
-  /** Age the Session past its cache-warm window. */
   const coolSession = (sessionRowId: number) =>
     server.app.ctx.asyncDb.write((d) =>
       d.update(sessions).set({ lastActiveAt: Date.now() - (CACHE_WARM_SECONDS + 1) * 1000 }).where(eq(sessions.id, sessionRowId)).run(),

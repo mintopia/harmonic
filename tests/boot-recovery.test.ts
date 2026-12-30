@@ -109,9 +109,8 @@ describe('boot crash-recovery', () => {
       const dataDir = server.dataDir;
       const mainTipAfterMerge = git(repo, 'rev-parse', 'main');
 
-      // `done`: settled cleanly. `working`: settle died before the Task reached done.
-      // `escalated`: accepted-then-merged, settle died. `ready`: the verify/requeue
-      // loop requeued the Task while its accept-merge was still in flight.
+      // States a dead settle can leave (`escalated`: accepted then merged;
+      // `ready`: requeued by verify mid-merge).
       for (const leftState of ['done', 'working', 'escalated', 'ready']) {
         await server.app.close();
         const sqlite = createClient({ url: `file:${join(dataDir, 'harmonic.db')}` });
