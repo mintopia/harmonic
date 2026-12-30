@@ -97,6 +97,8 @@ Harmonic writes only the `**Status:**` field, in two cases:
 - Integrating an Epic sets its feature's `spec.md` to `**Status:** closed` and
   commits it.
 
+A gitignored ticket folder is updated on disk without a commit.
+
 `claim` and `release` are no-ops, because the format has no assignee. Harmonic
 still tracks reservations in its own DB. The scheduler does not read an assignee
 or identity for eligibility or ownership. There is no PR concept, so no `openPR`.

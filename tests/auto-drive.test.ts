@@ -537,6 +537,25 @@ describe('AutoDrive.closeTicket — file-backed tracker commits its status chang
     expect(await Git.isDirty(repo)).toBe(false);
   });
 
+  it('closes a ticket in a gitignored tracker folder without a commit (#1071)', async () => {
+    g('rm', '-r', '-q', '--cached', '.scratch');
+    writeFileSync(join(repo, '.gitignore'), '.scratch/\n');
+    g('add', '.gitignore');
+    g('commit', '-q', '-m', 'keep tickets local');
+    const before = g('rev-parse', 'HEAD');
+    const adapter = localMarkdownAdapter(join(repo, '.scratch'));
+    const commits: unknown[] = [];
+    const failures: unknown[] = [];
+    const drive = new AutoDrive(() => null, async () => adapter, undefined, undefined, (_task, commit) => commits.push(commit), (_task, error) => failures.push(error));
+
+    expect(await drive.closeTicket(worktreeTask({ trackerRef: trackerRef(7), workingDir: repo }))).toBe(true);
+
+    expect(failures).toEqual([]);
+    expect(commits).toEqual([null]);
+    expect(readFileSync(join(repo, '.scratch/issues/07-fix.md'), 'utf8')).toContain('**Status:** closed');
+    expect(g('rev-parse', 'HEAD')).toBe(before);
+  });
+
   it('fires onTicketClosed with the commit oid + changed paths for a file-backed tracker', async () => {
     const adapter = localMarkdownAdapter(join(repo, '.scratch'));
     const commits: ({ oid: string; paths: string[] } | null)[] = [];

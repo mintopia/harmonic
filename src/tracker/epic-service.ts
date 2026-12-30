@@ -32,7 +32,6 @@ import { EpicWorktreePool } from '../execution/epic-worktree-pool.js';
 import { epicChildRepos } from '../execution/epic-repos.js';
 import { syncPublishedEpic } from '../execution/epic-publication.js';
 import { Git } from '../execution/git.js';
-import { writeToTracker } from '../execution/tracker-write.js';
 import { forEachYielding } from '../reliability/yield.js';
 import type { CommandSpawn } from '../verification/command-verifier.js';
 import type { EpicIntegrationOutcome } from '../execution/merge-coordinator.js';
@@ -209,7 +208,7 @@ export class TrackerEpicService implements EpicService {
           comment: async (epicRef, body) => {
             const tracker = await adapter();
             if (!tracker.comment) return false;
-            await writeToTracker(tracker, { repoDir: workspace.workingDir, ref: epicRef, message: body }, () => tracker.comment!({ ref: epicRef, title: '', state: 'open' }, body));
+            await tracker.comment({ ref: epicRef, title: '', state: 'open' }, body);
             return true;
           },
         },
