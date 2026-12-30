@@ -48,7 +48,6 @@ export interface EpicIntegrateState {
   /** The running phase and its age (ms) while `inFlight`, so a stuck attempt is
    * legible ("verifying" for 18m) instead of an opaque badge; `null` at rest. */
   phase: { phase: 'verifying' | 'merging'; sinceMs: number } | null;
-  /** What the in-flight refresh corrective turn is doing while integration waits for it; `null` when none runs. */
   resolving: string | null;
 }
 

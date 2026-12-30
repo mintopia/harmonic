@@ -229,7 +229,6 @@ export class EpicCoordinator {
     epicState?: (epicRef: TrackerRef) => Promise<'open' | 'integrating' | 'integrated' | null>;
     /** Notify clients that an in-place Epic settled without an Integration branch. */
     onCompletedInPlace?: (event: { epicRef: TrackerRef; baseBranch: string; leftBranch?: string }) => void;
-    /** Describes the Epic's in-flight refresh corrective turn, which integration waits for; `null` when none runs. */
     resolvingRefresh?: (epicRef: TrackerRef) => string | null;
   }) {
     this.repoDir = deps.repoDir;
@@ -629,13 +628,11 @@ export class EpicRefresh {
     escalate: (epicRef: TrackerRef, reason: string) => void;
     now?: () => number;
     backoffMs?: number;
-    /** Whether the Epic's workflow is running, and so owns the checkout of its branch. */
+    /** A running workflow owns the checkout of the Epic's branch, so no corrective turn may start. */
     isIntegrating?: (epicRef: TrackerRef) => boolean;
-    /** A corrective turn started or ended. */
     onResolvingChanged?: (epicRef: TrackerRef) => void;
   }) {}
 
-  /** What the Epic's in-flight corrective turn is doing, in whichever repo it runs; `null` when none is in flight. */
   resolving(epicRef: TrackerRef): string | null {
     for (const state of this.states.values()) {
       if ((state.phase !== 'resolving' && state.phase !== 'settling-turn') || state.target.ref !== epicRef) continue;
