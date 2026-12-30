@@ -608,12 +608,12 @@ export const Git = {
     if (paths.length === 0) return null;
     await git(dir, 'add', '--', ...paths);
     try {
-      await git(dir, 'diff', '--cached', '--quiet');
+      await git(dir, 'diff', '--cached', '--quiet', '--', ...paths);
       return null;
     } catch {
       // A non-zero exit means there are staged changes to commit.
     }
-    await gitRefWrite(dir, ...IDENTITY, 'commit', '-m', message);
+    await gitRefWrite(dir, ...IDENTITY, 'commit', '-m', message, '--', ...paths);
     return git(dir, 'rev-parse', 'HEAD');
   },
 

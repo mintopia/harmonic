@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CriticDriveRequest } from '../src/verification/critic.js';
+import { logger } from '../src/logger.js';
 import { trackerRef } from '../src/tracker/adapter.js';
 import { cancelRunningTasks, inBlock, startServer, stubHarness, waitFor, type TestServer } from './helpers.js';
 
@@ -83,6 +84,7 @@ describe('Epics across Child Repos (#1057)', () => {
   let lib: string;
   let workspaceId: number;
   let drives: CriticDriveRequest[];
+  let errors: MockInstance<typeof logger.error>;
   let agentTurn: (req: CriticDriveRequest) => void;
 
   const initRepo = (dir: string, branch: string): void => {
@@ -145,6 +147,7 @@ describe('Epics across Child Repos (#1057)', () => {
     initRepo(lib, 'main');
     drives = [];
     agentTurn = () => undefined;
+    errors = vi.spyOn(logger, 'error');
     server = await startServer(stubHarness(), {
       criticDrive: {
         run: async (req) => {
@@ -165,6 +168,7 @@ describe('Epics across Child Repos (#1057)', () => {
   afterEach(async () => {
     await cancelRunningTasks(server);
     await server.close();
+    errors.mockRestore();
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -197,7 +201,8 @@ describe('Epics across Child Repos (#1057)', () => {
     expect(readFileSync(join(web, 'web.txt'), 'utf8')).toBe('web.txt\n');
     expect(git(api, 'log', '-1', '--format=%P', 'trunk').split(' ')[0]).toBe(bases.api);
     expect(git(web, 'log', '-1', '--format=%P', 'stable').split(' ')[0]).toBe(bases.web);
-    expect([tip(home, 'main'), tip(lib)]).toEqual([bases.home, bases.lib]);
+    expect([tip(home, 'main~1'), tip(lib)]).toEqual([bases.home, bases.lib]);
+    expect(git(home, 'show', '--format=', '--name-only', 'main')).toBe('tickets/spec.md');
     expect(repos().map(hasEpic)).toEqual([false, false, false, false]);
     expect(await steps('merged')).toEqual([API, WEB]);
     expect((await steps('retired')).sort()).toEqual([LIB, API, WEB, undefined]);
@@ -206,6 +211,26 @@ describe('Epics across Child Repos (#1057)', () => {
     expect(diff).toContain(`+++ b/${API}/api.txt`);
     expect(diff).toContain(`+++ b/${WEB}/web.txt`);
     expect(repos().map((dir) => git(dir, 'worktree', 'list', '--porcelain').match(/^worktree /gm)?.length)).toEqual([1, 1, 1, 1]);
+  });
+
+  it('closes the spec of an integrated Epic with a commit on the base branch (#1071)', async () => {
+    await poll();
+    await runMember('Api member');
+    await runMember('Web member');
+    writeFileSync(join(home, 'operator.txt'), 'staged by the operator\n');
+    git(home, 'add', 'operator.txt');
+
+    await integrate();
+
+    expect((await epic()).state).toBe('integrated');
+    expect(errors.mock.calls.filter(([message]) => String(message).includes('close failed'))).toEqual([]);
+    expect(git(home, 'show', 'main:tickets/spec.md')).toBe('# Whole thing\n\nBoth members work together.\n\n**Status:** closed');
+    expect(git(home, 'show', '--format=', '--name-only', 'main')).toBe('tickets/spec.md');
+    expect(git(home, 'status', '--porcelain')).toBe('A  operator.txt');
+
+    await poll();
+    expect((await epic()).state).toBe('integrated');
+    expect((await server.app.ctx.epicService.listEpicTickets(workspaceId)).find(({ ref }) => ref === EPIC_REF)?.state).toBe('closed');
   });
 
   it('leaves an integrated Epic alone when its finished Members are still open in the tracker', async () => {

@@ -646,14 +646,14 @@ describe('epic-routes', () => {
     describe('closeIntegratedEpic (#442)', () => {
       it('closes an open Epic issue via the writable adapter, with a comment', async () => {
         const { adapter, close } = writable('open');
-        await closeIntegratedEpic(adapter, trackerRef(42));
+        await closeIntegratedEpic(adapter, '/repo', trackerRef(42));
         expect(close).toHaveBeenCalledTimes(1);
         expect(close).toHaveBeenCalledWith({ ref: '42', title: '', state: 'open' }, expect.any(String));
       });
 
       it('is idempotent: an already-closed issue is not re-closed', async () => {
         const { adapter, readTicket, close } = writable('closed');
-        await closeIntegratedEpic(adapter, trackerRef(42));
+        await closeIntegratedEpic(adapter, '/repo', trackerRef(42));
         expect(readTicket).toHaveBeenCalledTimes(1);
         expect(close).not.toHaveBeenCalled();
       });
@@ -661,7 +661,7 @@ describe('epic-routes', () => {
       it('is a best-effort no-op on an inbound-only tracker (no close capability)', async () => {
         const readTicket = vi.fn(async (r: TicketRef) => ticket({ ref: r.ref }));
         const adapter = { name: 'freeform', readTicket } as unknown as TrackerAdapter;
-        await expect(closeIntegratedEpic(adapter, trackerRef(42))).resolves.toBe(false);
+        await expect(closeIntegratedEpic(adapter, '/repo', trackerRef(42))).resolves.toBe(false);
         expect(readTicket).not.toHaveBeenCalled();
       });
     });
@@ -676,7 +676,7 @@ describe('epic-routes', () => {
         close.mockImplementation(async () => {
           order.push('close');
         });
-        await recordAndCloseIntegratedEpic({ epicRef: trackerRef(42), settle, resolveAdapter: async () => adapter, onError: () => {} });
+        await recordAndCloseIntegratedEpic({ epicRef: trackerRef(42), repoDir: '/repo', settle, resolveAdapter: async () => adapter, onError: () => {} });
         expect(settle).toHaveBeenCalledTimes(1);
         expect(close).toHaveBeenCalledTimes(1);
         expect(order).toEqual(['settle', 'close']);
@@ -688,6 +688,7 @@ describe('epic-routes', () => {
         await expect(
           recordAndCloseIntegratedEpic({
             epicRef: trackerRef(42),
+            repoDir: '/repo',
             settle,
             resolveAdapter: async () => {
               throw new Error('tracker unreachable');
@@ -705,7 +706,7 @@ describe('epic-routes', () => {
           throw new Error('db down');
         });
         await expect(
-          recordAndCloseIntegratedEpic({ epicRef: trackerRef(42), settle, resolveAdapter: async () => adapter, onError: () => {} }),
+          recordAndCloseIntegratedEpic({ epicRef: trackerRef(42), repoDir: '/repo', settle, resolveAdapter: async () => adapter, onError: () => {} }),
         ).rejects.toThrow('db down');
         expect(close).not.toHaveBeenCalled();
       });

@@ -58,8 +58,8 @@ async function assignBases(scopes: Scope[], featureIndex?: FeatureIndex): Promis
  *   sibling `spec.md` is surfaced as a wayfinder **Map** (`isMap`); that feature's
  *   issues `parent` onto it, so the board rolls each spec's tickets up under it.
  * - **Writes.** The format carries no assignee, so `claim`/`release` remain
- *   local-only. `close` and `reopen` update the ticket's `**Status:**` field,
- *   which keeps lifecycle transitions portable with GitHub and GitLab.
+ *   local-only. `close` and `reopen` update the `**Status:**` field of the
+ *   ticket or `spec.md`, which keeps lifecycle transitions portable with GitHub and GitLab.
  */
 export function localMarkdownAdapter(
   dir: string,
@@ -97,7 +97,7 @@ export function localMarkdownAdapter(
 
 /** Persist one lifecycle state through the adapter-owned Status field; returns the ticket file's absolute path so the caller can commit it. */
 async function writeStatus(root: string, ticketNumber: TrackerRef, status: string, featureIndex?: FeatureIndex): Promise<string> {
-  const ticket = (await parseAll(root, featureIndex)).find((parsed) => trackerRef(parsed.id) === ticketNumber && !parsed.isMap);
+  const ticket = (await parseAll(root, featureIndex)).find((parsed) => trackerRef(parsed.id) === ticketNumber);
   if (!ticket) throw new Error(`local-markdown: no ticket #${ticketNumber} under ${root}`);
   const raw = await readFile(ticket.path, 'utf8');
   const field = `**Status:** ${status}`;
@@ -204,11 +204,13 @@ function headingTitle(raw: string, path: string): { heading: string; title: stri
 const stripHeading = (raw: string, heading: string): string =>
   (heading ? raw.slice(raw.indexOf(heading) + heading.length) : raw).trim();
 
+const statusField = (raw: string): string => raw.match(/^\s*\*\*Status:\*\*\s*(.+?)\s*$/im)?.[1]?.trim() ?? '';
+
 /** `**Status:**` / `**Blocked by:**` are the skills' literal field markers; a body reusing them mis-parses. */
 function parse(raw: string, id: number, path: string, mtime: string, parent: number | null, base: number): Parsed {
   const { heading, title } = headingTitle(raw, path);
 
-  const status = raw.match(/^\s*\*\*Status:\*\*\s*(.+?)\s*$/im)?.[1]?.trim() ?? '';
+  const status = statusField(raw);
   const boxes = [...raw.matchAll(/^[ \t]*[-*]\s+\[([ xX])\]/gm)];
   const allChecked = boxes.length > 0 && boxes.every((m) => m[1] !== ' ');
   const state: TicketState = CLOSED_STATUS.test(status)
@@ -248,18 +250,19 @@ async function parseSpec(path: string, base: number): Promise<Parsed | null> {
     return null;
   }
   const { heading, title } = headingTitle(raw, path);
+  const state: TicketState = CLOSED_STATUS.test(statusField(raw)) ? 'closed' : 'open';
   return {
     id: base + SPEC_ID,
     path,
     title: title.replace(/^spec:\s*/i, ''),
-    state: 'open',
+    state,
     labels: [],
     body: stripHeading(raw, heading),
     blockedBy: [],
     parent: null,
     isMap: true,
     createdAt: mtime,
-    closedAt: null,
+    closedAt: state === 'closed' ? mtime : null,
   };
 }
 
