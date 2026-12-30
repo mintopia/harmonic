@@ -1,9 +1,8 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { openAsyncDb } from '../src/db/async.js';
-import { antigravityReplyLog } from '../src/execution/harness/antigravity-log.js';
 import { AttemptStore } from '../src/domain/attempts.js';
 import { TaskService } from '../src/domain/tasks.js';
 import { VerificationCoordinator, type VerificationCoordinatorDeps } from '../src/execution/verification-coordinator.js';
@@ -17,14 +16,6 @@ const REASON = '⚠ agent executor error: generating and executing: Error 400, M
 let server: TestServer | undefined;
 let brain: string | undefined;
 const newBrain = () => mkdtempSync(join(tmpdir(), 'agy-turn-'));
-const { timeoutMs: replyLogTimeoutMs } = antigravityReplyLog;
-beforeAll(() => {
-  // Must stay well above the fake agent's 300ms `late-quote` delay.
-  antigravityReplyLog.timeoutMs = 1_000;
-});
-afterAll(() => {
-  antigravityReplyLog.timeoutMs = replyLogTimeoutMs;
-});
 afterEach(async () => {
   await server?.close();
   server = undefined;

@@ -313,7 +313,7 @@ export const antigravityUsage: UsageCollector = {
 };
 
 const ERROR_REPLY_PREFIX = '⚠ agent executor error:';
-export const antigravityReplyLog = { timeoutMs: 2_000 };
+const REPLY_LOG_TIMEOUT_MS = 2_000;
 const REPLY_LOG_POLL_MS = 100;
 
 /** Real replies are logged under the step their ACP message id names; Antigravity's own error reports are not logged. */
@@ -337,7 +337,7 @@ class LoggedReplySearch implements LineAccumulator {
 
 async function waitForLoggedReply(file: string, message: LastTurnMessage): Promise<boolean> {
   const cursor = new LineCursor(file, () => new LoggedReplySearch(message));
-  const deadline = Date.now() + antigravityReplyLog.timeoutMs;
+  const deadline = Date.now() + REPLY_LOG_TIMEOUT_MS;
   for (;;) {
     await cursor.advance();
     if (cursor.acc.found) return true;
