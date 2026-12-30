@@ -601,6 +601,7 @@ const STORIES: Record<string, () => JSX.Element> = {
   epic: EpicStory,
   'epic-done': EpicStory,
   'epic-resolver': EpicStory,
+  'epic-resolving': EpicStory,
   export: ExportStory,
   hints: HintsStory,
   'settings-error': SettingsPageStory,

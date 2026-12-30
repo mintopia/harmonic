@@ -500,7 +500,9 @@ Keeping an Integration branch fresh: whenever the default branch advances,
 merge it **into** each live Integration branch (merge, never rebase — Member
 worktrees fork off it and a rebase would rewrite history under them), under
 the same merge mutex as every other merge. A refresh conflict gets one
-bounded agent merge-resolution turn; a refresh that cannot complete is
+bounded agent merge-resolution turn, and whole-Epic integration waits while
+that turn runs in the Home Repo or any Child Repo; a refresh that cannot
+complete is
 **recorded quietly and retried on the next trigger, never raised as an
 operator hold** (ADR-0001). "Rebase" is not used anywhere in the model.
 _Avoid_: sync, catch-up merge

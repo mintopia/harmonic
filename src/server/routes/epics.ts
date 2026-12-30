@@ -70,6 +70,7 @@ const epicIntegrateStateSchema = z
   .object({
     inFlight: z.boolean(),
     held: z.string().nullable().meta({ example: 'already escalated for this member state; awaiting operator or a state change' }),
+    resolving: z.string().nullable().meta({ example: 'Conflict resolution in progress: an agent is merging develop into epic/5. Integration waits until it finishes.' }),
     phase: z
       .object({ phase: z.enum(['verifying', 'merging']), sinceMs: z.number().int() })
       .nullable()

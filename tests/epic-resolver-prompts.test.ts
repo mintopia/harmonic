@@ -52,7 +52,7 @@ const epic = (): Epic => ({
   ready: [],
   integration: { branch: 'epic/31', exists: true, tip: 'abc1234' },
   verification: { status: 'pending', configured: true },
-  integrate: { inFlight: false, held: null },
+  integrate: { inFlight: false, held: null, resolving: null },
   mergeSteps: [],
   timelineEvents: [{ seq: 1, at: 2_000, step: { step: 'resolver-prompt', kind: 'refresh', attempt: 1, locator: 'resolution/epic-refresh-1/prompt.md', promptIndex: 0 } }],
   foldedCount: 0,

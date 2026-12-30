@@ -27,7 +27,7 @@ function epic(): Epic {
     ready: [],
     integration: { branch: 'epic/701', exists: false, tip: 'abcdef123' },
     verification: { status: 'pass', configured: true },
-    integrate: { inFlight: false, held: null },
+    integrate: { inFlight: false, held: null, resolving: null },
     mergeSteps: [
       { step: 'started', baseBranch: 'develop', taskBranch: 'epic/701' },
       { step: 'merged', mergeOid: 'abcdef123' },

@@ -69,6 +69,8 @@ export interface EpicIntegrateState {
   inFlight: boolean;
   /** Escalation/hold reason if the coordinator is holding; else null. */
   held: string | null;
+  /** Display sentence while a corrective turn is resolving a merge conflict; else null. Independent of `held`. */
+  resolving: string | null;
 }
 
 export interface EpicTimelineEvent {

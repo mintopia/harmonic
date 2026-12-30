@@ -178,6 +178,7 @@ export class EpicCoordinator {
   private readonly onIntegrated: ((event: { epicRef: TrackerRef }) => void) | undefined;
   private readonly epicStateFn: ((epicRef: TrackerRef) => Promise<'open' | 'integrating' | 'integrated' | null>) | undefined;
   private readonly onCompletedInPlace: ((event: { epicRef: TrackerRef; baseBranch: string; leftBranch?: string }) => void) | undefined;
+  private readonly resolvingRefresh: ((epicRef: TrackerRef) => string | null) | undefined;
 
   private readonly inFlight = new Set<TrackerRef>();
 
@@ -228,6 +229,8 @@ export class EpicCoordinator {
     epicState?: (epicRef: TrackerRef) => Promise<'open' | 'integrating' | 'integrated' | null>;
     /** Notify clients that an in-place Epic settled without an Integration branch. */
     onCompletedInPlace?: (event: { epicRef: TrackerRef; baseBranch: string; leftBranch?: string }) => void;
+    /** Describes the Epic's in-flight refresh corrective turn, which integration waits for; `null` when none runs. */
+    resolvingRefresh?: (epicRef: TrackerRef) => string | null;
   }) {
     this.repoDir = deps.repoDir;
     this.git = deps.git ?? Git;
@@ -245,6 +248,7 @@ export class EpicCoordinator {
     this.onIntegrated = deps.onIntegrated;
     this.epicStateFn = deps.epicState;
     this.onCompletedInPlace = deps.onCompletedInPlace;
+    this.resolvingRefresh = deps.resolvingRefresh;
   }
 
   /**
@@ -299,21 +303,8 @@ export class EpicCoordinator {
       this.forget(target.ref);
     }
 
-    const gate = decideEpicIntegrate({ integrationExists, members: target.members, verification: null, inPlace: false });
-    switch (gate.action) {
-      case 'noop':
-        this.operations.complete({ repoDir: this.repoDir, epicRef: target.ref });
-        return { status: 'noop', reason: gate.reason };
-      case 'wait':
-        return { status: 'waiting', reason: gate.reason };
-      case 'blocked':
-        this.operations.fail({ repoDir: this.repoDir, epicRef: target.ref, reason: gate.reason });
-        return { status: 'blocked', reason: gate.reason };
-      case 'verify':
-        break;
-      default:
-        return { status: 'noop', reason: gate.reason };
-    }
+    const stopped = this.stopBeforeVerify(target, integrationExists);
+    if (stopped) return stopped;
 
     const defaultBranch = await this.git.symbolicBranch(this.repoDir);
     if (defaultBranch === null) {
@@ -343,9 +334,15 @@ export class EpicCoordinator {
 
     const verifiedHeadOid = await this.git.revParse(this.repoDir, branch);
     const spannedRepos = await epicTaskRepos(this.repoDir, defaultBranch, children);
+    // A turn can start during the awaits above. No await may separate this check from the claim that stops a later one.
+    const startedMeanwhile = this.waitForRefreshTurn(target.ref);
+    if (startedMeanwhile) {
+      this.lastVerifyAttemptAt.delete(target.ref);
+      return startedMeanwhile;
+    }
+    this.phaseInFlight.set(target.ref, { phase: 'verifying', since: this.now() });
     await this.markIntegratingFn?.(target.ref);
     this.lastVerification.set(target.ref, 'pending');
-    this.phaseInFlight.set(target.ref, { phase: 'verifying', since: this.now() });
     const resume = this.resumes.get(target.ref);
     this.resumes.delete(target.ref);
     let outcome: EpicWorkflowOutcome;
@@ -395,6 +392,29 @@ export class EpicCoordinator {
     }
     this.operations.complete({ repoDir: this.repoDir, epicRef: target.ref });
     return { status: 'integrated', oid };
+  }
+
+  private stopBeforeVerify(target: EpicIntegrateTarget, integrationExists: boolean): EpicIntegrateOutcome | null {
+    const gate = decideEpicIntegrate({ integrationExists, members: target.members, verification: null, inPlace: false });
+    switch (gate.action) {
+      case 'verify':
+        return this.waitForRefreshTurn(target.ref);
+      case 'wait':
+        return { status: 'waiting', reason: gate.reason };
+      case 'blocked':
+        this.operations.fail({ repoDir: this.repoDir, epicRef: target.ref, reason: gate.reason });
+        return { status: 'blocked', reason: gate.reason };
+      case 'noop':
+        this.operations.complete({ repoDir: this.repoDir, epicRef: target.ref });
+        return { status: 'noop', reason: gate.reason };
+      default:
+        return { status: 'noop', reason: gate.reason };
+    }
+  }
+
+  private waitForRefreshTurn(epicRef: TrackerRef): EpicIntegrateOutcome | null {
+    const reason = this.resolvingRefresh?.(epicRef) ?? null;
+    return reason === null ? null : { status: 'waiting', reason };
   }
 
   private backingOff(epicRef: TrackerRef): boolean {
@@ -591,7 +611,8 @@ export type EpicRefreshResolveDispatchOutcome =
 export const REFRESH_ESCALATION_BACKOFF_MS = 5 * 60_000;
 
 type EpicRefreshState =
-  | { phase: 'resolving'; baseOid: string }
+  | { phase: 'resolving'; baseOid: string; target: EpicRefreshTarget }
+  | { phase: 'settling-turn'; target: EpicRefreshTarget }
   | { phase: 'turn-completed' }
   | { phase: 'backing-off'; baseOid: string; until: number };
 
@@ -608,16 +629,33 @@ export class EpicRefresh {
     escalate: (epicRef: TrackerRef, reason: string) => void;
     now?: () => number;
     backoffMs?: number;
+    /** Whether the Epic's workflow is running, and so owns the checkout of its branch. */
+    isIntegrating?: (epicRef: TrackerRef) => boolean;
+    /** A corrective turn started or ended. */
+    onResolvingChanged?: (epicRef: TrackerRef) => void;
   }) {}
+
+  /** What the Epic's in-flight corrective turn is doing, in whichever repo it runs; `null` when none is in flight. */
+  resolving(epicRef: TrackerRef): string | null {
+    for (const state of this.states.values()) {
+      if ((state.phase !== 'resolving' && state.phase !== 'settling-turn') || state.target.ref !== epicRef) continue;
+      const { defaultBranch, childPath } = state.target;
+      const where = childPath === undefined ? '' : ` in Child Repo ${childPath}`;
+      return `Conflict resolution in progress: an agent is merging ${defaultBranch} into ${integrationBranchName(epicRef)}${where}. Integration waits until it finishes.`;
+    }
+    return null;
+  }
 
   refresh(target: EpicRefreshTarget): Promise<EpicRefreshOutcome> {
     return this.attempt(target);
   }
 
   /** The corrective turn for `target` has finished: re-run the refresh, which may now decide it still conflicts. */
-  completeTurn(target: EpicRefreshTarget): Promise<EpicRefreshOutcome> {
-    this.states.set(refreshKey(target), { phase: 'turn-completed' });
-    return this.attempt(target);
+  async completeTurn(target: EpicRefreshTarget): Promise<EpicRefreshOutcome> {
+    this.states.set(refreshKey(target), { phase: 'settling-turn', target });
+    const outcome = await this.attempt(target);
+    this.deps.onResolvingChanged?.(target.ref);
+    return outcome;
   }
 
   /** Escalate on behalf of a corrective turn that could not complete, releasing its in-flight claim. */
@@ -625,6 +663,7 @@ export class EpicRefresh {
     const state = this.states.get(refreshKey(target));
     this.states.delete(refreshKey(target));
     this.escalateWithBackoff(target, state?.phase === 'resolving' ? state.baseOid : undefined, reason);
+    this.deps.onResolvingChanged?.(target.ref);
   }
 
   private armBackoff(target: Pick<EpicRefreshTarget, 'ref' | 'repoDir'>, baseOid: string): void {
@@ -661,37 +700,47 @@ export class EpicRefresh {
           mutexHeld: true,
         }),
       );
-      if (outcome.ok) {
-        this.states.delete(key);
-        return { status: 'refreshed', oid: outcome.oid };
-      }
-      if (outcome.reason === 'fallback-pr-manual' || outcome.reason === 'target-advanced') {
-        return { status: 'deferred', reason: outcome.detail };
-      }
-      if (outcome.reason !== 'conflict') {
-        const reason = `integration refresh failed: ${outcome.detail}`;
-        this.escalateWithBackoff(target, expectedOid, reason);
-        return { status: 'escalated', reason };
-      }
-      if (this.states.get(key)?.phase === 'turn-completed') {
-        const reason = `integration refresh still conflicts after corrective turn: ${outcome.detail}`;
-        this.escalateWithBackoff(target, expectedOid, reason);
-        return { status: 'escalated', reason };
-      }
-      this.states.set(key, { phase: 'resolving', baseOid: expectedOid });
-      let dispatch: EpicRefreshResolveDispatchOutcome;
-      try {
-        dispatch = await this.deps.dispatchResolve(target, outcome.detail);
-      } catch (err) {
-        this.states.delete(key);
-        throw err;
-      }
-      if (dispatch.status === 'escalated') {
-        this.armBackoff(target, expectedOid);
-        return dispatch;
-      }
-      return { status: 'resolving', detail: outcome.detail };
+      return this.settleMerge(target, expectedOid, outcome);
     });
+  }
+
+  private async settleMerge(target: EpicRefreshTarget, expectedOid: string, outcome: MergeIntoBaseOutcome): Promise<EpicRefreshOutcome> {
+    const key = refreshKey(target);
+    if (outcome.ok) {
+      this.states.delete(key);
+      return { status: 'refreshed', oid: outcome.oid };
+    }
+    const phase = this.states.get(key)?.phase;
+    const turnDone = phase === 'settling-turn' || phase === 'turn-completed';
+    if (outcome.reason === 'fallback-pr-manual' || outcome.reason === 'target-advanced') {
+      if (turnDone) this.states.set(key, { phase: 'turn-completed' });
+      return { status: 'deferred', reason: outcome.detail };
+    }
+    if (outcome.reason !== 'conflict') {
+      const reason = `integration refresh failed: ${outcome.detail}`;
+      this.escalateWithBackoff(target, expectedOid, reason);
+      return { status: 'escalated', reason };
+    }
+    if (turnDone) {
+      const reason = `integration refresh still conflicts after corrective turn: ${outcome.detail}`;
+      this.escalateWithBackoff(target, expectedOid, reason);
+      return { status: 'escalated', reason };
+    }
+    if (this.deps.isIntegrating?.(target.ref)) return { status: 'deferred', reason: 'the Epic is integrating, which has its branch checked out' };
+    this.states.set(key, { phase: 'resolving', baseOid: expectedOid, target });
+    let dispatch: EpicRefreshResolveDispatchOutcome;
+    try {
+      dispatch = await this.deps.dispatchResolve(target, outcome.detail);
+    } catch (err) {
+      this.states.delete(key);
+      throw err;
+    }
+    if (dispatch.status === 'escalated') {
+      this.armBackoff(target, expectedOid);
+      return dispatch;
+    }
+    this.deps.onResolvingChanged?.(target.ref);
+    return { status: 'resolving', detail: outcome.detail };
   }
 }
 

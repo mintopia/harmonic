@@ -38,7 +38,7 @@ const epic = (ref: number): Epic => ({
   ready: [],
   integration: { branch: `epic/${ref}`, exists: false, tip: null },
   verification: { status: null, configured: false },
-  integrate: { inFlight: false, held: null },
+  integrate: { inFlight: false, held: null, resolving: null },
   mergeSteps: [],
   timelineEvents: [],
   foldedCount: 0,

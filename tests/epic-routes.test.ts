@@ -371,7 +371,7 @@ describe('epic-routes', () => {
         ready: [trackerRef(44)],
         integration: { branch: 'epic/42', exists: true, tip: 'a1b2c3d' },
         verification: { status: null, configured: false },
-        integrate: { inFlight: false, held: null, phase: null },
+        integrate: { inFlight: false, held: null, phase: null, resolving: null },
         mergeSteps: [],
         timelineEvents: [],
         foldedCount: 1,
@@ -1302,6 +1302,28 @@ describe('epic-integrate-git', () => {
       const out = await coordWithBadRetire.submit({ ref: trackerRef(42), members: members('completed') });
       expect(out.status).toBe('integrated');
       expect(onError).toHaveBeenCalledWith(expect.stringContaining('retire'));
+    });
+
+    it('waits when a refresh corrective turn starts while the attempt is being prepared, without spending the backoff', async () => {
+      const answers = [null, 'Conflict resolution in progress'];
+      const runWorkflow = vi.fn(async () => ({ kind: 'integrated' as const, mergeOid: 'integrated-oid' }));
+      const markIntegrating = vi.fn(async () => {});
+      const coord = new EpicCoordinator({
+        repoDir: '/repo',
+        git: new FakeGit(),
+        runWorkflow,
+        retire: async () => {},
+        escalate: vi.fn(),
+        markIntegrating,
+        now: () => 0,
+        resolvingRefresh: () => answers.shift() ?? null,
+      });
+      const target = { ref: trackerRef(42), members: members('completed') };
+
+      await expect(coord.submit(target)).resolves.toEqual({ status: 'waiting', reason: 'Conflict resolution in progress' });
+      expect(runWorkflow).not.toHaveBeenCalled();
+      expect(markIntegrating).not.toHaveBeenCalled();
+      await expect(coord.submit(target)).resolves.toMatchObject({ status: 'integrated' });
     });
 
     describe('containment fast-path (#218)', () => {

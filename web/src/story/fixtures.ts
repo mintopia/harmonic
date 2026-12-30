@@ -349,7 +349,7 @@ export const boardEpic = {
   ready: ['431'],
   integration: { branch: 'epic/421', exists: true, tip: 'a1b2c3d' },
   verification: { status: 'pending', configured: true },
-  integrate: { inFlight: false, held: null },
+  integrate: { inFlight: false, held: null, resolving: null },
   mergeSteps: [],
   timelineEvents: [],
   dependsOn: [],
@@ -470,7 +470,7 @@ export const doneEpic = {
   ready: [],
   integration: { branch: 'epic/422', exists: true, tip: 'd4e5f6a' },
   verification: { status: 'pending', configured: true },
-  integrate: { inFlight: true, held: null },
+  integrate: { inFlight: true, held: null, resolving: null },
   mergeSteps: [],
   timelineEvents: [],
   dependsOn: [],
@@ -496,7 +496,7 @@ export const epic = {
   ready: ['142'],
   integration: { branch: 'epic/166', exists: true, tip: 'a1b2c3d' },
   verification: { status: 'pass', configured: true },
-  integrate: { inFlight: false, held: 'Whole-Epic verification failed on the last attempt — a command check regressed.' },
+  integrate: { inFlight: false, held: 'Whole-Epic verification failed on the last attempt — a command check regressed.', resolving: null },
   mergeSteps: [],
   timelineEvents: [],
   dependsOn: [],
@@ -707,10 +707,19 @@ export const epicIntegrated: Epic = {
   state: 'integrated',
   members: epic.members.map((m) => ({ ...m, state: 'done', escalated: false, mergeStatus: 'completed', ready: false })),
   ready: [],
-  integrate: { inFlight: false, held: null },
+  integrate: { inFlight: false, held: null, resolving: null },
   timelineEvents: [
     { seq: 1, at: E0 + emin(200), step: { step: 'export-built', disposition: 'done', name: 'epic-166-integrated-2026-09-30T11-42-07Z.tar.gz', bytes: 9_293_798, partial: false } },
     { seq: 2, at: E0 + emin(200) + 2_000, step: { step: 'export-delivered', destination: 'directory', file: '/srv/harmonic-exports/epic-166.tar.gz', retry: 0 } },
     { seq: 3, at: E0 + emin(205), step: { step: 'export-failed', destination: 's3', error: 'AccessDenied: s3:PutObject', retry: 1, nextRetryAt: new Date(E0 + emin(235)).toISOString() } },
   ],
+};
+
+export const epicResolving: Epic = {
+  ...epic,
+  integrate: {
+    inFlight: false,
+    held: null,
+    resolving: 'Conflict resolution in progress: an agent is merging develop into epic/166. Integration waits until it finishes.',
+  },
 };
