@@ -208,6 +208,21 @@ describe('git-branch', () => {
       }
     });
 
+    it('commitPaths commits only the given paths, leaving other staged work staged', async () => {
+      const dir = makeRepo();
+      try {
+        writeFileSync(join(dir, 'operator.txt'), 'mine\n');
+        await Git.stage(dir, ['operator.txt']);
+        writeFileSync(join(dir, 'f.txt'), 'x\n');
+        await Git.commitPaths(dir, ['f.txt'], 'add f');
+        expect(await Git.commitPaths(dir, ['f.txt'], 'nothing changed')).toBeNull();
+        expect(raw(dir, 'show', '--format=', '--name-only', 'HEAD')).toBe('f.txt');
+        expect(raw(dir, 'diff', '--cached', '--name-only')).toBe('operator.txt');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it('commitPaths returns the new HEAD oid for a real change, null for an empty path list or no staged change', async () => {
       const dir = makeRepo();
       try {

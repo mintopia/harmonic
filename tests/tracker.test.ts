@@ -402,6 +402,26 @@ describe('local-markdown tracker adapter (mattpocock format)', () => {
     }
   });
 
+  it('closes and reopens a spec.md Map through its own Status, never through ticked boxes (#1071)', async () => {
+    const root = mkTree();
+    try {
+      const md = localMarkdownAdapter(root);
+      const file = join(root, 'harmonic-v1', 'spec.md');
+      const map = { ref: trackerRef(0), title: '', state: 'open' as const };
+      writeFileSync(file, `${specBody}\n\n- [x] a\n`);
+      expect(await md.readTicket(map)).toMatchObject({ state: 'open', closedAt: null });
+
+      expect(await md.close(map, 'integrated')).toEqual({ changedPaths: [file] });
+      expect(readFileSync(file, 'utf8')).toBe(`${specBody}\n\n- [x] a\n\n**Status:** closed\n`);
+      expect(await md.readTicket(map)).toMatchObject({ state: 'closed', isMap: true, closedAt: expect.any(String) });
+
+      await md.reopen(map, 'premature');
+      expect((await md.readTicket(map)).state).toBe('open');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('explicit Status is authoritative over ticked boxes; reopen round-trips to open (#237)', async () => {
     const root = mkdtempSync(join(tmpdir(), 'harmonic-local-md-'));
     const issues = join(root, 'f', 'issues');

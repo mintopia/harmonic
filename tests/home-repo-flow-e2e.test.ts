@@ -213,8 +213,8 @@ describe('a Home Repo with Child Repos on different base branches (#1062)', () =
       expect(git(dir, 'branch', '--show-current')).toBe(branch);
       expect(git(dir, 'status', '--porcelain')).toBe('');
     }
-    expect(tip(home)).toBe(base.home);
-    expect(firstParentLog(home, 'main')).toEqual([base.home]);
+    expect(firstParentLog(home, 'main')).toEqual([tip(home), base.home]);
+    expect(git(home, 'diff', '--name-only', base.home, 'main')).toBe('tickets/spec.md');
     await expectOnlyBase();
   });
 });

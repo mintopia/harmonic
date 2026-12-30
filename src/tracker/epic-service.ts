@@ -32,6 +32,7 @@ import { EpicWorktreePool } from '../execution/epic-worktree-pool.js';
 import { epicChildRepos } from '../execution/epic-repos.js';
 import { syncPublishedEpic } from '../execution/epic-publication.js';
 import { Git } from '../execution/git.js';
+import { writeToTracker } from '../execution/tracker-write.js';
 import { forEachYielding } from '../reliability/yield.js';
 import type { CommandSpawn } from '../verification/command-verifier.js';
 import type { EpicIntegrationOutcome } from '../execution/merge-coordinator.js';
@@ -204,11 +205,11 @@ export class TrackerEpicService implements EpicService {
         secrets: workflows.secrets,
         workflowRefs: { get: (workspaceId, epicRef) => this.tasks.epicWorkflowRef(workspaceId, epicRef), set: (workspaceId, epicRef, ref) => this.tasks.setEpicWorkflowRef(workspaceId, epicRef, ref) },
         tracker: {
-          close: async (epicRef, comment) => closeIntegratedEpic(await adapter(), epicRef, comment),
+          close: async (epicRef, comment) => closeIntegratedEpic(await adapter(), workspace.workingDir, epicRef, comment),
           comment: async (epicRef, body) => {
             const tracker = await adapter();
             if (!tracker.comment) return false;
-            await tracker.comment({ ref: epicRef, title: '', state: 'open' }, body);
+            await writeToTracker(tracker, { repoDir: workspace.workingDir, ref: epicRef, message: body }, () => tracker.comment!({ ref: epicRef, title: '', state: 'open' }, body));
             return true;
           },
         },
@@ -263,6 +264,7 @@ export class TrackerEpicService implements EpicService {
     const merged = await this.recordInterruptedPublishes(workspace, epicRef);
     return recordAndCloseIntegratedEpic({
       epicRef,
+      repoDir: workspace.workingDir,
       settle: () => this.tasks.markEpicIntegrated(workspace.id, epicRef, { mergeCommit: mergeCommit ?? merged.get(HOME_REPO_PATH) ?? null, memberRefs }),
       resolveAdapter: () => this.resolveAdapter(workspace.workingDir, (slug) => this.tasks.mdFeatureIndex(workspace.id, slug), workspaceTrackerSettings(workspace)),
       onError: this.onError,
