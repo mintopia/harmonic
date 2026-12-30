@@ -69,6 +69,7 @@ export interface EpicIntegrateState {
   inFlight: boolean;
   /** Escalation/hold reason if the coordinator is holding; else null. */
   held: string | null;
+  resolving: string | null;
 }
 
 export interface EpicTimelineEvent {

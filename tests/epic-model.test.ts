@@ -29,7 +29,7 @@ const epic = (overrides: Partial<Epic> = {}): Epic => {
     ready: [],
     integration: { branch: 'epic/1', exists: true, tip: null },
     verification: { status: null, configured: true },
-    integrate: { inFlight: false, held: null },
+    integrate: { inFlight: false, held: null, resolving: null },
     mergeSteps: [],
     timelineEvents: [],
     foldedCount: members.filter((m) => m.mergeStatus === 'completed').length,
@@ -279,25 +279,25 @@ describe('isEpicIntegrating', () => {
 
   it('is true when an integrate is in flight', () => {
     const m1 = member({ ref: '1', mergeStatus: 'pending' });
-    const e = epic({ members: [m1], integrate: { inFlight: true, held: null } });
+    const e = epic({ members: [m1], integrate: { inFlight: true, held: null, resolving: null } });
     expect(isEpicIntegrating(e)).toBe(true);
   });
 
   it('is true when an integrate is held', () => {
     const m1 = member({ ref: '1', mergeStatus: 'pending' });
-    const e = epic({ members: [m1], integrate: { inFlight: false, held: 'verification failed' } });
+    const e = epic({ members: [m1], integrate: { inFlight: false, held: 'verification failed', resolving: null } });
     expect(isEpicIntegrating(e)).toBe(true);
   });
 
   it('is false for an epic with pending members, not in flight, not held', () => {
     const m1 = member({ ref: '1', mergeStatus: 'completed' });
     const m2 = member({ ref: '2', mergeStatus: 'pending' });
-    const e = epic({ members: [m1, m2], integrate: { inFlight: false, held: null } });
+    const e = epic({ members: [m1, m2], integrate: { inFlight: false, held: null, resolving: null } });
     expect(isEpicIntegrating(e)).toBe(false);
   });
 
   it('is false for an empty roster with nothing in flight/held', () => {
-    const e = epic({ members: [], integrate: { inFlight: false, held: null } });
+    const e = epic({ members: [], integrate: { inFlight: false, held: null, resolving: null } });
     expect(isEpicIntegrating(e)).toBe(false);
   });
 
@@ -322,7 +322,7 @@ describe('integrationSteps', () => {
   });
 
   it('when verified and not held, verify is done and merge is current', () => {
-    const e = epic({ members: [], verification: { status: 'pass', configured: true }, integrate: { inFlight: false, held: null } });
+    const e = epic({ members: [], verification: { status: 'pass', configured: true }, integrate: { inFlight: false, held: null, resolving: null } });
     const steps = integrationSteps(e);
     expect(steps).toEqual([
       { key: 'verify', label: 'Verify', state: 'done' },
@@ -336,7 +336,7 @@ describe('integrationSteps', () => {
     const e = epic({
       members: [],
       verification: { status: 'pass', configured: true },
-      integrate: { inFlight: false, held: 'escalated' },
+      integrate: { inFlight: false, held: 'escalated', resolving: null },
     });
     const steps = integrationSteps(e);
     expect(steps.find((s) => s.key === 'merge')?.state).toBe('held');
@@ -346,7 +346,7 @@ describe('integrationSteps', () => {
     const e = epic({
       members: [],
       verification: { status: 'pending', configured: true },
-      integrate: { inFlight: false, held: 'escalated' },
+      integrate: { inFlight: false, held: 'escalated', resolving: null },
     });
     const steps = integrationSteps(e);
     expect(steps.find((s) => s.key === 'verify')?.state).toBe('held');
@@ -374,7 +374,7 @@ describe('finished (integrated) epics', () => {
 
   it('epicLifecycleSteps marks build and every gate step done regardless of live facts', () => {
     const steps = epicLifecycleSteps(
-      epic({ state: 'integrated', memberCount: 3, foldedCount: 1, verification: { status: null, configured: true }, integrate: { inFlight: false, held: 'stale' } }),
+      epic({ state: 'integrated', memberCount: 3, foldedCount: 1, verification: { status: null, configured: true }, integrate: { inFlight: false, held: 'stale', resolving: null } }),
     );
     expect(steps.map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'done']);
     expect(steps.find((s) => s.key === 'verify')?.sublabel).toBe('passed');

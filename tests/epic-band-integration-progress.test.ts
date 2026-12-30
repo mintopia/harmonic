@@ -21,7 +21,7 @@ function epic(overrides: Partial<Epic> = {}): Epic {
     ready: [],
     integration: { branch: 'epic/424', exists: true, tip: 'abc123' },
     verification: { status: 'pass', configured: true },
-    integrate: { inFlight: false, held: null },
+    integrate: { inFlight: false, held: null, resolving: null },
     mergeSteps: [],
     timelineEvents: [],
     foldedCount: 2,

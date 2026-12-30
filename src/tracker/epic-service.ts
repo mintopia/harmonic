@@ -124,6 +124,8 @@ export interface TrackerEpicServiceOptions {
 
 export class TrackerEpicService implements EpicService {
   private readonly entries = new Map<number, WorkspaceEpicEntry>();
+  /** Outlives {@link entries}: a corrective turn keeps running when a settings change restarts its Workspace. */
+  private readonly refreshes = new Map<number, EpicRefresh>();
 
   private readonly resolveAdapter: (repoRoot: string, featureIndex?: FeatureIndex, workspace?: WorkspaceTrackerSettings) => Promise<TrackerAdapter>;
   private readonly onError: (message: string) => void;
@@ -152,7 +154,7 @@ export class TrackerEpicService implements EpicService {
     this.onError = options.onError ?? logger.error;
     this.integration = options.integration;
     this.operations = options.operations ?? new EpicOperations();
-    this.dispatchRefreshResolution = options.dispatchRefreshResolution ?? (async () => ({ status: 'dispatched' }));
+    this.dispatchRefreshResolution = options.dispatchRefreshResolution ?? (async () => ({ status: 'escalated', reason: 'no refresh resolver is configured' }));
     this.epicMergeEvents = options.epicMergeEvents;
     this.epicAttempts = options.epicAttempts;
     this.worktreesDir = options.worktreesDir;
@@ -230,6 +232,7 @@ export class TrackerEpicService implements EpicService {
         recordIntegration: (input) => this.recordEpicIntegration(workspace, input),
         onIntegrated: ({ epicRef }) => this.onEpicIntegrated?.({ workspaceId: workspace.id, epicRef }),
         epicState: (epicRef) => this.tasks.epicState(workspace.id, epicRef),
+        resolvingRefresh: (epicRef) => this.refreshes.get(workspace.id)?.resolving(epicRef) ?? null,
         onCompletedInPlace: ({ epicRef, baseBranch, leftBranch }) => {
           if (!this.epicMergeEvents) return;
           const events = this.epicMergeEvents;
@@ -242,17 +245,27 @@ export class TrackerEpicService implements EpicService {
       entry.epicIntegrate = epicIntegrate;
       epics.attachIntegrateTrigger(epicIntegrate);
     }
-    const noteRefreshBehind = (ref: TrackerRef, reason: string): void => {
-      if (entry.epicIntegrate) entry.epicIntegrate.recordRefreshBehind(ref, reason);
-      else logger.debug(`epic ${ref} integration refresh behind develop (retrying): ${reason}`);
-    };
-    const refresh = new EpicRefresh({
-      dispatchResolve: (target, detail) => this.dispatchRefreshResolution({ ...target, workspaceId: workspace.id }, detail, (_ref, reason) => refresh.escalateTurn(target, reason), () => refresh.completeTurn(target)),
-      escalate: noteRefreshBehind,
-    });
-    epics.attachRefreshTrigger(refresh);
+    epics.attachRefreshTrigger(this.refreshFor(workspace.id));
     this.entries.set(workspace.id, entry);
     return epics;
+  }
+
+  private refreshFor(workspaceId: number): EpicRefresh {
+    const existing = this.refreshes.get(workspaceId);
+    if (existing) return existing;
+    const integrate = (): EpicCoordinator | undefined => this.entries.get(workspaceId)?.epicIntegrate;
+    const refresh: EpicRefresh = new EpicRefresh({
+      dispatchResolve: (target, detail) => this.dispatchRefreshResolution({ ...target, workspaceId }, detail, (_ref, reason) => refresh.escalateTurn(target, reason), () => refresh.completeTurn(target)),
+      escalate: (ref, reason) => {
+        const coordinator = integrate();
+        if (coordinator) coordinator.recordRefreshBehind(ref, reason);
+        else logger.debug(`epic ${ref} integration refresh behind develop (retrying): ${reason}`);
+      },
+      isIntegrating: (ref) => (integrate()?.activePhase(ref) ?? null) !== null,
+      onResolvingChanged: (epicRef) => this.onEpicMergeStep?.({ workspaceId, epicRef }),
+    });
+    this.refreshes.set(workspaceId, refresh);
+    return refresh;
   }
 
   private escalateEpicIntegration(epicRef: TrackerRef, reason: string): void {
@@ -443,7 +456,7 @@ export class TrackerEpicService implements EpicService {
     const { configured, status: ranStatus, labels } = await this.verifyFacts(workspaceId, epicRef);
     const inFlight = integrate?.isInFlight(epicRef) ?? false;
     const status = ranStatus ?? (inFlight ? 'pending' : null);
-    return { integration: { branch, ...integration }, verification: { status, configured, stages: configured ? [{ label: 'Epic workflow', status, verifiers: labels }] : [] }, integrate: { inFlight, held: await this.escalationHold(workspaceId, epicRef), phase: integrate?.activePhase(epicRef) ?? null }, mergeSteps, timelineEvents };
+    return { integration: { branch, ...integration }, verification: { status, configured, stages: configured ? [{ label: 'Epic workflow', status, verifiers: labels }] : [] }, integrate: { inFlight, held: await this.escalationHold(workspaceId, epicRef), phase: integrate?.activePhase(epicRef) ?? null, resolving: this.refreshes.get(workspaceId)?.resolving(epicRef) ?? null }, mergeSteps, timelineEvents };
   }
   private async epicBaseBranch(workspaceId: number): Promise<string | null> { const workspace = (await this.getWorkspaces()).find((candidate) => candidate.id === workspaceId); return workspace ? resolveRepositoryDefaultBranch(workspace.workingDir).catch(() => null) : null; }
   private async verifyFacts(workspaceId: number, epicRef: TrackerRef): Promise<EpicVerifyFacts> {

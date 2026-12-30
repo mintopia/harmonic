@@ -51,6 +51,7 @@ export const reportIfSessionLost = async () => {};
 const storyName = new URLSearchParams(window.location.search).get('story');
 const epicIntegrated = storyName === 'epic-done';
 const epicResolver = storyName === 'epic-resolver';
+const epicResolving = storyName === 'epic-resolving';
 
 const ok = <T>(v: T) => Promise.resolve(v);
 
@@ -624,7 +625,7 @@ export const api: typeof RealApi = {
     ok({ ...(channelFixtures.find((c) => c.id === id) ?? channelFixtures[0]!), events: patch.events }),
   deleteChannel: (_id: number) => ok(undefined),
   epics: (_workspaceId: number, _opts?: { limit?: number; offset?: number; q?: string }) => ok({ epics: [f.epic], total: 1 }),
-  epic: (_workspaceId: number, _epicRef: TrackerRef) => ok(epicIntegrated ? f.epicIntegrated : epicResolver ? f.epicResolver : f.epic),
+  epic: (_workspaceId: number, _epicRef: TrackerRef) => ok(epicIntegrated ? f.epicIntegrated : epicResolving ? f.epicResolving : epicResolver ? f.epicResolver : f.epic),
   attemptResolvedPrompts: (_attemptId: number, _locator: string) => ok([] as string[]),
   epicAttempts: (_workspaceId: number, _epicRef: TrackerRef) => ok({ attempts: storyName === 'epic-critic-prompt' ? f.epicAttempts : epicResolver ? f.epicResolverAttempts : [] }),
   epicDiffFiles: (_workspaceId: number, _epicRef: TrackerRef) => ok({ files: f.diffFiles, total: f.diffFiles.length }),

@@ -6463,6 +6463,17 @@
             ],
             "example": "already escalated for this member state; awaiting operator or a state change"
           },
+          "resolving": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "example": "Conflict resolution in progress: an agent is merging develop into epic/5. Integration waits until it finishes."
+          },
           "phase": {
             "anyOf": [
               {
@@ -6499,6 +6510,7 @@
         "required": [
           "inFlight",
           "held",
+          "resolving",
           "phase"
         ]
       },
@@ -18544,6 +18556,17 @@
             ],
             "example": "already escalated for this member state; awaiting operator or a state change"
           },
+          "resolving": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "example": "Conflict resolution in progress: an agent is merging develop into epic/5. Integration waits until it finishes."
+          },
           "phase": {
             "anyOf": [
               {
@@ -18581,6 +18604,7 @@
         "required": [
           "inFlight",
           "held",
+          "resolving",
           "phase"
         ],
         "additionalProperties": false
