@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { startServer, stubHarness, waitFor, type TestServer } from './helpers.js';
+import { cancelRunningTasks, startServer, stubHarness, waitFor, type TestServer } from './helpers.js';
 import { RunControl } from '../src/execution/run-control.js';
 
 const slowScenario = (ms: number) =>
@@ -10,6 +10,10 @@ const slowScenario = (ms: number) =>
     updates: [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'tick' } }],
     delayMs: ms,
   });
+
+const HANGING = JSON.stringify({ exit: 'hang' });
+
+const settleFill = (server: TestServer) => server.app.ctx.autoRunner['inFlight'].drain();
 
 function recordAutoRunnerTaskQueries(tasks: TestServer['app']['ctx']['tasks']) {
   const list = tasks.list.bind(tasks);
@@ -105,8 +109,13 @@ describe('auto-runner', () => {
     await server.api('PATCH', '/api/config', { autoRunner: { enabled: true } });
     server.app.ctx.autoRunner.stop();
     const finishedTask = await server.api('POST', '/api/tasks', { prompt: 'finished', workingDir: mkdtempSync(join(tmpdir(), 'harmonic-ar-event-')) });
+    const finishedEvent = new Promise<void>((resolve) => {
+      server.app.ctx.bus.on('attempt_changed', (attempt) => { if (attempt.taskId === finishedTask.body.id) resolve(); });
+    });
     await server.api('POST', `/api/tasks/${finishedTask.body.id}/run`);
     await waitFor(async () => (await state(finishedTask.body.id)) === 'done');
+    await finishedEvent;
+    await settleFill(server);
     const task = await server.api('POST', '/api/tasks', { prompt: slowScenario(80), workingDir: mkdtempSync(join(tmpdir(), 'harmonic-ar-event-')) });
 
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -166,32 +175,24 @@ describe('auto-runner — two-level cap + master gate (issue #60)', () => {
   const defaultWorkspaceId = async () => (await server.api('GET', '/api/workspaces')).body.workspaces[0].id;
   const createWorkspace = async (name: string) =>
     (await server.api('POST', '/api/workspaces', { name, workingDir: secondDir })).body.id;
-  const makeTask = (workspaceId: number, ms: number) =>
+  const makeTask = (workspaceId: number, ms: number | 'hang') =>
     server.api('POST', '/api/tasks', {
-      prompt: slowScenario(ms),
+      prompt: ms === 'hang' ? HANGING : slowScenario(ms),
       workspaceId,
       workingDir: mkdtempSync(join(tmpdir(), 'harmonic-ar2-')),
     });
 
-  const samplePeaksUntil = async (done: () => Promise<boolean>) => {
-    let maxTotal = 0;
-    const maxByWorkspace = new Map<number, number>();
-    do {
-      const running: Array<{ workspaceId: number }> = (
-        await server.api('GET', '/api/tasks?state=working')
-      ).body.tasks;
-      maxTotal = Math.max(maxTotal, running.length);
-      const now = new Map<number, number>();
-      for (const t of running) now.set(t.workspaceId, (now.get(t.workspaceId) ?? 0) + 1);
-      for (const [ws, n] of now) maxByWorkspace.set(ws, Math.max(maxByWorkspace.get(ws) ?? 0, n));
-      await new Promise((r) => setTimeout(r, 5));
-    } while (!(await done()));
-    return { maxTotal, maxByWorkspace };
+  const working = async (): Promise<{ id: number; workspaceId: number }[]> => (await server.api('GET', '/api/tasks?state=working')).body.tasks;
+  const workingIn = async (workspaceId: number) => (await working()).filter((task) => task.workspaceId === workspaceId).length;
+  const refillsTo = async (total: number) => {
+    await waitFor(async () => (await working()).length >= total);
+    server.app.ctx.autoRunner.poke();
+    await settleFill(server);
+    expect(await working()).toHaveLength(total);
   };
-
-  const allSettled = (ids: number[]) => async () => {
-    const states = await Promise.all(ids.map(state));
-    return states.every((s) => s === 'done');
+  const stopFleet = async () => {
+    await server.api('PATCH', '/api/config', { autoRunner: { enabled: false } });
+    await cancelRunningTasks(server);
   };
 
   it('never breaches the Host Ceiling even when per-workspace caps sum higher (3+3, ceiling 4 → ≤4)', async () => {
@@ -201,16 +202,21 @@ describe('auto-runner — two-level cap + master gate (issue #60)', () => {
     await server.api('PATCH', `/api/workspaces/${ws1}`, { maxConcurrentAttempts: 3 });
     await server.api('PATCH', `/api/workspaces/${ws2}`, { maxConcurrentAttempts: 3 });
 
-    const created = [];
-    for (let i = 0; i < 4; i++) created.push(await makeTask(ws1, 120), await makeTask(ws2, 120));
-    const ids = created.map((t) => t.body.id);
+    for (let i = 0; i < 4; i++) {
+      await makeTask(ws1, 'hang');
+      await makeTask(ws2, 'hang');
+    }
 
     await server.api('PATCH', '/api/config', { autoRunner: { enabled: true } });
-    const { maxTotal, maxByWorkspace } = await samplePeaksUntil(allSettled(ids));
+    await refillsTo(4);
+    for (const ws of [ws1, ws2]) expect(await workingIn(ws)).toBeLessThanOrEqual(3);
 
-    expect(maxTotal).toBeLessThanOrEqual(4);
-    expect(maxTotal).toBe(4);
-    for (const [, n] of maxByWorkspace) expect(n).toBeLessThanOrEqual(3);
+    const [freed] = await working();
+    await server.api('POST', `/api/tasks/${freed!.id}/cancel`);
+    await waitFor(async () => (await working()).every((task) => task.id !== freed!.id));
+    await refillsTo(4);
+    for (const ws of [ws1, ws2]) expect(await workingIn(ws)).toBeLessThanOrEqual(3);
+    await stopFleet();
   });
 
   it('holds a per-workspace cap below the ceiling (cap 2, ceiling 10 → ≤2 in that workspace)', async () => {
@@ -218,14 +224,11 @@ describe('auto-runner — two-level cap + master gate (issue #60)', () => {
     await server.api('PATCH', '/api/config', { autoRunner: { maxConcurrentAttempts: 10 } });
     await server.api('PATCH', `/api/workspaces/${ws1}`, { maxConcurrentAttempts: 2 });
 
-    const created = [];
-    for (let i = 0; i < 4; i++) created.push(await makeTask(ws1, 120));
-    const ids = created.map((t) => t.body.id);
+    for (let i = 0; i < 4; i++) await makeTask(ws1, 'hang');
 
     await server.api('PATCH', '/api/config', { autoRunner: { enabled: true } });
-    const { maxTotal } = await samplePeaksUntil(allSettled(ids));
-    expect(maxTotal).toBeLessThanOrEqual(2);
-    expect(maxTotal).toBe(2);
+    await refillsTo(2);
+    await stopFleet();
   });
 
   it('runs only master ∧ workspace-enabled: skips a disabled workspace while the master is on', async () => {
