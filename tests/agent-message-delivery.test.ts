@@ -450,7 +450,7 @@ describe('agent message recipient index', () => {
 
   afterEach(async () => {
     await server?.close();
-    if (dataDir) rmSync(dataDir, { recursive: true, force: true });
+    if (dataDir) rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     dataDir = '';
   });
 

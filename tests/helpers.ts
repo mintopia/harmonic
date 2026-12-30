@@ -238,7 +238,7 @@ export function writeOpenCodeUsageDb(
   db.close();
 }
 
-// Kept a margin below vitest's 20s testTimeout (vitest.config.ts) so a never-met
+// Kept well below vitest's 60s testTimeout (vitest.config.ts) so a never-met
 // condition rejects with the clear message below instead of the harness killing
 // the test with an opaque timeout.
 export const DEFAULT_WAITFOR_TIMEOUT_MS = 15_000;
