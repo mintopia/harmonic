@@ -388,11 +388,12 @@ describe('task skipReason (issue #171)', () => {
     });
 
     await server.api('PATCH', '/api/config', { autoRunner: { enabled: true, maxConcurrentAttempts: 1 } });
-    await waitFor(async () => server.app.ctx.autoRunner.skipReasonFor(blocked.body.id) ?? undefined);
+    const held = `Work Context held by task ${occupant.body.id} (working)`;
+    await waitFor(async () => server.app.ctx.autoRunner.skipReasonFor(blocked.body.id) === held);
 
     const res = await server.api('GET', `/api/tasks/${blocked.body.id}`);
     expect(res.status).toBe(200);
-    expect(res.body.skipReason).toBe(`Work Context held by task ${occupant.body.id} (working)`);
+    expect(res.body.skipReason).toBe(held);
   });
 });
 
