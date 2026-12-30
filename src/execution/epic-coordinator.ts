@@ -628,7 +628,6 @@ export class EpicRefresh {
     escalate: (epicRef: TrackerRef, reason: string) => void;
     now?: () => number;
     backoffMs?: number;
-    /** A running workflow owns the checkout of the Epic's branch, so no corrective turn may start. */
     isIntegrating?: (epicRef: TrackerRef) => boolean;
     onResolvingChanged?: (epicRef: TrackerRef) => void;
   }) {}
