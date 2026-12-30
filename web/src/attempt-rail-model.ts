@@ -1,6 +1,6 @@
 // Explicit .js extension: this module is shared with the node-side test
 // project, whose nodenext resolution requires it (Vite maps .js → .ts).
-import type { AttemptSummary, StepRun } from './types.js';
+import type { AttemptSummary, RepoDiff, StepRun } from './types.js';
 
 /** The state-signal family a run's dot/word draws from (DESIGN.md § Signal
  * Rule); `neutral` is the un-coloured register (cancelled). */
@@ -116,4 +116,63 @@ export function currentAttemptId(runs: AttemptSummary[]): number | null {
     if (!current || run.number > current.number) current = run;
   }
   return current?.id ?? null;
+}
+
+export const HOME_REPO_PATH = '.';
+
+export interface RepoChangeGroup<F = ChangedFile> {
+  repo: string;
+  name: string;
+  baseBranch: string | null;
+  files: F[];
+  unreadable: boolean;
+}
+
+export type ChangeSet<F = ChangedFile> =
+  | { kind: 'single'; files: F[] }
+  | { kind: 'grouped'; groups: RepoChangeGroup<F>[]; unchanged: number };
+
+export function repoName(repo: string): string {
+  return repo === HOME_REPO_PATH ? 'Home Repo' : repo;
+}
+
+export function changeSetOf(repoDiffs: RepoDiff[] | null, stat: string | null): ChangeSet {
+  if (repoDiffs === null) return { kind: 'single', files: changedFilesFromNumstat(stat) };
+  const groups: RepoChangeGroup[] = [];
+  let unchanged = 0;
+  for (const diff of repoDiffs) {
+    const files = changedFilesFromNumstat(diff.stat);
+    const unreadable = diff.stat === null;
+    if (files.length === 0 && !unreadable) unchanged += 1;
+    else groups.push({ repo: diff.path, name: repoName(diff.path), baseBranch: diff.baseBranch, files, unreadable });
+  }
+  return { kind: 'grouped', groups, unchanged };
+}
+
+export function changeSetFiles<F>(set: ChangeSet<F>): F[] {
+  return set.kind === 'single' ? set.files : set.groups.flatMap((group) => group.files);
+}
+
+export function changeTotals(set: ChangeSet): { files: number; additions: number; deletions: number } {
+  const files = changeSetFiles(set);
+  return {
+    files: files.length,
+    additions: files.reduce((sum, file) => sum + file.additions, 0),
+    deletions: files.reduce((sum, file) => sum + file.deletions, 0),
+  };
+}
+
+export function unchangedLabel(count: number): string {
+  return `${count} ${count === 1 ? 'repo' : 'repos'} unchanged`;
+}
+
+export function fileSelected(selection: { path: string; repo?: string } | null | undefined, repo: string, path: string): boolean {
+  return selection != null && selection.path === path && (selection.repo ?? HOME_REPO_PATH) === repo;
+}
+
+export function diffSections<F extends { repo: string }>(set: ChangeSet, files: F[]): RepoChangeGroup<F>[] {
+  if (set.kind === 'single') return [];
+  return set.groups
+    .map((group) => ({ ...group, files: files.filter((file) => file.repo === group.repo) }))
+    .filter((group) => group.files.length > 0 || group.unreadable);
 }

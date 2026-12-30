@@ -119,7 +119,7 @@ describe('tab taxonomy — settings group into Settings UI tabs', () => {
   });
 
   it('settingsForTab returns only registry-declared fields per tab', () => {
-    expect(settingsForTab('integrations')).toEqual(['configuredTracker', 'codeRepository', 'triageLabels']);
+    expect(settingsForTab('integrations')).toEqual(['configuredTracker', 'codeRepository', 'disabledChildRepos', 'childCodeRepositories', 'triageLabels']);
   });
 
   it('every key returned by settingsForTab round-trips: settingSpec(key).tab === tab', () => {

@@ -1,5 +1,6 @@
-import { type AttemptRow, type TaskRow } from '../db/schema.js';
+import { HOME_REPO_PATH, type AttemptRow, type TaskRepo, type TaskRow } from '../db/schema.js';
 import { forEachYielding, type YieldOptions } from '../reliability/yield.js';
+import { join } from 'node:path';
 import { errorMessage } from '../error-handling.js';
 import { Git } from './git.js';
 import { logger } from '../logger.js';
@@ -14,7 +15,7 @@ export interface BranchRetirementGit {
 }
 
 type BranchAttempt = Pick<AttemptRow, 'id' | 'taskId' | 'state' | 'branch' | 'baseBranch'>;
-type BranchTask = Pick<TaskRow, 'workingDir' | 'state' | 'origin' | 'trackerState' | 'isolationMode'>;
+type BranchTask = Pick<TaskRow, 'workingDir' | 'state' | 'origin' | 'trackerState' | 'isolationMode'> & { repos?: TaskRepo[] | null };
 interface BranchAttemptStore {
   listAll(): Promise<BranchAttempt[]>;
 }
@@ -40,15 +41,21 @@ export class BranchRetirementCoordinator {
 
   async onAttemptSettled(task: BranchTask, run: BranchAttempt): Promise<void> {
     if (run.state === 'running' || task.isolationMode !== 'worktree' || run.branch == null || !isRetirableTask(task)) return;
-    const retainedBranch = await this.git.symbolicBranch(task.workingDir);
+    await this.retireIn(task.workingDir, run.id, run.branch, {});
+    for (const { path } of task.repos ?? []) {
+      if (path !== HOME_REPO_PATH) await this.retireIn(join(task.workingDir, path), run.id, run.branch, { repo: path });
+    }
+  }
+
+  private async retireIn(repoDir: string, attemptId: number, branch: string, repo: { repo?: string }): Promise<void> {
+    const retainedBranch = await this.git.symbolicBranch(repoDir);
     if (retainedBranch === null) return;
-    const branch = run.branch;
-    const outcome = await this.retireContained(task.workingDir, branch, retainedBranch);
+    const outcome = await this.retireContained(repoDir, branch, retainedBranch);
     if (outcome === 'kept') return;
     if (outcome === 'retired') {
-      this.recordLifecycle?.(run.id, { event: 'branch-deleted', branch, containedIn: retainedBranch });
+      this.recordLifecycle?.(attemptId, { event: 'branch-deleted', branch, ...repo, containedIn: retainedBranch });
     } else {
-      this.recordLifecycle?.(run.id, { event: 'branch-delete-failed', branch, error: outcome.error });
+      this.recordLifecycle?.(attemptId, { event: 'branch-delete-failed', branch, ...repo, error: outcome.error });
     }
   }
 

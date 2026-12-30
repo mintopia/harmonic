@@ -3,6 +3,7 @@ import { defaultBranchPostMerge, type PostMergeHook } from '../execution/branch-
 import type { AsyncDbHandle } from '../db/async.js';
 import { dropIndexForPath } from '../execution/code-index.js';
 import { Git } from '../execution/git.js';
+import { removeTaskWorktree } from '../execution/task-worktree.js';
 import { LOCAL_TARGET } from '../execution/execution-targets.js';
 import { BranchRetirementCoordinator } from '../execution/branch-retirement.js';
 import { attempts as attemptsTable, type TaskRow, type AttemptRow } from '../db/schema.js';
@@ -89,11 +90,20 @@ function createLifecycleTracking(
     sessionStore,
     attempts,
     (repoDir, worktreePath) =>
-      Git.removeWorktree(repoDir, worktreePath)
+      removeTaskWorktree(repoDir, worktreePath)
         .then(() => dropIndexForPath(worktreePath)),
     undefined,
     undefined,
-    (run, info) => recordAttemptLifecycleBestEffort(run, { event: 'retired', worktree: info.worktree, ...(info.error !== undefined ? { error: info.error } : {}) }),
+    (run, worktree, outcome) => {
+      switch (outcome.kind) {
+        case 'removed':
+          return recordAttemptLifecycleBestEffort(run, { event: 'retired', worktree });
+        case 'kept':
+          return recordAttemptLifecycleBestEffort(run, { event: 'worktree-kept', worktree, reason: outcome.clones });
+        case 'failed':
+          return recordAttemptLifecycleBestEffort(run, { event: 'retired', worktree, error: outcome.error });
+      }
+    },
   );
   const drainRetirement = singleFlight(() => sessionRetirement.drain());
   const branchRetirement = new BranchRetirementCoordinator(attempts, tasks, Git, logger.error, (attemptId, payload) =>
@@ -143,7 +153,7 @@ function createObservability(
     () => settingsStore.getGlobal().fileWatcherDebounceMs,
     {
       fsChanged: (workspaceId) => bus.emit('fs_changed', { workspaceId }),
-      gitStatus: (workspaceId, entries) => bus.emit('git_status', { workspaceId, entries }),
+      gitStatus: (workspaceId, status) => bus.emit('git_status', { workspaceId, ...status }),
     },
     async (workspaceId) => (await workspaces.list()).find((workspace) => workspace.id === workspaceId),
   );
@@ -339,7 +349,7 @@ export async function createRuntime(deps: {
       }, { op: 'autoDrive.recordTicketCloseFailed', level: 'warn', context: { taskId: task.id } });
     },
     resolveRepository,
-    (run, url) => attempts.update(run.id, { pullRequestUrl: url }).then(() => undefined),
+    (run, opened) => attempts.update(run.id, { pullRequestUrl: opened[0]?.url ?? null, pullRequests: opened }).then(() => undefined),
   );
   const epicOperations = new EpicOperations();
   const gitBreaker = new GitCircuitBreaker();

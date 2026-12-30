@@ -74,20 +74,19 @@ export async function seedWorkspace(db: AsyncDbHandle, workingDir: string = proc
 export const STUB_HARNESS = join(import.meta.dirname, 'stub-harness.mjs');
 
 /**
- * Cancel every still-`running` Task on `server` and wait for its Run to settle.
- * Test hygiene: a hung `exit:'hang'` Run a test leaves behind keeps its harness
- * process and run slot until it settles, which can leak into later tests in the
- * same file. Call from `afterEach`/`afterAll` in files that start hanging Runs.
- * Best-effort — a Run that already settled between the list and the cancel is fine.
+ * Cancel every `working` or `paused` Task, so no hung Harness leaks and none
+ * holds its folder against the next test in the file.
  */
 export async function cancelRunningTasks(server: TestServer): Promise<void> {
-  const running = (await server.app.ctx.tasks.list()).filter((t) => t.state === 'working');
-  await Promise.all(running.map((t) => server.app.ctx.runner.cancelForTask(t.id).catch(() => {})));
-  await waitFor(async () => {
-    const still = (await server.app.ctx.tasks.list()).filter((t) => t.state === 'working');
-    return still.length === 0 ? true : undefined;
-  }).catch(() => {});
+  for (const task of await server.app.ctx.tasks.list({ state: ['working', 'paused'] })) {
+    // 409 means the Task settled between the list and the cancel.
+    const { status } = await server.api('POST', `/api/tasks/${task.id}/cancel`);
+    if (status !== 200 && status !== 409) throw new Error(`cancelling task ${task.id} failed with ${status}`);
+  }
 }
+
+/** A fresh folder for a Task that must run alongside another: direct-mode Tasks sharing one take turns. */
+export const ownWorkingDir = (): string => mkdtempSync(join(tmpdir(), 'harmonic-own-dir-'));
 
 /**
  * Seed a local-markdown ticket file so the mirrored close-after-merge step can

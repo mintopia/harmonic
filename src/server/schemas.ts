@@ -54,6 +54,7 @@ export const stepRunOutputsSchema = z
     conflictedFiles: z.array(z.string()).optional().meta({ description: 'Rebase or merge: files left in conflict.' }),
     url: z.string().optional().meta({ description: 'Publish: the PR or MR URL.' }),
     number: z.number().int().optional().meta({ description: 'Publish: the PR or MR number.' }),
+    pullRequests: z.array(z.object({ repo: z.string(), url: z.string(), number: z.number().int().optional() })).optional().meta({ description: 'Publish: every PR or MR opened, one per changed repo; set only when several repos changed. `url` and `number` are then the first one\'s.' }),
     branch: z.string().optional().meta({ description: 'Publish: the branch pushed.' }),
     verdict: z.enum(['pass', 'fail', 'inconclusive']).optional().meta({ description: 'Critic: its verdict.' }),
     reason: z.string().optional().meta({ description: 'Critic: why.' }),
@@ -66,6 +67,18 @@ export const stepRunOutputsSchema = z
         unchanged: z.boolean().meta({ description: 'True when the step left the branch where the previous checkpoint put it.', example: false }),
         files: z.number().int().optional().meta({ description: 'How many files this step\'s commits changed against the previous remote tip; absent when unchanged or unknown.', example: 6 }),
         error: z.string().optional().meta({ description: 'Why the push failed.' }),
+        childRepos: z
+          .array(
+            z.object({
+              path: z.string().meta({ description: 'The Child Repo\'s path within the Home Repo.', example: 'packages/shared' }),
+              sha: z.string().nullable().meta({ description: 'The commit the Ticket branch was pushed at in this Child Repo; null when the push failed.', example: '7be03d1' }),
+              forced: z.boolean().meta({ description: 'True when the push rewrote history already on the remote.', example: false }),
+              files: z.number().int().optional().meta({ description: 'How many files this step\'s commits changed in this Child Repo; absent when unknown.', example: 2 }),
+              error: z.string().optional().meta({ description: 'Why the push failed.' }),
+            }),
+          )
+          .optional()
+          .meta({ description: 'Child Repos this checkpoint pushed new commits in or failed to push; absent when there are none. The fields above are the Home Repo\'s.' }),
       })
       .optional()
       .meta({ description: 'The checkpoint push after a step that ran in a Kubernetes pod; absent for steps that ran locally.' }),
@@ -317,6 +330,13 @@ export const scheduledJobSchema = z
   })
   .meta({ id: 'ScheduledJob' });
 
+export const unsavedCloneSchema = z
+  .object({
+    path: z.string().meta({ example: 'vendor/lib' }),
+    reason: z.string().meta({ example: '1 unpushed commit' }),
+  })
+  .meta({ id: 'UnsavedClone' });
+
 export const worktreeInventorySchema = z
   .object({
     id: z.string().meta({ example: 'WzEsIi9kYXRhL3dvcmt0cmVlcy90YXNrLTQyIl0' }),
@@ -330,6 +350,7 @@ export const worktreeInventorySchema = z
     sizeBytes: z.number().int().nonnegative().nullable().meta({ example: 1048576 }),
     dirty: z.boolean().nullable().meta({ example: false }),
     changeCount: z.number().int().nonnegative().nullable().meta({ example: 3 }),
+    unsavedClones: z.array(unsavedCloneSchema).readonly(),
     state: z.enum(['Active', 'Stale', 'Dirty', 'Unreadable', 'Orphan', 'Missing']).meta({ example: 'Active' }),
   })
   .meta({ id: 'WorktreeInventoryEntry' });

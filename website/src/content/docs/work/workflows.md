@@ -44,6 +44,28 @@ the template, so you can start again from the same template at any time.
 into a new workflow. Use it to branch off a variant of a workflow you have
 already tuned. Use **New from template** to start from the shipped version.
 
+## Run a command in each changed repo
+
+Every `run:`, `command` and `post-merge-check` script gets an environment
+variable, `HARMONIC_CHANGED_REPOS`. It lists the repos the ticket changed,
+separated by spaces, as paths from the folder the script starts in. `.` is the
+Workspace's own repo, and the rest are its
+[Child Repos](/run/settings/#child-repos).
+
+The script runs once, so loop over the list to run something in each repo:
+
+```yaml
+- id: test
+  run: for repo in $HARMONIC_CHANGED_REPOS; do (cd "$repo" && npm test) || exit 1; done
+```
+
+Without Child Repos, the variable is `.` when the ticket changed something and
+empty when it didn't. For how Child Repos are set up, see
+[Home Repos](/work/home-repos/).
+
+A `post-merge-check` script runs in a temporary checkout with every repo at its
+base branch, which Harmonic removes afterwards.
+
 ## Configure the Critic
 
 The Critic reviews a ticket's work after verification passes. In `implement`

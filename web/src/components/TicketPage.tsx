@@ -96,7 +96,7 @@ export function TicketPage({
 
   const latestAttemptId = runs[runs.length - 1]?.id ?? null;
   const liveStat = useAsyncResource(
-    anyRunning && latestAttemptId !== null ? () => api.attemptDiff(latestAttemptId).then((d) => d.stat) : null,
+    anyRunning && latestAttemptId !== null ? () => api.attemptDiff(latestAttemptId).then((d) => ({ stat: d.stat, repos: d.repos })) : null,
     [anyRunning, latestAttemptId],
     { pollMs: 2_000 },
   );
@@ -146,6 +146,8 @@ export function TicketPage({
     if (run) onSelect({ kind: 'attempt', attemptNumber: run.number });
   };
   const selectedFile = resolved.kind === 'file' ? resolved.path : null;
+  const selectedRepo = resolved.kind === 'file' ? resolved.repo : undefined;
+  const repoDiffs = liveStat.data?.repos ?? task.repoDiffs;
 
   return (
     <div className="flex h-full flex-col">
@@ -307,7 +309,7 @@ export function TicketPage({
                 an Attempt, a changed-file diff, or the Timeline. */}
             <div ref={contentRef} className="min-w-0 border-t border-hairline">
               {panel.kind === 'diff' ? (
-                <ChangesPane task={task} attemptId={latestAttemptId} selectedFile={selectedFile ?? ''} running={anyRunning} />
+                <ChangesPane task={task} repoDiffs={repoDiffs} attemptId={latestAttemptId} selectedFile={selectedFile ?? ''} selectedRepo={selectedRepo} running={anyRunning} />
               ) : panel.kind === 'timeline' ? (
                 <LifecycleTimeline
                   events={timelineEvents}
@@ -366,10 +368,12 @@ export function TicketPage({
                 branch: task.branch,
                 baseBranch: task.baseBranch,
                 isolationMode: task.isolationMode,
-                stat: liveStat.data ?? task.stat,
+                stat: liveStat.data?.stat ?? task.stat,
+                repoDiffs,
               }}
               selectedFile={selectedFile}
-              onSelectFile={(path) => onSelect({ kind: 'file', path })}
+              selectedRepo={selectedRepo}
+              onSelectFile={(path, repo) => onSelect({ kind: 'file', path, repo })}
               onSelectChanges={() => onSelect({ kind: 'changes' })}
               taskState={task.state}
             />

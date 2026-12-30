@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { existsSync, realpathSync, rmSync } from 'node:fs';
-import { access } from 'node:fs/promises';
+import { existsSync, realpathSync } from 'node:fs';
+import { access, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Attributes } from '@opentelemetry/api';
@@ -10,6 +10,7 @@ import { forEachYielding } from '../reliability/yield.js';
 import { logger } from '../logger.js';
 import { GitError } from '../domain/errors.js';
 import { errorMessage } from '../error-handling.js';
+import { findUnsavedClones, lockedReason, WorktreeKeptError } from './unsaved-clones.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -47,9 +48,37 @@ async function retryOnIndexLock<T>(op: () => Promise<T>): Promise<T> {
   }
 }
 
+const gitExecOptions = (env: Record<string, string> = {}) => ({
+  maxBuffer: 10 * 1024 * 1024,
+  env: { ...process.env, ...NO_OPTIONAL_LOCKS, ...env },
+  timeout: GIT_TIMEOUT_MS,
+  killSignal: 'SIGKILL' as const,
+});
+
 async function git(cwd: string, ...args: string[]): Promise<string> {
   return gitEnv(cwd, {}, ...args);
 }
+
+async function gitWithExitCode(cwd: string, args: string[], input?: string): Promise<{ code: number; stdout: string; stderr: string }> {
+  const child = execFile('git', ['-C', cwd, ...args], gitExecOptions());
+  return new Promise((resolve, reject) => {
+    let stdout = '';
+    let stderr = '';
+    child.stdout?.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk));
+    child.stderr?.setEncoding('utf8').on('data', (chunk: string) => (stderr += chunk));
+    child.on('error', (err) => reject(new GitError(`git ${args.join(' ')} failed: ${err.message}`, '')));
+    child.on('close', (code, signal) => {
+      if (code === null) reject(new GitError(`git ${args.join(' ')} failed: killed by ${signal}`, ''));
+      else resolve({ code, stdout, stderr });
+    });
+    child.stdin?.on('error', () => undefined);
+    child.stdin?.end(input);
+  });
+}
+
+export type ChildRepoHead = { kind: 'branch'; name: string } | { kind: 'detached' } | { kind: 'invalid' };
+
+const splitNul = (output: string): string[] => output.split('\0').filter((record) => record.length > 0);
 
 function gitRefWrite(cwd: string, ...args: string[]): Promise<string> {
   return git(cwd, ...WAIT_FOR_REF_LOCK, ...args);
@@ -57,12 +86,7 @@ function gitRefWrite(cwd: string, ...args: string[]): Promise<string> {
 
 async function gitEnv(cwd: string, env: Record<string, string>, ...args: string[]): Promise<string> {
   try {
-    const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], {
-      maxBuffer: 10 * 1024 * 1024,
-      env: { ...process.env, ...NO_OPTIONAL_LOCKS, ...env },
-      timeout: GIT_TIMEOUT_MS,
-      killSignal: 'SIGKILL',
-    });
+    const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], gitExecOptions(env));
     return stdout.trim();
   } catch (err: any) {
     // Conflict explanations merge on stdout, other failures on stderr.
@@ -77,12 +101,7 @@ async function gitEnv(cwd: string, env: Record<string, string>, ...args: string[
  * `slice()` offset downstream. */
 async function gitUntrimmed(cwd: string, args: string[]): Promise<string> {
   try {
-    const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], {
-      maxBuffer: 10 * 1024 * 1024,
-      env: { ...process.env, ...NO_OPTIONAL_LOCKS },
-      timeout: GIT_TIMEOUT_MS,
-      killSignal: 'SIGKILL',
-    });
+    const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], gitExecOptions());
     return stdout;
   } catch (err: any) {
     const output = [err.stderr?.trim(), err.stdout?.trim()].filter(Boolean).join('\n');
@@ -122,6 +141,8 @@ async function withGitOperation<T>(
 
 // git refuses to commit without user.name/user.email configured.
 const IDENTITY = ['-c', 'user.name=Harmonic', '-c', 'user.email=harmonic@localhost'];
+
+const pathsUnder = (childPath: string | undefined): string[] => (childPath === undefined ? [] : [`--src-prefix=a/${childPath}/`, `--dst-prefix=b/${childPath}/`]);
 
 function literalPaths(paths: string[]): string[] {
   return paths.map((path) => `:(literal)${path}`);
@@ -167,13 +188,84 @@ function canonicalPath(path: string): string {
   }
 }
 
+export interface ListedWorktree {
+  path: string;
+  branch: string | null;
+  /** Its `worktree add` has not finished, or was killed. */
+  initializing?: true;
+  /** The reason given to `git worktree lock`, `''` when none was. */
+  lockedByOperator?: string;
+}
+
+export interface RemoveWorktreeOptions {
+  /** Remove clones inside the worktree even if their work exists nowhere else. */
+  discardClones?: boolean;
+}
+
+async function registeredWorktree(dir: string, worktreePath: string): Promise<ListedWorktree | undefined> {
+  const target = canonicalPath(worktreePath);
+  // Skips the main checkout, so no caller can ever delete it.
+  const [, ...linked] = await Git.listWorktrees(dir);
+  return linked.find((w) => canonicalPath(w.path) === target);
+}
+
+/** Rejects with {@link WorktreeKeptError} when removing `worktreePath` would lose work or override an operator's lock. */
+async function assertRemovable(dir: string, worktreePath: string): Promise<void> {
+  const lock = (await registeredWorktree(dir, worktreePath))?.lockedByOperator;
+  const kept = [...(lock === undefined ? [] : [{ path: '.', reason: lockedReason(lock) }]), ...(await findUnsavedClones(worktreePath, git))];
+  if (kept.length > 0) throw new WorktreeKeptError(worktreePath, kept);
+}
+
+/** The directory goes first: git refuses to remove a worktree whose `.git` file is damaged, but not one that is missing. */
+async function deregisterWorktree(dir: string, worktreePath: string): Promise<void> {
+  await rm(worktreePath, { recursive: true, force: true });
+  // Doubled: a single --force refuses a locked worktree, and git holds one locked until `add` finishes.
+  await git(dir, 'worktree', 'remove', '--force', '--force', worktreePath);
+}
+
+export const remoteTrackingRef = (remote: string, branch: string): string => `refs/remotes/${remote}/${branch}`;
+
 export const Git = {
+  /** HEAD of the repository whose git dir is `<childDir>/.git`, resolved explicitly so a broken clone never reports the enclosing repo's branch. */
+  async childRepoHead(childDir: string): Promise<ChildRepoHead> {
+    const { code, stdout } = await gitWithExitCode(childDir, [`--git-dir=${join(childDir, '.git')}`, 'symbolic-ref', '--short', '-q', 'HEAD']);
+    if (code === 0) return { kind: 'branch', name: stdout.trim() };
+    return code === 1 ? { kind: 'detached' } : { kind: 'invalid' };
+  },
+
+  /** The subset of `paths` (relative to `dir`) that `dir`'s ignore rules ignore. Exit 1 means none; any other failure throws. */
+  async ignoredPaths(dir: string, paths: readonly string[]): Promise<Set<string>> {
+    if (paths.length === 0) return new Set();
+    // The `./` stops git reading a leading `:` as pathspec magic.
+    const { code, stdout, stderr } = await gitWithExitCode(dir, ['check-ignore', '-z', '--stdin'], paths.map((path) => `./${path}\0`).join(''));
+    if (code === 1) return new Set();
+    if (code !== 0) throw new GitError(`git check-ignore failed: ${stderr.trim() || `exit code ${code}`}`, stderr);
+    return new Set(splitNul(stdout).map((path) => path.slice(2)));
+  },
+
+  /** The subset of `paths` (relative to `dir`) that `dir`'s index records as gitlinks (mode 160000). */
+  async gitlinkPaths(dir: string, paths: readonly string[]): Promise<Set<string>> {
+    if (paths.length === 0) return new Set();
+    const { code, stdout, stderr } = await gitWithExitCode(dir, ['ls-files', '--stage', '-z', '--', ...literalPaths([...paths])]);
+    if (code !== 0) throw new GitError(`git ls-files failed: ${stderr.trim() || `exit code ${code}`}`, stderr);
+    const links = splitNul(stdout).filter((record) => record.startsWith('160000 ')).map((record) => record.slice(record.indexOf('\t') + 1));
+    return new Set(links);
+  },
+
   currentBranch: (dir: string) => git(dir, 'rev-parse', '--abbrev-ref', 'HEAD'),
 
   /** Resolve a revision to its object id (e.g. a branch tip, `HEAD`). */
   revParse: (dir: string, rev: string) => git(dir, 'rev-parse', rev),
 
-  commitCount: async (dir: string, rev: string): Promise<number> => parseInt(await git(dir, 'rev-list', '--count', rev), 10),
+  /** HEAD's object id, or `null` when the repo has no commits yet; throws when `dir` is not in a repo. */
+  async headOid(dir: string): Promise<string | null> {
+    const { code, stdout, stderr } = await gitWithExitCode(dir, ['rev-parse', '--verify', '-q', 'HEAD']);
+    if (code === 0) return stdout.trim();
+    if (code === 1) return null;
+    throw new GitError(`git rev-parse HEAD failed in ${dir}: ${stderr.trim() || `exit code ${code}`}`, stderr);
+  },
+
+  commitCount: async (dir: string, ...revs: [string, ...string[]]): Promise<number> => parseInt(await git(dir, 'rev-list', '--count', ...revs), 10),
 
   /** Rejects with the git error when `dir` is not a repository with a resolvable `HEAD`. */
   assertRepo: async (dir: string): Promise<void> => {
@@ -246,24 +338,23 @@ export const Git = {
 
   /** Fetch `branch` from `remote` into `refs/remotes/<remote>/<branch>` and return its tip oid. */
   async fetchRemoteBranch(dir: string, remote: string, branch: string): Promise<string> {
-    const tracking = `refs/remotes/${remote}/${branch}`;
+    const tracking = remoteTrackingRef(remote, branch);
     await git(dir, 'fetch', '--no-tags', remote, `+refs/heads/${branch}:${tracking}`);
     return Git.revParse(dir, tracking);
   },
 
-  /** Push `oid` to `refs/heads/<branch>` on `remote` as a plain fast-forward; a moved remote is `rejected`, never forced. */
+  /** Push `oid` to `refs/heads/<branch>` on `remote` as a plain fast-forward, never forced. */
   async pushToRemoteBranch(
     dir: string,
     remote: string,
     oid: string,
     branch: string,
-  ): Promise<{ ok: true } | { ok: false; rejected: boolean; detail: string }> {
+  ): Promise<{ ok: true } | { ok: false; detail: string }> {
     try {
       await git(dir, 'push', remote, `${oid}:refs/heads/${branch}`);
       return { ok: true };
     } catch (err) {
-      const detail = err instanceof GitError ? err.message : String(err);
-      return { ok: false, rejected: /non-fast-forward|fetch first|rejected|stale info/i.test(detail), detail };
+      return { ok: false, detail: errorMessage(err) };
     }
   },
 
@@ -272,10 +363,30 @@ export const Git = {
     return out.split(/\s/)[0] || null;
   },
 
+  async deleteRemoteBranch(dir: string, remote: string, branch: string, expectedTip: string): Promise<void> {
+    const ref = `refs/heads/${branch}`;
+    await git(dir, 'push', `--force-with-lease=${ref}:${expectedTip}`, remote, `:${ref}`);
+  },
+
   /** Forced: the Ticket branch is Harmonic's own and a checkpoint overwrites it. */
   async pushHeadToRemoteBranch(dir: string, remote: string, branch: string): Promise<string> {
     await git(dir, 'push', '--force', remote, `HEAD:refs/heads/${branch}`);
     return Git.revParse(dir, 'HEAD');
+  },
+
+  /** Overwrites only what this branch once pointed at, so a reviewer's push to a PR branch is never lost, even once fetched. */
+  async pushTaskBranch(dir: string, remote: string, branch: string): Promise<void> {
+    const ref = `refs/heads/${branch}`;
+    const local = await Git.revParse(dir, ref);
+    const url = await git(dir, 'remote', 'get-url', '--push', remote);
+    const tip = await Git.remoteBranchTip(dir, url, branch).catch((err: unknown) => {
+      throw new GitError(`could not read ${branch} on ${remote}: ${errorMessage(err).replaceAll(url, remote)}`, '');
+    });
+    if (tip === local) return;
+    if (tip !== null && !(await Git.isAncestor(dir, local, tip)) && !(await git(dir, 'reflog', 'show', '--format=%H', ref)).split('\n').includes(tip)) {
+      throw new GitError(`${branch} on ${remote} has commits this branch does not have; merge them, or delete the remote branch`, '');
+    }
+    await git(dir, 'push', `--force-with-lease=${ref}:${tip ?? ''}`, remote, `${ref}:${ref}`);
   },
 
   resetHardTo: (dir: string, oid: string) => withRepoLock(dir, () => git(dir, 'reset', '--hard', oid)),
@@ -289,14 +400,20 @@ export const Git = {
    * Whether local branch `name` exists. Never throws: `show-ref --verify
    * --quiet` exits non-zero when the ref is absent.
    */
-  async branchExists(dir: string, name: string): Promise<boolean> {
+  branchExists: (dir: string, name: string): Promise<boolean> => Git.refExists(dir, `refs/heads/${name}`),
+
+  async refExists(dir: string, ref: string): Promise<boolean> {
     try {
-      await git(dir, 'show-ref', '--verify', '--quiet', `refs/heads/${name}`);
+      await git(dir, 'show-ref', '--verify', '--quiet', ref);
       return true;
     } catch {
       return false;
     }
   },
+
+  setRef: (dir: string, ref: string, oid: string) => withRepoLock(dir, () => gitRefWrite(dir, 'update-ref', ref, oid)),
+
+  deleteRef: (dir: string, ref: string) => withRepoLock(dir, () => gitRefWrite(dir, 'update-ref', '-d', ref)),
 
   /**
    * Create local branch `name` at `startPoint` WITHOUT checking it out. Fails
@@ -332,12 +449,24 @@ export const Git = {
   addWorktreeCheckout: (dir: string, worktreePath: string, branch: string) =>
     withRepoLock(dir, () => git(dir, 'worktree', 'add', worktreePath, branch)),
 
-  removeWorktree: (dir: string, worktreePath: string) =>
+  assertRemovable,
+
+  unsavedClones: (worktreePath: string) => findUnsavedClones(worktreePath, git),
+
+  /** Rejects with {@link WorktreeKeptError} on unsaved work or an operator's lock, unless `discardClones`. */
+  removeWorktree: (dir: string, worktreePath: string, { discardClones = false }: RemoveWorktreeOptions = {}): Promise<void> =>
     withRepoLock(dir, async () => {
+      if (!discardClones) await assertRemovable(dir, worktreePath);
+      if (await registeredWorktree(dir, worktreePath)) return deregisterWorktree(dir, worktreePath);
       await git(dir, 'worktree', 'remove', '--force', worktreePath);
-      // `git worktree remove` drops a worktree whose registration git considers
-      // broken while leaving its directory behind.
-      rmSync(worktreePath, { recursive: true, force: true });
+    }),
+
+  /** Put `worktreePath` back on `branch`'s tip with no local changes. `clean -fd` leaves repositories cloned inside it alone. */
+  resetWorktree: (dir: string, worktreePath: string, branch: string) =>
+    withRepoLock(dir, async () => {
+      await git(worktreePath, 'reset', '--hard');
+      await git(worktreePath, 'checkout', '--force', branch);
+      await git(worktreePath, 'clean', '-fd');
     }),
 
   /** Deregister worktrees whose directory is gone, e.g. after a caller force-removed one from disk without going through `removeWorktree`. */
@@ -365,37 +494,46 @@ export const Git = {
   },
 
   /**
-   * Clear a worktree directory that is no longer a live git worktree — present
-   * on disk but deregistered — so the path is free for a fresh
-   * {@link addWorktree}. `worktree remove` can't do this: git refuses to act on
-   * a path it no longer tracks.
+   * Clears `worktreePath` for a fresh {@link addWorktree} unless it is already usable; `discarded` means a stale directory was deleted.
+   * Rejects with {@link WorktreeKeptError} on unsaved work or an operator's lock.
    */
-  discardOrphanWorktree: (dir: string, worktreePath: string) =>
+  clearUnusableWorktree: (dir: string, worktreePath: string): Promise<'usable' | 'free' | 'discarded'> =>
     withRepoLock(dir, async () => {
-      rmSync(worktreePath, { recursive: true, force: true });
-      await git(dir, 'worktree', 'prune');
+      const onDisk = existsSync(worktreePath);
+      const registered = await registeredWorktree(dir, worktreePath);
+      if (!registered?.initializing && (await Git.isValidWorktree(dir, worktreePath))) return 'usable';
+      if (onDisk) await assertRemovable(dir, worktreePath);
+      if (registered) await deregisterWorktree(dir, worktreePath);
+      else await rm(worktreePath, { recursive: true, force: true });
+      return onDisk ? 'discarded' : 'free';
     }),
 
+  /** Deletes unsaved work and overrides locks: callers check {@link assertRemovable} first. */
+  removeRegisteredWorktree: (dir: string, worktreePath: string): Promise<void> =>
+    withRepoLock(dir, async () => {
+      if (await registeredWorktree(dir, worktreePath)) await deregisterWorktree(dir, worktreePath);
+    }),
+
+  /** How many of `branch`'s commits no other local or remote-tracking branch has. */
+  commitsOnlyOn: async (dir: string, branch: string): Promise<number> =>
+    Number(await git(dir, 'rev-list', '--count', `refs/heads/${branch}`, '--not', `--exclude=${branch}`, '--branches', '--remotes')),
+
   /**
-   * Remove an orphaned worktree and the branch that was checked out there as
-   * one repository-locked operation. `worktree remove` must happen first:
-   * Git refuses to delete a branch while a worktree still checks it out.
+   * Deletes only a `harmonic/` branch, and after the worktree: git refuses while one has it checked out.
+   * Rejects with {@link WorktreeKeptError} on unsaved work or an operator's lock, unless `discardClones`.
    */
   removeWorktreeAndDeleteBranch: (
     dir: string,
     worktreePath: string,
     branch: string | null,
     beforeRemove: () => Promise<boolean>,
-  ) =>
+    { discardClones = false }: RemoveWorktreeOptions = {},
+  ): Promise<boolean> =>
     withRepoLock(dir, async () => {
-      const removeWorktreeIfRegistered = async (): Promise<void> => {
-        const target = canonicalPath(worktreePath);
-        const registered = (await Git.listWorktrees(dir)).some((w) => canonicalPath(w.path) === target);
-        if (registered) await git(dir, 'worktree', 'remove', '--force', worktreePath);
-        else await git(dir, 'worktree', 'prune');
-      };
       if (!(await beforeRemove())) return false;
-      await removeWorktreeIfRegistered();
+      if (!discardClones) await assertRemovable(dir, worktreePath);
+      if (await registeredWorktree(dir, worktreePath)) await deregisterWorktree(dir, worktreePath);
+      else await git(dir, 'worktree', 'prune');
       if (branch?.startsWith('harmonic/') && (await Git.branchExists(dir, branch))) await gitRefWrite(dir, 'branch', '-D', branch);
       return true;
     }),
@@ -404,16 +542,20 @@ export const Git = {
    * List Git's registered worktrees and their checked-out local branches.
    * Detached worktrees carry `branch: null`.
    */
-  async listWorktrees(dir: string): Promise<Array<{ path: string; branch: string | null }>> {
+  async listWorktrees(dir: string): Promise<ListedWorktree[]> {
     return withRepoLock(dir, async () => {
-      const entries: Array<{ path: string; branch: string | null }> = [];
-      let current: { path: string; branch: string | null } | undefined;
+      const entries: ListedWorktree[] = [];
+      let current: ListedWorktree | undefined;
       await forEachYielding((await git(dir, 'worktree', 'list', '--porcelain')).split('\n'), async (line) => {
         if (line.startsWith('worktree ')) {
           if (current) entries.push(current);
           current = { path: line.slice('worktree '.length), branch: null };
         } else if (line.startsWith('branch refs/heads/') && current) {
           current.branch = line.slice('branch refs/heads/'.length);
+        } else if (line === 'locked initializing' && current) {
+          current.initializing = true;
+        } else if (/^locked( |$)/.test(line) && current) {
+          current.lockedByOperator = line.slice('locked '.length);
         }
       });
       if (current) entries.push(current);
@@ -504,25 +646,20 @@ export const Git = {
       logger.info('git: committed workspace changes', { 'git.dir': dir });
     }),
 
-  /** Unified diff for one working-directory path: staged + unstaged changes
-   * against HEAD, falling back to an all-added diff for an untracked file. */
+  async hasCommits(dir: string): Promise<boolean> {
+    const { code, stderr } = await gitWithExitCode(dir, ['rev-parse', '--verify', '--quiet', 'HEAD']);
+    if (code > 1) throw new GitError(`git rev-parse failed: ${stderr.trim() || `exit code ${code}`}`, stderr);
+    return code === 0;
+  },
+
   async workspaceDiff(dir: string, relPath: string): Promise<string> {
-    let tracked = '';
-    try {
-      tracked = await git(dir, 'diff', 'HEAD', '--', relPath);
-    } catch {
-      tracked = '';
+    if (await Git.hasCommits(dir)) {
+      const changes = await git(dir, 'diff', 'HEAD', '--', ...literalPaths([relPath]));
+      if (changes || (await git(dir, 'ls-files', '--', ...literalPaths([relPath])))) return changes;
     }
-    if (tracked) return tracked;
-    try {
-      const { stdout } = await execFileAsync('git', ['-C', dir, 'diff', '--no-index', '--', '/dev/null', relPath], { maxBuffer: 10 * 1024 * 1024, timeout: GIT_TIMEOUT_MS });
-      return stdout;
-    } catch (err) {
-      const e = err as { code?: number; stdout?: string };
-      if (e.code === 1) return e.stdout ?? '';
-      logger.debug('git: workspace diff failed', { 'git.dir': dir, 'git.path': relPath, error: err instanceof Error ? err.message : String(err) });
-      return '';
-    }
+    const { code, stdout, stderr } = await gitWithExitCode(dir, ['diff', '--no-index', '--', '/dev/null', relPath]);
+    if (code > 1) throw new GitError(`git diff failed: ${stderr.trim() || `exit code ${code}`}`, stderr);
+    return stdout;
   },
 
   /** Per-file `additions<TAB>deletions<TAB>path` of what the run's branch adds
@@ -531,14 +668,20 @@ export const Git = {
   diffStat: (dir: string, baseBranch: string, branch: string) =>
     git(dir, 'diff', '--numstat', `${baseBranch}...${branch}`),
 
+  numstatRange: (dir: string, base: string, oid: string) => git(dir, 'diff', '--numstat', `${base}..${oid}`),
+
+  emptyTreeOid: (dir: string) => git(dir, 'hash-object', '-t', 'tree', '/dev/null'),
+
   /** The shared ancestor Git uses for a three-dot diff range. */
   mergeBase: (dir: string, base: string, head: string) => git(dir, 'merge-base', base, head),
+
+  forkPoint: (dir: string, branch: string, bases: readonly string[]): Promise<string> => git(dir, 'merge-base', branch, ...bases),
 
   /** Full unified diff of what the run's branch adds over the merge base — the
    * same `baseBranch...branch` range {@link diffStat} counts, so a parsed
    * per-file hunk view and the diffstat agree. */
-  diffUnified: (dir: string, baseBranch: string, branch: string) =>
-    git(dir, 'diff', `${baseBranch}...${branch}`),
+  diffUnified: (dir: string, baseBranch: string, branch: string, childPath?: string) =>
+    git(dir, 'diff', ...pathsUnder(childPath), `${baseBranch}...${branch}`),
 
   /**
    * The full unified diff `oid` adds over `base`, computed straight from the
@@ -553,7 +696,7 @@ export const Git = {
    * `git diff <M>^1 <M>^2` — first parent (base-before) against second (epic-tip).
    * Reads the merge commit's own parents straight from the object store — no
    * branch or checkout required. */
-  diffMergeCommit: (dir: string, mergeOid: string) => git(dir, 'diff', `${mergeOid}^1`, `${mergeOid}^2`),
+  diffMergeCommit: (dir: string, mergeOid: string, childPath?: string) => git(dir, 'diff', ...pathsUnder(childPath), `${mergeOid}^1`, `${mergeOid}^2`),
 
   /**
    * Per-file `additions<TAB>deletions<TAB>path` of a live worktree's current
@@ -974,6 +1117,15 @@ export const Git = {
       }
     }
     return paths;
+  },
+
+  unstagedPaths: async (dir: string): Promise<Set<string>> => new Set((await gitUntrimmed(dir, ['diff', '--name-only', '--no-renames', '-z'])).split('\0').filter(Boolean)),
+
+  async indexMatches(dir: string, rev: string): Promise<boolean> {
+    const args = ['diff', '--cached', '--quiet', rev];
+    const { code, stderr } = await gitWithExitCode(dir, args);
+    if (code > 1) throw new GitError(`git ${args.join(' ')} failed: ${stderr.trim()}`, stderr);
+    return code === 0;
   },
 
   /** Per-path `A`/`M`/`D` status between two commit-ish revisions, straight

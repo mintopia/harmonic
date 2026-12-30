@@ -1,7 +1,6 @@
 import type { TrackerRef } from '../tracker/adapter.js';
 import type { TaskRow } from '../db/schema.js';
-import type { MergeStepEvent } from '../execution/merge-policy.js';
-import type { EpicTimelineStep } from './epic-merge-events.js';
+import type { EpicMergeStep, EpicTimelineStep } from './epic-merge-events.js';
 import type { DerivedEpic } from './epic-derivation.js';
 import { reduceMemberState, type MemberMergeState } from './epic-integrate-decision.js';
 
@@ -82,7 +81,7 @@ export interface Epic {
   verification: EpicVerification;
   integrate: EpicIntegrateState;
   /** Steps of the current integration merge, in order; empty until an integration runs. */
-  mergeSteps: MergeStepEvent[];
+  mergeSteps: EpicMergeStep[];
   timelineEvents: EpicTimelineEvent[];
   /** Members with `mergeStatus === 'completed'`. */
   foldedCount: number;
@@ -109,7 +108,7 @@ export interface EpicFacts {
   integration: EpicIntegration;
   verification: EpicVerification;
   integrate: EpicIntegrateState;
-  mergeSteps: MergeStepEvent[];
+  mergeSteps: EpicMergeStep[];
   timelineEvents: EpicTimelineEvent[];
 }
 

@@ -1,6 +1,7 @@
 import type { PromptSegment, PromptStepKind } from '../../src/execution/prompt-assembly.js';
 import type { TrackerRef } from './types.js';
 import type {
+  ChildRepo,
   Prompt,
   WorkflowDocument,
   WorkflowIssue,
@@ -24,8 +25,10 @@ import type {
   ElicitationAnswer,
   Cost,
   DiffFile,
+  RepoDiff,
+  RepoDiffFile,
   FsListing,
-  GitStatusEntry,
+  GitStatusSnapshot,
   WorkspaceFile,
   WorkspaceFileEntry,
   WorkspaceFileListing,
@@ -66,7 +69,7 @@ import type {
 import type { Epic, EpicIntegrateOutcome } from './epic-model.js';
 import type { Stats } from './stats-model.js';
 import type { OperationForest } from './operations-model.js';
-import type { WorktreeInventoryEntry } from './worktree-inventory-model.js';
+import type { UnsavedClone, WorktreeInventoryEntry } from './worktree-inventory-model.js';
 
 /** Where a Resolved Prompt is archived: an Attempt by id, or an Epic's Attempt by number (an Epic may have no Attempt row). */
 /** The unsaved classifier settings a Test sends; the server fills the rest from the saved Workspace. */
@@ -171,6 +174,7 @@ export const api = {
   scheduledJobs: () => request<unknown>('GET', '/api/scheduled-jobs'),
   operations: () => request<OperationForest>('GET', '/api/operations'),
   trackerKinds: () => request<{ kinds: TrackerKindInfo[] }>('GET', '/api/tracker-kinds'),
+  childRepos: (workspaceId: number) => request<{ childRepos: ChildRepo[] }>('GET', `/api/workspaces/${workspaceId}/child-repos`),
   trackerDetection: (workspaceId: number) => request<TrackerDetection>('GET', `/api/workspaces/${workspaceId}/tracker-detection`),
   verifyTracker: (workspaceId: number) => request<VerifyResult>('POST', `/api/workspaces/${workspaceId}/tracker/verify`),
   verifyRepository: (workspaceId: number) => request<VerifyResult>('POST', `/api/workspaces/${workspaceId}/repository/verify`),
@@ -289,11 +293,11 @@ export const api = {
     request<WorkspaceFileEntry>('POST', '/api/fs/move', { workspaceId, from, to }),
   deleteWorkspaceEntry: (workspaceId: number, path: string) =>
     request<{ ok: true }>('POST', '/api/fs/delete', { workspaceId, path }),
-  gitStatus: (workspaceId: number) => request<{ entries: GitStatusEntry[] }>('GET', `/api/git/status?workspaceId=${workspaceId}`),
+  gitStatus: (workspaceId: number) => request<GitStatusSnapshot>('GET', `/api/git/status?workspaceId=${workspaceId}`),
   stageGitPaths: (workspaceId: number, paths: string[]) => request<{ ok: true }>('POST', '/api/git/stage', { workspaceId, paths }),
   unstageGitPaths: (workspaceId: number, paths: string[]) => request<{ ok: true }>('POST', '/api/git/unstage', { workspaceId, paths }),
   discardGitPaths: (workspaceId: number, paths: string[]) => request<{ ok: true }>('POST', '/api/git/discard', { workspaceId, paths }),
-  commitGitChanges: (workspaceId: number, message: string) => request<{ ok: true }>('POST', '/api/git/commit', { workspaceId, message }),
+  commitGitChanges: (workspaceId: number, message: string, repo: string) => request<{ ok: true }>('POST', '/api/git/commit', { workspaceId, message, repo }),
   gitFileDiff: (workspaceId: number, path: string) => request<{ file: DiffFile | null }>('GET', `/api/git/diff?workspaceId=${workspaceId}&path=${encodeURIComponent(path)}`),
   worktrees: ({ workspaceId, limit, offset }: { workspaceId?: number; limit?: number; offset?: number } = {}) => {
     const params = new URLSearchParams();
@@ -303,8 +307,14 @@ export const api = {
     const query = params.toString();
     return request<{ worktrees: WorktreeInventoryEntry[]; total: number; reconciledAt: number | null }>('GET', query ? `/api/worktrees?${query}` : '/api/worktrees');
   },
-  dirtyWorktreeFiles: (id: string, workspaceId?: number) => request<{ files: string[] }>('GET', `/api/worktrees/${encodeURIComponent(id)}/dirty-files${workspaceId === undefined ? '' : `?workspaceId=${workspaceId}`}`),
-  cleanupWorktree: (id: string, workspaceId?: number) => request<{ removed: boolean }>('POST', `/api/worktrees/${encodeURIComponent(id)}/cleanup${workspaceId === undefined ? '' : `?workspaceId=${workspaceId}`}`),
+  dirtyWorktreeFiles: (id: string, workspaceId?: number) => request<{ files: string[]; clones: UnsavedClone[] }>('GET', `/api/worktrees/${encodeURIComponent(id)}/dirty-files${workspaceId === undefined ? '' : `?workspaceId=${workspaceId}`}`),
+  cleanupWorktree: (id: string, { workspaceId, discardClones }: { workspaceId?: number; discardClones?: boolean } = {}) => {
+    const params = new URLSearchParams();
+    if (workspaceId !== undefined) params.set('workspaceId', String(workspaceId));
+    if (discardClones) params.set('discardClones', 'true');
+    const query = params.toString();
+    return request<{ removed: boolean }>('POST', `/api/worktrees/${encodeURIComponent(id)}/cleanup${query ? `?${query}` : ''}`);
+  },
   reconcileWorktrees: (workspaceId?: number) => request<{ removed: number; recreated: number; flagged: number }>('POST', `/api/operations/reconcile${workspaceId === undefined ? '' : `?workspaceId=${workspaceId}`}`),
   executionTargets: () => request<{ targets: ExecutionTarget[]; total: number }>('GET', '/api/execution-targets'),
   createExecutionTarget: (body: ExecutionTargetBody) => request<ExecutionTarget>('POST', '/api/execution-targets', body),
@@ -388,6 +398,8 @@ export const api = {
       exportIncludeStates?: ExportState[] | null;
       configuredTracker?: Workspace['configuredTracker'];
       codeRepository?: Workspace['codeRepository'];
+      disabledChildRepos?: Workspace['disabledChildRepos'];
+      childCodeRepositories?: Workspace['childCodeRepositories'];
       triageLabels?: Workspace['triageLabels'];
       archiveRetentionDays?: number | null;
       archiveRetentionMaxTotalMB?: number | null;
@@ -488,11 +500,11 @@ export const api = {
     );
   },
   attemptDiff: (id: number) =>
-    request<{ branch: string | null; baseBranch: string | null; stat: string | null }>(
+    request<{ branch: string | null; baseBranch: string | null; stat: string | null; repos: RepoDiff[] | null }>(
       'GET',
       `/api/attempts/${id}/diff`,
     ),
-  attemptDiffFiles: (id: number) => request<{ files: DiffFile[]; total: number }>('GET', `/api/attempts/${id}/diff/files`),
+  attemptDiffFiles: (id: number) => request<{ files: RepoDiffFile[]; total: number }>('GET', `/api/attempts/${id}/diff/files`),
   changePassword: (currentPassword: string, newPassword: string) =>
     request<{ ok: true }>('POST', '/api/auth/change-password', { currentPassword, newPassword }),
 

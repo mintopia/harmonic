@@ -3,20 +3,22 @@ import type { SpawnProcessGroup } from './process-groups.js';
 import { existsSync, mkdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { Git } from './git.js';
+import { describeClones, WorktreeKeptError } from './unsaved-clones.js';
 import { GitError } from '../domain/errors.js';
-import { attempted, bestEffort, errorMessage } from '../error-handling.js';
+import { attempted, bestEffort, errorMessage, orFallback } from '../error-handling.js';
 import { adapterFor } from './harness/registry.js';
 import { dropIndexForPath } from './code-index.js';
 import { parseIntegrationBranch } from './epic-coordinator.js';
 import { EpicBaseNotReady, type MergeCoordinator } from './merge-coordinator.js';
 import type { AutoDrive } from './auto-drive.js';
 import type { HarnessConfig } from '../config.js';
-import type { TaskRow, AttemptRow } from '../db/schema.js';
+import { HOME_REPO_PATH, type TaskRow, type AttemptRow } from '../db/schema.js';
 import type { SessionStore } from '../domain/sessions.js';
 import type { AttemptStore } from '../domain/attempts.js';
 import type { SessionRetirementHook } from '../domain/session-retirement-coordinator.js';
 import { logger } from '../logger.js';
-import type { RunnerEvents, TaskEventAppender, Workspace } from './runner-options.js';
+import { recordedChildWorktrees, ensureChildWorktrees, removeTaskWorktree } from './task-worktree.js';
+import type { ChildRepoStart, RunnerEvents, TaskEventAppender, Workspace } from './runner-options.js';
 
 export interface WorkspaceProvisionerDeps {
   attempts: AttemptStore;
@@ -29,6 +31,12 @@ export interface WorkspaceProvisionerDeps {
   spawnProcessGroup: SpawnProcessGroup;
   /** Absent → a Close with no Attempt drops its cleanup row. */
   taskEvents?: TaskEventAppender | undefined;
+}
+
+function notRemovedEvent(worktree: string, err: unknown): Record<string, unknown> {
+  return err instanceof WorktreeKeptError
+    ? { event: 'worktree-kept', worktree, reason: describeClones(err.clones) }
+    : { event: 'worktree-remove-failed', worktree, error: errorMessage(err) };
 }
 
 export class WorkspaceProvisioner {
@@ -76,15 +84,19 @@ export class WorkspaceProvisioner {
       const removedPath = session.worktreePath;
       const worktree = basename(removedPath);
       try {
-        await Git.removeWorktree(session.worktreeRepoDir, removedPath);
+        await removeTaskWorktree(session.worktreeRepoDir, removedPath);
         await dropIndexForPath(removedPath);
         await this.record(run, { event: 'worktree-removed', worktree });
       } catch (err) {
-        logger.error(`task ${task.id} close: worktree removal failed: ${String(err)}`);
-        await this.record(run, { event: 'worktree-remove-failed', worktree, error: errorMessage(err) });
+        logger[err instanceof WorktreeKeptError ? 'warn' : 'error'](`task ${task.id} close: worktree not removed: ${String(err)}`);
+        await this.record(run, notRemovedEvent(worktree, err));
       }
     }
-    if (run.branch && (await Git.branchCheckedOutAt(task.workingDir, run.branch).catch(() => null)) === null) {
+    if (
+      run.branch &&
+      (await Git.branchExists(task.workingDir, run.branch)) &&
+      (await Git.branchCheckedOutAt(task.workingDir, run.branch).catch(() => null)) === null
+    ) {
       try {
         await Git.deleteBranch(task.workingDir, run.branch);
         await this.record(run, { event: 'branch-deleted', branch: run.branch });
@@ -93,6 +105,7 @@ export class WorkspaceProvisioner {
         await this.record(run, { event: 'branch-delete-failed', branch: run.branch, error: errorMessage(err) });
       }
     }
+    await this.deleteChildBranches(task, (payload) => this.record(run, payload));
     this.deps.events.onAttemptFinished?.(await this.deps.attempts.get(run.id));
   }
 
@@ -101,12 +114,12 @@ export class WorkspaceProvisioner {
     if (existsSync(worktreePath)) {
       const worktree = basename(worktreePath);
       try {
-        await Git.removeWorktree(task.workingDir, worktreePath);
+        await removeTaskWorktree(task.workingDir, worktreePath);
         await dropIndexForPath(worktreePath);
         await this.recordTask(task, { event: 'worktree-removed', worktree });
       } catch (err) {
-        logger.error(`task ${task.id} close: worktree removal failed: ${String(err)}`);
-        await this.recordTask(task, { event: 'worktree-remove-failed', worktree, error: errorMessage(err) });
+        logger[err instanceof WorktreeKeptError ? 'warn' : 'error'](`task ${task.id} close: worktree not removed: ${String(err)}`);
+        await this.recordTask(task, notRemovedEvent(worktree, err));
       }
     }
     const branch = this.branchForTask(task);
@@ -120,6 +133,22 @@ export class WorkspaceProvisioner {
       } catch (err) {
         logger.error(`task ${task.id} close: branch '${branch}' removal failed: ${String(err)}`);
         await this.recordTask(task, { event: 'branch-delete-failed', branch, error: errorMessage(err) });
+      }
+    }
+    await this.deleteChildBranches(task, (payload) => this.recordTask(task, payload));
+  }
+
+  private async deleteChildBranches(task: TaskRow, record: (payload: Record<string, unknown>) => Promise<void>): Promise<void> {
+    const branch = this.branchForTask(task);
+    for (const { path, repoDir, worktreeDir } of recordedChildWorktrees(task, this.worktreePathForTask(task))) {
+      try {
+        if (!existsSync(worktreeDir)) await Git.removeRegisteredWorktree(repoDir, worktreeDir);
+        if (!(await Git.branchExists(repoDir, branch)) || (await Git.branchCheckedOutAt(repoDir, branch)) !== null) continue;
+        await Git.deleteBranch(repoDir, branch);
+        await record({ event: 'branch-deleted', branch, repo: path });
+      } catch (err) {
+        logger.error(`task ${task.id} close: branch '${branch}' removal failed in ${path}: ${String(err)}`);
+        await record({ event: 'branch-delete-failed', branch, repo: path, error: errorMessage(err) });
       }
     }
   }
@@ -174,6 +203,16 @@ export class WorkspaceProvisioner {
     );
   }
 
+  private async childRepoStarts(task: TaskRow, resume: boolean): Promise<ChildRepoStart[]> {
+    const starts: ChildRepoStart[] = [];
+    for (const { path, baseOid } of task.repos ?? []) {
+      if (path === HOME_REPO_PATH) continue;
+      const dir = join(task.workingDir, path);
+      starts.push({ dir, baseOid, dirty: resume ? false : await Git.isDirty(dir) });
+    }
+    return starts;
+  }
+
   private async provision(task: TaskRow, run: AttemptRow, resume: boolean): Promise<Workspace> {
     if (task.isolationMode !== 'worktree') {
       const workspace: Workspace = { cwd: task.workingDir, env: {} };
@@ -194,16 +233,57 @@ export class WorkspaceProvisioner {
         workspace.baseRev = resolved.value.baseRev;
         workspace.startDirty = resolved.value.startDirty;
       }
+      workspace.childRepoStarts = await this.childRepoStarts(task, resume);
       return workspace;
     }
+    const workspace = await this.provisionHomeWorktree(task, run, resume);
+    workspace.childRepoStarts = await this.provisionChildWorktrees(task, run, workspace.cwd);
+    return workspace;
+  }
 
+  private async provisionChildWorktrees(task: TaskRow, run: AttemptRow, path: string): Promise<ChildRepoStart[]> {
+    const children = recordedChildWorktrees(task, path);
+    if (children.length === 0) return [];
+    const worktree = basename(path);
+    const branch = this.branchForTask(task);
+    let ready;
+    try {
+      ready = await ensureChildWorktrees(children, path, branch, (child, added) =>
+        this.record(run, {
+          event: 'worktree-created',
+          worktree,
+          repo: child.path,
+          branch,
+          baseBranch: added === 'from-base' ? child.baseBranch : null,
+          fromExistingBranch: added === 'from-existing-branch',
+        }),
+      );
+    } catch (err) {
+      await this.record(run, { event: 'worktree-create-failed', worktree, branch, error: errorMessage(err) });
+      throw err;
+    }
+    const starts: ChildRepoStart[] = [];
+    for (const { worktreeDir, baseBranch, baseOid } of ready) {
+      const forkPoint = await orFallback(
+        () => Git.mergeBase(worktreeDir, baseBranch, 'HEAD'),
+        { op: 'runner.prepareWorkspace.childForkPoint', level: 'warn', context: { taskId: task.id, attemptId: run.id, worktreeDir } },
+        baseOid,
+      );
+      starts.push({ dir: worktreeDir, baseOid: forkPoint, dirty: false });
+    }
+    return starts;
+  }
+
+  private async provisionHomeWorktree(task: TaskRow, run: AttemptRow, resume: boolean): Promise<Workspace> {
     const path = this.worktreePathForTask(task);
     const worktree = basename(path);
     mkdirSync(this.deps.worktreesDir, { recursive: true });
 
-    if (existsSync(path) && !(await Git.isValidWorktree(task.workingDir, path))) {
-      await Git.discardOrphanWorktree(task.workingDir, path);
-      await this.record(run, { event: 'worktree-discarded', worktree });
+    try {
+      if ((await Git.clearUnusableWorktree(task.workingDir, path)) === 'discarded') await this.record(run, { event: 'worktree-discarded', worktree });
+    } catch (err) {
+      if (existsSync(path)) await this.record(run, notRemovedEvent(worktree, err));
+      throw err;
     }
 
     if (resume) {
@@ -274,10 +354,10 @@ export class WorkspaceProvisioner {
       return;
     }
     try {
-      await Git.removeWorktree(repoDir, path);
+      await removeTaskWorktree(repoDir, path);
       await this.record(run, { event: 'worktree-removed', worktree });
     } catch (err) {
-      await this.record(run, { event: 'worktree-remove-failed', worktree, error: errorMessage(err) });
+      await this.record(run, notRemovedEvent(worktree, err));
     }
   }
 }

@@ -119,3 +119,60 @@ describe('Ticket Escape navigation', () => {
     expect(host!.textContent).toContain('wayfinder');
   });
 });
+
+describe('Ticket changed files grouped by repo (ADR-0060)', () => {
+  const repoDiffs = [
+    { path: '.', baseBranch: 'main', stat: '3\t1\tsrc/a.ts' },
+    { path: 'services/api', baseBranch: 'develop', stat: '5\t5\tsrc/a.ts' },
+    { path: 'libs/x', baseBranch: null, stat: '' },
+    { path: 'libs/y', baseBranch: null, stat: '' },
+  ];
+  const file = (repo: string, additions: number) => ({ repo, path: 'src/a.ts', status: 'M', additions, deletions: 0, lines: [] });
+  const attempt = { id: 7, taskId: 42, number: 1, state: 'completed', startedAt: 1, finishedAt: 2, cost: null, pullRequests: [] };
+
+  function stub(task: Task, files: unknown[]) {
+    stubTicketFetch(task, makeWorkspace());
+    const base = globalThis.fetch;
+    vi.stubGlobal('fetch', async (input: string | URL | Request) => {
+      const path = String(input instanceof Request ? input.url : input);
+      if (path === `/api/tasks/${task.id}/attempts`) return new Response(JSON.stringify({ attempts: [attempt], total: 1 }));
+      if (path === '/api/attempts/7/diff/files') return new Response(JSON.stringify({ files, total: files.length }));
+      return base(input);
+    });
+  }
+  async function mount(task: Task, selection: unknown, onSelect = vi.fn()) {
+    stub(task, [file('.', 3), file('services/api', 5)]);
+    return mountComponent(createElement(TicketPage, { task, onEdit: () => {}, onChanged: () => {}, onClose: () => {}, onOpenTask: () => {}, selection: selection as never, onSelect }));
+  }
+
+  it('groups the rail by repo, counts unchanged repos and totals every repo', async () => {
+    const onSelect = vi.fn();
+    const el = await mount(makeTask({ isolationMode: 'direct', repoDiffs, branch: null }), { kind: 'none' }, onSelect);
+    const nav = el.querySelector('aside')!;
+    const groups = [...nav.querySelectorAll('[role="group"]')];
+    expect(groups.map((g) => g.textContent)).toEqual([expect.stringContaining('Home Repo'), expect.stringContaining('services/api')]);
+    expect(groups[1]!.textContent).toContain('base develop');
+    expect(nav.textContent).toContain('2 repos unchanged');
+    expect(nav.textContent).toContain('Direct mode — no worktree.');
+    expect(el.textContent).toContain('+8');
+    expect(el.textContent).toContain('−6');
+    await act(async () => groups[1]!.querySelector('button')!.click());
+    expect(onSelect).toHaveBeenCalledWith({ kind: 'file', path: 'src/a.ts', repo: 'services/api' });
+  });
+
+  it('opens the diff from the repo that owns a same-path file', async () => {
+    const el = await mount(makeTask({ repoDiffs, branch: null }), { kind: 'file', path: 'src/a.ts', repo: 'services/api' });
+    const pressed = [...el.querySelectorAll('aside button[aria-pressed="true"]')];
+    expect(pressed).toHaveLength(1);
+    expect(pressed[0]!.closest('[role="group"]')!.textContent).toContain('services/api');
+    expect(el.textContent).toContain('+5');
+    expect(el.textContent).toContain('services/api · base develop');
+  });
+
+  it('renders an ungrouped Task exactly as before', async () => {
+    const el = await mount(makeTask({ stat: '2\t1\tsrc/a.ts', branch: 'harmonic/task-42' }), { kind: 'none' });
+    expect(el.querySelector('aside [role="group"]')).toBeNull();
+    expect(el.querySelector('aside')!.textContent).not.toContain('unchanged');
+    expect([...el.querySelectorAll('aside button')].some((b) => b.textContent!.includes('src/a.ts'))).toBe(true);
+  });
+});

@@ -53,6 +53,7 @@ export default defineConfig({
             { label: 'Workflows', link: '/work/workflows/' },
             { label: 'Branches & worktrees', link: '/work/branches-and-worktrees/' },
             { label: 'Epics', link: '/work/epics/' },
+            { label: 'Home Repos', link: '/work/home-repos/' },
             { label: 'Browsing & editing files', link: '/work/files/' },
             { label: 'Conversations', link: '/work/conversations/' },
             { label: 'Agent Messages', link: '/work/agent-messages/' },

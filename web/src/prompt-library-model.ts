@@ -1,4 +1,5 @@
 import { PROMPT_CODE_PATTERN, type PromptCategory } from '../../src/domain/prompt-library.js';
+import { retiredEntryFor } from '../../src/domain/retired-settings.js';
 import type { PromptStepKind } from '../../src/execution/prompt-assembly.js';
 import type { Prompt, PromptStepUse, WorkflowLibraryEntry } from './types.js';
 
@@ -98,6 +99,13 @@ export function copyCode(code: string, prompts: readonly Prompt[]): string {
   let next = `${code}-copy`;
   for (let n = 2; taken.has(next); n++) next = `${code}-copy-${n}`;
   return next;
+}
+
+export const replacementCode = (prompt: Pick<Prompt, 'code' | 'bundled' | 'category'>): string | null => (prompt.bundled && prompt.category === 'fragment' ? retiredEntryFor(prompt.code) : null);
+
+export function forkCode(prompt: Prompt, prompts: readonly Prompt[]): string {
+  const replacement = replacementCode(prompt);
+  return replacement !== null && !prompts.some((p) => p.code === replacement) ? replacement : copyCode(prompt.code, prompts);
 }
 
 export interface Position {

@@ -4,9 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { api } from '../web/src/api.js';
 import { CodeRepositorySection, IssueTrackerSection, TriageLabelsSection } from '../web/src/components/TrackerSettings.js';
 import { type WorkspaceRenderCtx } from '../web/src/components/settings-schema.js';
-import { type TrackerKindInfo, type VerifyResult, type Workspace } from '../web/src/types.js';
+import { type ChildRepo, type TrackerKindInfo, type VerifyResult, type Workspace } from '../web/src/types.js';
 import { cleanup, flush, makeConfig, makeWorkspace, mountComponent } from './component-smoke-harness.js';
-import { REPOSITORY_KINDS, REPOSITORY_LABEL, RESOLVE_FAILURE_LABEL, applyTrackerSetting, applyTriageLabel, parseCodeRepositoryOverride, triageLabelSource, trackerStripRules } from '../web/src/tracker-settings-model.js';
+import { REPOSITORY_KINDS, REPOSITORY_LABEL, RESOLVE_FAILURE_LABEL, applyTrackerSetting, applyTriageLabel, parseCodeRepositoryOverride, setChildCodeRepository, toggleChildRepo, triageLabelSource, trackerStripRules } from '../web/src/tracker-settings-model.js';
 
 
 afterEach(async () => {
@@ -43,6 +43,7 @@ function stubApi(opts: { secretSet?: boolean; verify?: VerifyResult } = {}) {
     detectedCodeRepository: 'github',
     repoDocTriageLabels: {},
   });
+  vi.spyOn(api, 'childRepos').mockResolvedValue({ childRepos: [] });
   vi.spyOn(api, 'secretStatus').mockResolvedValue({ name: 'forgejoToken', set: opts.secretSet ?? false });
   vi.spyOn(api, 'verifyTracker').mockResolvedValue(opts.verify ?? { ok: true, identity: 'octocat' });
   vi.spyOn(api, 'verifyRepository').mockResolvedValue(opts.verify ?? { ok: true, identity: 'octocat' });
@@ -250,6 +251,192 @@ describe('Triage labels section', () => {
       ['Wayfinder map', 'wayfinder:map', 'Default'],
     ]);
     expect([...host.querySelectorAll('th')].map((h) => h.textContent)).toEqual(['Role', 'Label', 'Source']);
+  });
+});
+
+function stubChildRepos(childRepos: ChildRepo[]) {
+  return vi.spyOn(api, 'childRepos').mockResolvedValue({ childRepos });
+}
+
+const usable = (path: string, branch: string, detectedCodeRepository: ChildRepo['detectedCodeRepository'] = null): ChildRepo => ({
+  path,
+  branch,
+  problems: [],
+  detectedCodeRepository,
+});
+
+const childSelect = (host: HTMLElement, path: string) => host.querySelector<HTMLSelectElement>(`select[aria-label="Code Repository for ${path}"]`);
+
+async function choose(el: HTMLSelectElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(el, value);
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+  });
+}
+
+const childSwitch = (host: HTMLElement, path: string) =>
+  [...host.querySelectorAll<HTMLButtonElement>('button[role="switch"]')].find((b) => b.getAttribute('aria-label')?.includes(path))!;
+
+describe('Child Repos list', () => {
+  it('renders nothing while loading and when no Child Repo is found', async () => {
+    stubApi();
+    let resolve: (v: { childRepos: ChildRepo[] }) => void = () => {};
+    vi.spyOn(api, 'childRepos').mockReturnValue(new Promise((r) => { resolve = r; }));
+    const host = await mountComponent(createElement(Harness, { initial: makeWorkspace({ id: 3 }), Section: CodeRepositorySection }));
+    expect(host.textContent).not.toContain('Child Repos');
+    expect(host.querySelectorAll('button[role="switch"]')).toHaveLength(0);
+    await act(async () => resolve({ childRepos: [] }));
+    await flush();
+    expect(host.textContent).not.toContain('Child Repos');
+  });
+
+  it('lists a row per Child Repo with its path and branch, on by default', async () => {
+    stubApi();
+    stubChildRepos([usable('packages/api', 'main'), usable('packages/web', 'develop')]);
+    const host = await mountComponent(createElement(Harness, { initial: makeWorkspace({ id: 3 }), Section: CodeRepositorySection }));
+    expect(host.textContent).toContain('Child Repos');
+    const rows = [...host.querySelectorAll('[data-child-repo]')].map((r) => r.textContent);
+    expect(rows.map((r) => r?.startsWith('packages/apimain'))).toEqual([true, false]);
+    expect(rows[1]).toMatch(/^packages\/webdevelop/);
+    expect(childSwitch(host, 'packages/api').getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('draws the switch from the draft and toggling edits it', async () => {
+    stubApi();
+    stubChildRepos([usable('packages/api', 'main'), usable('packages/web', 'develop')]);
+    const host = await mountComponent(
+      createElement(Harness, { initial: makeWorkspace({ id: 3, disabledChildRepos: ['packages/web'] }), Section: CodeRepositorySection }),
+    );
+    expect(childSwitch(host, 'packages/web').getAttribute('aria-checked')).toBe('false');
+    await click(childSwitch(host, 'packages/api'));
+    expect(seen.latest?.disabledChildRepos).toEqual(['packages/api', 'packages/web']);
+    await click(childSwitch(host, 'packages/api'));
+    await click(childSwitch(host, 'packages/web'));
+    expect(seen.latest?.disabledChildRepos).toBeNull();
+  });
+
+  it('shows an unusable Child Repo off and disabled with the exact ignore line', async () => {
+    stubApi();
+    stubChildRepos([
+      { path: 'vendor/scratch', branch: 'main', problems: [{ kind: 'not-ignored', ignoreLine: '/vendor/scratch/' }], detectedCodeRepository: null },
+      { path: 'tools/old', branch: null, problems: [{ kind: 'detached-head' }, { kind: 'not-ignored', ignoreLine: '/tools/old/' }], detectedCodeRepository: null },
+    ]);
+    const host = await mountComponent(createElement(Harness, { initial: makeWorkspace({ id: 3 }), Section: CodeRepositorySection }));
+    const scratch = childSwitch(host, 'vendor/scratch');
+    expect(scratch.getAttribute('aria-checked')).toBe('false');
+    expect(scratch.disabled).toBe(true);
+    const rows = [...host.querySelectorAll('[data-child-repo]')];
+    expect(rows[0]!.textContent).toContain('Unusable');
+    expect(rows[0]!.textContent).toContain('isn’t gitignored');
+    expect(rows[0]!.querySelector('code')!.textContent).toBe('/vendor/scratch/');
+    expect(rows[1]!.textContent).toContain('HEAD is detached');
+    expect(rows[1]!.textContent).toContain('Check out a branch');
+    expect(rows[1]!.querySelector('code')!.textContent).toBe('/tools/old/');
+    expect(rows[1]!.textContent).not.toContain('Detached HEAD');
+    expect(childSwitch(host, 'tools/old').disabled).toBe(true);
+  });
+
+  it('explains a Child Repo whose path contains whitespace', async () => {
+    stubApi();
+    stubChildRepos([{ path: 'my tools/x', branch: 'main', problems: [{ kind: 'whitespace-in-path' }], detectedCodeRepository: null }]);
+    const host = await mountComponent(createElement(Harness, { initial: makeWorkspace({ id: 3 }), Section: CodeRepositorySection }));
+    const row = host.querySelector('[data-child-repo]')!;
+    expect(row.textContent).toContain('Unusable');
+    expect(row.textContent).toContain('Its path contains whitespace, so workflow commands can’t list it safely. Rename the folder to use it.');
+    expect(childSwitch(host, 'my tools/x').disabled).toBe(true);
+    expect(childSwitch(host, 'my tools/x').getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('shows a retry when the list fails to load', async () => {
+    stubApi();
+    vi.spyOn(api, 'childRepos').mockRejectedValueOnce(new Error('scan failed')).mockResolvedValue({ childRepos: [usable('a', 'main')] });
+    const host = await mountComponent(createElement(Harness, { initial: makeWorkspace({ id: 3 }), Section: CodeRepositorySection }));
+    const alert = [...host.querySelectorAll('[role="alert"]')].find((a) => a.textContent?.includes('scan failed'))!;
+    expect(alert.textContent).toContain('Retry');
+    await click(alert.querySelector('button')!);
+    expect(host.textContent).toContain('Child Repos');
+  });
+
+  it('refetches when the saved Working Directory changes', async () => {
+    stubApi();
+    const spy = stubChildRepos([usable('a', 'main')]);
+    const first = makeWorkspace({ id: 3, workingDir: '/one' });
+    function Switcher() {
+      const [initial, setInitial] = useState(first);
+      return createElement('div', null, createElement('button', { id: 'move', onClick: () => setInitial({ ...first, workingDir: '/two' }) }), createElement(Harness, { initial, Section: CodeRepositorySection }));
+    }
+    const host = await mountComponent(createElement(Switcher));
+    expect(spy).toHaveBeenCalledTimes(1);
+    await click(host.querySelector<HTMLButtonElement>('#move')!);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Child Repo Code Repository', () => {
+  it('shows the detected forge and edits the draft override, null again on Detected from origin', async () => {
+    stubApi();
+    stubChildRepos([usable('packages/api', 'main', 'github'), usable('packages/web', 'develop')]);
+    const host = await mountComponent(createElement(Harness, { initial: makeWorkspace({ id: 3 }), Section: CodeRepositorySection }));
+    const rows = [...host.querySelectorAll('[data-child-repo]')];
+    expect(rows[0]!.textContent).toContain('GitHub');
+    expect(rows[0]!.textContent).toContain('Detected');
+    expect(rows[1]!.textContent).toContain('None detected from the origin remote');
+    const select = childSelect(host, 'packages/api')!;
+    expect(select.value).toBe('');
+    expect(select.options[0]!.textContent).toBe('Detected from origin');
+    await choose(select, 'gitlab');
+    expect(seen.latest?.childCodeRepositories).toEqual({ 'packages/api': 'gitlab' });
+    await choose(childSelect(host, 'packages/api')!, '');
+    expect(seen.latest?.childCodeRepositories).toBeNull();
+  });
+
+  it('offers the select on a switched-off usable repo but not on an unusable one', async () => {
+    stubApi();
+    stubChildRepos([usable('a', 'main', 'github'), { path: 'b', branch: null, problems: [{ kind: 'detached-head' }], detectedCodeRepository: null }]);
+    const host = await mountComponent(createElement(Harness, { initial: makeWorkspace({ id: 3, disabledChildRepos: ['a'] }), Section: CodeRepositorySection }));
+    expect(childSelect(host, 'a')).not.toBeNull();
+    expect(childSelect(host, 'b')).toBeNull();
+  });
+
+  it('offers the FORGEJO_TOKEN Secret for a switched-on Forgejo Child Repo only', async () => {
+    stubApi();
+    stubChildRepos([usable('a', 'main', 'forgejo')]);
+    const on = await mountComponent(createElement(Harness, { initial: makeWorkspace({ id: 3 }), Section: CodeRepositorySection }));
+    expect(on.textContent).toContain('The Forgejo API token');
+    stubChildRepos([usable('a', 'main', 'github')]);
+    const overridden = await mountComponent(createElement(Harness, { initial: makeWorkspace({ id: 4, childCodeRepositories: { a: 'forgejo' } }), Section: CodeRepositorySection }));
+    expect(overridden.textContent).toContain('The Forgejo API token');
+    stubChildRepos([usable('a', 'main', 'forgejo')]);
+    const off = await mountComponent(createElement(Harness, { initial: makeWorkspace({ id: 5, disabledChildRepos: ['a'] }), Section: CodeRepositorySection }));
+    expect(off.textContent).not.toContain('The Forgejo API token');
+    const tracker = await mountComponent(createElement(Harness, { initial: makeWorkspace({ id: 6, configuredTracker: { kind: 'forgejo' } }), Section: CodeRepositorySection }));
+    expect(tracker.textContent).not.toContain('The Forgejo API token');
+  });
+
+  it('setChildCodeRepository sets, replaces and clears one path', () => {
+    expect(setChildCodeRepository(null, 'a', 'gitlab')).toEqual({ a: 'gitlab' });
+    expect(setChildCodeRepository({ a: 'gitlab' }, 'b', 'git')).toEqual({ a: 'gitlab', b: 'git' });
+    expect(setChildCodeRepository({ a: 'gitlab', b: 'git' }, 'a', null)).toEqual({ b: 'git' });
+    expect(setChildCodeRepository({ a: 'gitlab' }, 'a', null)).toBeNull();
+  });
+});
+
+describe('toggleChildRepo', () => {
+  it('switching off adds the path, sorted', () => {
+    expect(toggleChildRepo(null, 'b', false)).toEqual(['b']);
+    expect(toggleChildRepo(['b'], 'a', false)).toEqual(['a', 'b']);
+  });
+
+  it('switching on removes the path and returns null when nothing is off', () => {
+    expect(toggleChildRepo(['a', 'b'], 'a', true)).toEqual(['b']);
+    expect(toggleChildRepo(['a'], 'a', true)).toBeNull();
+  });
+
+  it('is idempotent and round-trips to the same set', () => {
+    expect(toggleChildRepo(['a'], 'a', false)).toEqual(['a']);
+    expect(toggleChildRepo(null, 'a', true)).toBeNull();
+    expect(toggleChildRepo(toggleChildRepo(['b'], 'a', false), 'a', true)).toEqual(['b']);
   });
 });
 

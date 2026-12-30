@@ -1,6 +1,6 @@
 import type { Epic, EpicBranchStep, EpicExportStep, EpicResolverPromptStep, EpicTimelineStep } from './epic-model.js';
 import { exportOutcomeRow, formatBytes } from './task-export-model.js';
-import { mergeStepRow, type MergeStepTone } from './merge-progress-model.js';
+import { isRepoPostCheckSkipped, mergeStepRow, repoDetail, type MergeStepTone } from './merge-progress-model.js';
 
 export interface EpicTimelineRow {
   id: string;
@@ -22,14 +22,20 @@ export const EPIC_RESOLVER_LABEL = {
 const shortOid = (oid: string): string => oid.slice(0, 7);
 
 function isBranchStep(step: EpicTimelineStep): step is EpicBranchStep {
-  return step.step === 'branch-created' || step.step === 'branch-create-failed';
+  return step.step === 'branch-created' || step.step === 'branch-create-failed' || step.step === 'branch-published' || step.step === 'branch-unpublished';
 }
 
 function branchStepRow(step: EpicBranchStep): { label: string; detail: string | null; tone: MergeStepTone } {
-  if (step.step === 'branch-created') {
-    return { label: `Created integration branch ${step.branch} from ${step.fromBranch}`, detail: shortOid(step.oid), tone: 'passed' };
+  switch (step.step) {
+    case 'branch-created':
+      return { label: `Created integration branch ${step.branch} from ${step.fromBranch}`, detail: repoDetail(step.repo, shortOid(step.oid)), tone: 'passed' };
+    case 'branch-create-failed':
+      return { label: `Integration branch ${step.branch} could not be created`, detail: repoDetail(step.repo, step.error), tone: 'failed' };
+    case 'branch-published':
+      return { label: `${step.branch} published to ${step.remote}`, detail: repoDetail(step.repo, shortOid(step.oid)), tone: 'passed' };
+    case 'branch-unpublished':
+      return { label: `${step.branch} deleted from ${step.remote}`, detail: repoDetail(step.repo, null), tone: 'passed' };
   }
-  return { label: `Integration branch ${step.branch} could not be created`, detail: step.error, tone: 'failed' };
 }
 
 function isExportStep(step: EpicTimelineStep): step is EpicExportStep {
@@ -57,11 +63,12 @@ function timelineStepRow(step: EpicTimelineStep, index: number): { label: string
   if (isBranchStep(step)) return branchStepRow(step);
   if (isExportStep(step)) return exportStepRow(step);
   const row = mergeStepRow(step, index);
-  return { label: row.label, detail: row.detail ?? row.log, tone: row.tone };
+  return { label: row.label, detail: repoDetail(step.repo, row.detail ?? row.log), tone: row.tone };
 }
 
 export function epicTimelineRows(epic: Epic): EpicTimelineRow[] {
   const integrationRows = epic.timelineEvents
+    .filter((event) => !isRepoPostCheckSkipped(event.step))
     .map((event, index) => {
       const row = timelineStepRow(event.step, index);
       const tag: EpicTimelineRow['tag'] = isExportStep(event.step) ? 'EXPORT' : 'INTEGRATION';

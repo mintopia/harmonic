@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq } from 'drizzle-orm';
 import { tasks, agentMessages, type TaskState } from '../src/db/schema.js';
-import { startServer, stubHarness, waitFor, type TestServer } from './helpers.js';
+import { ownWorkingDir, startServer, stubHarness, waitFor, type TestServer } from './helpers.js';
 
 async function mcpClient(server: TestServer, token: string): Promise<Client> {
   const client = new Client({ name: 'test', version: '0.0.0' });
@@ -33,7 +33,7 @@ describe('agent messages over MCP', () => {
     server.app.ctx.asyncDb.write((d) => d.update(tasks).set({ state, trackerParent: parent === null ? null : trackerRef(parent) }).where(eq(tasks.id, id)).run());
 
   async function runToDone(prompt: string) {
-    const created = await server.api('POST', '/api/tasks', { prompt });
+    const created = await server.api('POST', '/api/tasks', { prompt, workingDir: ownWorkingDir() });
     const started = await server.api('POST', `/api/tasks/${created.body.id}/run`);
     await waitFor(async () => (await server.api('GET', `/api/tasks/${created.body.id}`)).body.state === 'done');
     const key = await server.app.ctx.auth.createKey(`am-${created.body.id}`, { scope: 'attempt', attemptId: started.body.id });
@@ -47,7 +47,7 @@ describe('agent messages over MCP', () => {
     workspaceId = (await server.app.ctx.tasks.get(a.id)).workspaceId!;
     await server.app.ctx.workspaces.update(workspaceId, { agentMessagesEnabled: true, agentMessagesSendCap: 3 });
     for (const name of ['paused', 'ready', 'done', 'cancelled', 'draft']) {
-      ids[name] = (await server.api('POST', '/api/tasks', { prompt: name, state: 'draft' })).body.id;
+      ids[name] = (await server.api('POST', '/api/tasks', { prompt: name, state: 'draft', workingDir: ownWorkingDir() })).body.id;
       await setState(ids[name]!, name as TaskState);
     }
     await setState(a.id, 'working');

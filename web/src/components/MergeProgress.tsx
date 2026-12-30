@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { mergeStepRows, type MergeStepEvent, type MergeStepTone } from '../merge-progress-model.js';
+import { mergeStepRows, repoDetail, type MergeStepEvent, type MergeStepTone } from '../merge-progress-model.js';
 
 const CAPS = 'text-label font-bold uppercase tracking-[0.1em] text-faint';
 
@@ -37,6 +37,7 @@ export function MergeProgress({ steps, label = 'Merge' }: { steps: readonly Merg
         {rows.map((row) => {
           const expandable = row.log !== null;
           const isOpen = open[row.key] ?? false;
+          const detail = repoDetail(row.repo, row.detail);
           return (
             <li key={row.key} className="relative border-l border-hairline pb-3 pl-4 last:pb-0">
               <span
@@ -58,7 +59,7 @@ export function MergeProgress({ steps, label = 'Merge' }: { steps: readonly Merg
                 ) : (
                   <span className={`text-small font-semibold ${WORD[row.tone]}`}>{row.label}</span>
                 )}
-                {row.detail && <span className="font-data text-[11px] tabular-nums text-muted">{row.detail}</span>}
+                {detail && <span className="font-data text-[11px] tabular-nums text-muted">{detail}</span>}
               </div>
               {expandable && isOpen && (
                 <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-[4px] bg-raised px-2.5 py-2 text-[11px] leading-[1.4] text-muted">

@@ -82,7 +82,8 @@ see a short explanation of what it will do at the current step.
   The confirm button is labelled to match: **Retry**, **Retry Now**, or
   **Retry Now in this Session** when the Session is re-used.
 - **Close** ends the ticket without merging its candidate. It removes the branch
-  and worktree and closes the tracker issue. It asks you to confirm first, and it
+  and worktree (unless the worktree holds [a clone with unsaved
+  work](/work/branches-and-worktrees/#worktree-mode)) and closes the tracker issue. It asks you to confirm first, and it
   cannot be undone.
 
 An escalated Epic has its own panel. See [Epics](/work/epics/).

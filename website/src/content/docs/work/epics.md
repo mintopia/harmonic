@@ -86,11 +86,18 @@ group:
   Member's own worktree forks off it and merges back onto it as it
   finishes. Once every Member has merged there, the Epic runs its own
   verification against that branch before merging it into your base and
-  deleting it.
+  deleting it. If a Member runs in Kubernetes, Harmonic also pushes
+  `epic/<ref>` to `origin` in each repo so the pod can fetch it, and deletes
+  it there afterwards. Any unpushed commits on your base branch are pushed
+  with it. Epics that never use Kubernetes are never pushed.
 - **All-direct Epics** never cut a branch. Members commit straight onto
   your base branch as they finish, and once the last one's done the Epic
   is just marked complete, with no separate merge and no Epic
   verification step.
+
+With Child Repos, the Epic branches in every switched-on repo, then merges to
+every repo it changed, or to none. Its merge steps name the repo they ran in.
+See [Home Repos](/work/home-repos/).
 
 See [Branches & worktrees](/work/branches-and-worktrees/#epics)
 for the git-level diagram of both paths.

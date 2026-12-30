@@ -34,8 +34,10 @@ nested variant fails in three ways:
   Directory with its own `.git` directory, at any depth. Submodules, linked
   worktrees, `node_modules` and repositories inside a Child Repo do not count.
 - **Each is on by default**, with a switch in Workspace settings.
-- **A Child Repo that is not gitignored, or has a detached HEAD, is unusable**,
-  and settings say why. Harmonic does not edit the ignore rules itself.
+- **A Child Repo that is not gitignored, has a detached HEAD, or has whitespace
+  in its path is unusable**, and settings say why. Whitespace is excluded
+  because `HARMONIC_CHANGED_REPOS` is separated by spaces. Harmonic does not
+  edit the ignore rules itself.
 - **Each Child Repo has its own Code Repository** (ADR-0046), detected from its
   `origin` and overridable.
 - **A Child Repo may also be its own Workspace.** Direct-mode Tasks queue when
@@ -51,7 +53,10 @@ nested variant fails in three ways:
 - **Every change check covers every repo**: uncommitted work, candidate, diff,
   and the revisions a Critic receives.
 - **Commands run once from the top**, with `HARMONIC_CHANGED_REPOS` listing the
-  changed repos. `post-merge-check` gets the same layout at each repo's base.
+  changed repos' paths, separated by spaces, with `.` for the Home Repo. A
+  repo counts as changed when it has uncommitted work or commits of the Task's
+  own, and still does once those are merged. `post-merge-check` gets the same
+  layout at each repo's base, in a temporary checkout.
 - **A bundled Prompt Library entry** tells agents and Critics each repo's path
   and base branch, and to commit in every repo they change.
 - **Cleanup keeps a worktree** holding a clone Harmonic did not create if that
@@ -75,6 +80,16 @@ nested variant fails in three ways:
 - **Child Repos must have a remote on the Home Repo's host**, because a
   Repository Proxy holds one upstream credential. Otherwise the Task refuses to
   start and names the Child Repo.
+- **An Epic's integration branch is published for Members that run in
+  Kubernetes** (#1072). A pod cannot reach the local `epic/<ref>`, so Harmonic
+  brings the local and `origin` copies to the same commit in every repo before
+  the pod starts, before a rebase step, before and after its merge, and before
+  the Epic is verified and integrated. Retiring the branch deletes the `origin`
+  copy too, unless it holds commits Harmonic never merged. If `origin` already
+  has the branch with commits Harmonic did not put there, the Member escalates
+  rather than adopting them. An Epic whose
+  Members never run in Kubernetes is never pushed and its `origin` is never
+  contacted. The timeline records `branch-published` and `branch-unpublished`.
 
 ## Considered options
 
@@ -90,6 +105,8 @@ nested variant fails in three ways:
   setup.
 - **A pass covering several repos**: every deployed proxy would need upgrading
   first.
+- **Refusing a Kubernetes workflow for Epic Members**: leaves Epics unable to use
+  Kubernetes at all, when publishing the branch is enough.
 
 ## Consequences
 
@@ -99,6 +116,8 @@ nested variant fails in three ways:
   the upgrade. Nothing merges there unless an agent commits.
 - Each Task checks out every switched-on Child Repo, which costs disk and time.
 - A Workspace with no switched-on Child Repos behaves as before.
+- The Epic branch starts from the local default branch, so commits there that
+  were never pushed are pushed to `origin` along with it.
 
 ## Supersedes
 

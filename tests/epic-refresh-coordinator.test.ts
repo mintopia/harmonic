@@ -420,7 +420,7 @@ describe('epic refresh corrective turn (issue #315)', () => {
     const target = { ref: trackerRef(5), repoDir: repo, defaultBranch: 'develop' };
     const coordinator: EpicRefresh = new EpicRefresh({
       dispatchResolve: (t, detail) =>
-        runner.enqueueEpicRefreshResolution({ ...t, workspaceId: 1 }, detail, (ref, reason) => coordinator.escalateTurn(ref, reason), async () => {
+        runner.enqueueEpicRefreshResolution({ ...t, workspaceId: 1 }, detail, (_ref, reason) => coordinator.escalateTurn(t, reason), async () => {
           const outcome = await coordinator.completeTurn(t);
           retryOutcomes.push(outcome);
           return outcome;
@@ -638,7 +638,7 @@ describe('epic refresh corrective turn (issue #315)', () => {
     const prompt = await refreshPromptDriven('Refresh default');
     expect(prompt).not.toContain('${{ prompts.');
     expect(prompt).toMatch(/^## Epic integration refresh — merge conflict resolution\nMerging `develop` into the Epic integration branch `epic\/5` conflicted:\n/);
-    expect(prompt).toContain('has `epic/5` checked out with that merge in progress');
+    expect(prompt).toContain(`has \`epic/5\` checked out with that merge in progress, for the repository \`${repo}\``);
     expect(prompt).toContain("keeps both `epic/5`'s and `develop`'s work");
     expect(prompt.endsWith('Then complete the merge with `git commit --no-edit`.')).toBe(true);
     expect(prompt).not.toContain('Do not run `git commit`');
@@ -835,7 +835,7 @@ describe('epic refresh worktree sweep', () => {
   describe('sweepOrphanedEpicRefreshWorktrees', () => {
     it('removes an epic-refresh worktree left with an in-progress merge and prunes its registration', async () => {
       const { repo, worktreesDir } = makeFixture();
-      const orphan = epicRefreshWorktreePath(worktreesDir, trackerRef(5));
+      const orphan = epicRefreshWorktreePath(worktreesDir, { ref: trackerRef(5), repoDir: repo });
       git(repo, 'worktree', 'add', orphan, 'epic/5');
       expect(() => git(orphan, 'merge', 'develop')).toThrow();
       expect(git(orphan, 'status', '--porcelain')).toContain('UU shared.txt');

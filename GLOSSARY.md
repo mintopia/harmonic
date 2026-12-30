@@ -489,6 +489,10 @@ it. Its mere existence is the Epic's only persisted execution state. It is cut
 when the first worktree-mode Member becomes ready, so an Epic whose Members are
 all direct-mode never has one; Harmonic never switches the base checkout's
 branch.
+When a Member runs in Kubernetes it is also published to `origin`, in every
+repo, and deleted there on retirement unless it holds unmerged commits.
+In a **Home Repo** it is cut in every switched-on **Child Repo** too, each off
+the branch checked out there.
 _Avoid_: feature branch, epic branch
 
 **Refresh**:
@@ -555,7 +559,8 @@ _Avoid_: integration task, epic run
 
 **Whole-Epic integrate**:
 Merging the Integration branch into the default branch — a merge commit under
-the mutex, the post-merge check on the merged default tip (the one **detached**
+the mutex (in a **Home Repo**, one in every changed repo, or in none), the
+post-merge check on the merged default tip (the one **detached**
 check left in the system, ADR-0028), revert-and-escalate on red (ADR-0001) —
 then retiring the branch. Runs only when the integrate gate is open and Epic
 Pre-Merge Verification passes; a cheap ancestor check first keeps it idempotent
@@ -671,7 +676,7 @@ satisfies dependent Tickets.
 
 **Merge**:
 The Ticket-level step after a passing verdict, one policy on every path
-(ADR-0001): under an in-process mutex per Workspace repository, an ordinary merge commit of the ticket
+(ADR-0001): under an in-process mutex per repository, an ordinary merge commit of the ticket
 branch — onto the Integration branch for an Epic Member, onto develop
 otherwise — then the deterministic verify commands once on the merged base
 tip. Green releases the mutex; red discards the merge and escalates. A
@@ -682,7 +687,9 @@ no one's commit is overwritten (ADR-0040). A verdict attaches to the Attempt,
 never to a SHA. When the merged branch is checked out in the base checkout,
 Harmonic brings its files forward path by path. It never switches that
 checkout's branch, overwrites the operator's uncommitted work, or lets a dirty
-checkout block the merge (ADR-0039).
+checkout block the merge (ADR-0039). A Task spanning several repos publishes
+only once every changed repo's merge is built, holding their mutexes in one
+fixed order. A rerun skips repos already merged (ADR-0060).
 _Avoid_: accept, merge gate, land (banned)
 
 ### Pause and Resume
@@ -830,8 +837,8 @@ enabled — the one-click **automation gate** that stops *new* pickups. It does
 orthogonal control (an operator may leave running Tasks alone while switching
 automation off, or freeze everything mid-flight without disabling automation).
 It also honours the Work Context
-House Rule as a pick predicate: it will not start an Attempt into a Work
-Context already occupied by a working Ticket.
+House Rule: it will not start an Attempt into a Work Context another Ticket
+already holds.
 _Avoid_: daemon, worker pool
 
 **Guardrail**:
@@ -854,8 +861,12 @@ The (Working Directory + branch) an automatic execution occupies — in *direct*
 mode the shared directory on its live branch, in *worktree* mode the Task's own
 worktree and branch. The unit of the **House Rule**: at most **one automatic
 execution per Work Context** may be working at once, so unverified work is
-never stacked on top of. Enforced by the Auto-Runner as a pick predicate
-(ADR-0001) — a scheduler predicate, never a lease.
+never stacked on top of. In *direct* mode it covers every repo the Ticket can
+change: two direct-mode Tickets take turns when one's Working Directory is the
+other's, or is a usable, switched-on **Child Repo** of it (ADR-0060). A
+*working* or *paused* Ticket holds it. The rule applies to every start, by the
+Auto-Runner or by hand; a Ticket that has to wait stays *ready* and names the
+holder. Checked when a Ticket starts (ADR-0001), never a lease.
 _Avoid_: workspace (that is the board container), sandbox
 
 **Verification**:

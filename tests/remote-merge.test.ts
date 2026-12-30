@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -84,5 +84,33 @@ exit 0
     expect(log).toContain('concurrent');
     expect(log).toContain('ticket work');
     expect(git(bare, 'rev-list', '--parents', '-n', '1', 'main').split(' ')).toHaveLength(3);
+  });
+
+  it('counts a push that reached the remote but reported failure as merged', async () => {
+    const { bare, checkout } = setup();
+    const receivePack = join(tmp('harmonic-rm-receive-'), 'receive-pack');
+    writeFileSync(receivePack, `#!/bin/sh\ngit-receive-pack "$@"\nexit 1\n`);
+    chmodSync(receivePack, 0o755);
+    git(checkout, 'config', 'remote.origin.receivepack', receivePack);
+    expect(() => git(checkout, 'push', 'origin', 'main:probe')).toThrow();
+    expect(git(bare, 'rev-parse', 'probe')).toBe(git(checkout, 'rev-parse', 'main'));
+
+    const outcome = await mergeRemoteTicketBranch({ repoDir: checkout, remote: 'origin', baseBranch: 'main', taskBranch: 'harmonic/task-1' });
+
+    expect(outcome).toEqual({ kind: 'merged', mergeOid: git(bare, 'rev-parse', 'main') });
+    expect(git(bare, 'show', 'main:ticket.txt')).toBe('ticket');
+  });
+
+  it('reports a refused push once, without retrying, when the base has not moved', async () => {
+    const { bare, checkout } = setup();
+    const attempts = join(tmp('harmonic-rm-attempts-'), 'log');
+    const hook = join(bare, 'hooks', 'pre-receive');
+    writeFileSync(hook, `#!/bin/sh\necho try >> "${attempts}"\necho main is protected >&2\nexit 1\n`);
+    chmodSync(hook, 0o755);
+
+    const outcome = await mergeRemoteTicketBranch({ repoDir: checkout, remote: 'origin', baseBranch: 'main', taskBranch: 'harmonic/task-1' });
+
+    expect(outcome).toMatchObject({ kind: 'escalated', reason: 'write-failed', message: expect.stringContaining('main is protected') });
+    expect(readFileSync(attempts, 'utf8')).toBe('try\n');
   });
 });

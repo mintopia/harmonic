@@ -1,6 +1,7 @@
 import type { TrackerRef } from '../tracker/adapter.js';
 import { existsSync, mkdirSync } from 'node:fs';
 import { Git } from './git.js';
+import { WorktreeKeptError } from './unsaved-clones.js';
 import { epicRefreshWorktreePath } from './epic-refresh-sweep.js';
 import { bestEffort, reportFailure, type FireAndForget } from '../error-handling.js';
 import { integrationBranchName, type EpicRefreshResolveDispatchOutcome, type EpicRefreshResolveTarget } from './epic-coordinator.js';
@@ -66,14 +67,17 @@ export class EpicRefreshResolver {
     const { harness: harnessId, model, config: harness } = route;
 
     mkdirSync(this.deps.worktreesDir, { recursive: true });
-    const worktreePath = epicRefreshWorktreePath(this.deps.worktreesDir, target.ref);
+    const worktreePath = epicRefreshWorktreePath(this.deps.worktreesDir, target);
     try {
       if (!this.liveWorktrees.has(worktreePath)) {
         if (existsSync(worktreePath)) {
-          await bestEffort(() => Git.removeWorktree(target.repoDir, worktreePath), {
-            op: 'runner.enqueueEpicRefreshResolution.removeStaleWorktree',
-            level: 'warn',
-            context: { epicRef: target.ref, repoDir: target.repoDir, worktreePath },
+          await Git.removeWorktree(target.repoDir, worktreePath).catch((err: unknown) => {
+            if (err instanceof WorktreeKeptError) throw err;
+            reportFailure(err, {
+              op: 'runner.enqueueEpicRefreshResolution.removeStaleWorktree',
+              level: 'warn',
+              context: { epicRef: target.ref, repoDir: target.repoDir, worktreePath },
+            });
           });
         }
         await Git.pruneWorktrees(target.repoDir);
@@ -153,6 +157,7 @@ export class EpicRefreshResolver {
           branch: args.branch,
           detail: args.conflictDetail,
           worktreePath: args.worktreePath,
+          repoDir: args.target.repoDir,
         });
         await this.archiveAndRecord(args.target, prompt);
         await drive.run({

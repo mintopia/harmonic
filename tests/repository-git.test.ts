@@ -26,20 +26,9 @@ function clone(): { bare: string; work: string } {
 }
 
 describe('plain git Code Repository', () => {
-  it('openPR pushes the branch to origin', async () => {
-    const { bare, work } = clone();
-    const repo = gitRepository(work);
-    expect(repo.kind).toBe('git');
-    expect(await repo.openPR({ branch: 'feature', baseBranch: 'main', title: 'T', body: 'B' })).toBeNull();
-    expect(git(bare, 'branch', '--list', 'feature')).toContain('feature');
-    expect(git(bare, 'rev-parse', 'feature').trim()).toBe(git(work, 'rev-parse', 'feature').trim());
-  });
-
-  it('openPR rejects a branch that looks like an option', async () => {
-    const calls: string[][] = [];
-    const repo = gitRepository('/repo', async (args) => (calls.push(args), ''));
-    await expect(repo.openPR({ branch: '--force', baseBranch: 'main', title: 'T', body: 'B' })).rejects.toThrow(/Invalid branch/);
-    expect(calls).toEqual([]);
+  it('has no pull request forge', () => {
+    expect(gitRepository('/repo').kind).toBe('git');
+    expect(gitRepository('/repo').pullRequests).toBeNull();
   });
 
   it('verify is ok with a reachable origin and fails without one', async () => {

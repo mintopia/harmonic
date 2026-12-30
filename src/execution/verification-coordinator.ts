@@ -1,4 +1,6 @@
 import { AcpTurnFailedError } from '../acp/driver.js';
+import { join } from 'node:path';
+import { HOME_REPO_PATH } from '../db/schema.js';
 import { Git } from './git.js';
 import { adapterFor, adapterVersion } from './harness/registry.js';
 import { collectUsage, toolCallName } from './usage.js';
@@ -79,7 +81,9 @@ export class VerificationCoordinator {
           await this.deps.attempts.update(run.id, { sessionId, sessionRowId: session.id });
         },
       }, (ms) => this.deps.attempts.addAgentDuration(run.id, ms));
-      if (await Git.currentBranch(cwd) !== branch) throw new Error(`Epic resolve agent left '${branch}'`);
+      for (const { path } of task.repos ?? [{ path: HOME_REPO_PATH }]) {
+        if (await Git.currentBranch(join(cwd, path)) !== branch) throw new Error(`Epic resolve agent left '${branch}'${path === HOME_REPO_PATH ? '' : ` in Child Repo ${path}`}`);
+      }
       harnessSessionId = result.sessionId ?? null;
       await recordUsage(result.usage);
       return result;

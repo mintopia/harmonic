@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { useAsyncResource } from '../useAsyncResource';
-import type { CodeRepositoryKind, JSONSchemaProperty, TrackerDetection, TrackerKindInfo, TrackerSource, VerifyResult, Workspace } from '../types';
+import type { ChildRepo, ChildRepoProblem, CodeRepositoryKind, JSONSchemaProperty, TrackerDetection, TrackerKindInfo, TrackerSource, VerifyResult, Workspace } from '../types';
 import {
   REPOSITORY_KINDS,
   REPOSITORY_LABEL,
@@ -10,11 +10,14 @@ import {
   applyTriageLabel,
   TRIAGE_SOURCE_LABEL,
   parseCodeRepositoryOverride,
+  setChildCodeRepository,
+  toggleChildRepo,
   triageLabelSource,
   type TriageLabelSource,
 } from '../tracker-settings-model';
 import { btnGhost, field, selectField, tableHead } from '../ui';
 import { DEFAULT_TRIAGE_LABELS, type TriageLabels } from '../../../src/tracker/triage-defaults.js';
+import { CopyButton } from './CopyButton';
 import { FieldError, fieldLabel } from './SettingsSection';
 import { Switch } from './Switch';
 import type { WorkspaceRenderCtx } from './settings-schema';
@@ -533,7 +536,17 @@ export function CodeRepositorySection({ ctx }: { ctx: WorkspaceRenderCtx }) {
   const detection = useDetection(workspace.id);
   const detected = detection.state.status === 'ready' ? detection.state.value.detectedCodeRepository : null;
   const [secretVersion, setSecretVersion] = useState(0);
-  const needsForgejoToken = (pristineWorkspace.codeRepository ?? detected) === 'forgejo' && pristineWorkspace.configuredTracker?.kind !== 'forgejo';
+  const childRepos = useLoad(() => api.childRepos(workspace.id).then((r) => r.childRepos), `${workspace.id}:${pristineWorkspace.workingDir}`);
+  const childUsesForgejo =
+    childRepos.state.status === 'ready' &&
+    childRepos.state.value.some(
+      (repo) =>
+        repo.problems.length === 0 &&
+        !(pristineWorkspace.disabledChildRepos ?? []).includes(repo.path) &&
+        (pristineWorkspace.childCodeRepositories?.[repo.path] ?? repo.detectedCodeRepository) === 'forgejo',
+    );
+  const needsForgejoToken =
+    ((pristineWorkspace.codeRepository ?? detected) === 'forgejo' || childUsesForgejo) && pristineWorkspace.configuredTracker?.kind !== 'forgejo';
   const effective = pristineWorkspace.codeRepository ?? detected;
   return (
     <div className="flex flex-col gap-4">
@@ -589,8 +602,110 @@ export function CodeRepositorySection({ ctx }: { ctx: WorkspaceRenderCtx }) {
         resetKey={`${secretVersion}:${String(pristineWorkspace.codeRepository)}`}
         dot
       />
+      <ChildReposList ctx={ctx} list={childRepos} />
     </div>
   );
+}
+
+function ChildReposList({ ctx, list }: { ctx: WorkspaceRenderCtx; list: ReturnType<typeof useLoad<ChildRepo[]>> }) {
+  const { workspace, errors } = ctx;
+  if (list.state.status === 'loading') return null;
+  if (list.state.status === 'error') return <LoadFailure message={list.state.message} onRetry={list.reload} />;
+  if (list.state.value.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-1">
+      <span className={fieldLabel}>Child Repos</span>
+      <ul className="flex flex-col border-t border-hairline">
+        {list.state.value.map((repo) => (
+          <ChildRepoRow
+            key={repo.path}
+            repo={repo}
+            on={repo.problems.length === 0 && !(workspace.disabledChildRepos ?? []).includes(repo.path)}
+            onChange={(on) => ctx.setWorkspace({ ...workspace, disabledChildRepos: toggleChildRepo(workspace.disabledChildRepos, repo.path, on) })}
+            override={workspace.childCodeRepositories?.[repo.path] ?? null}
+            onOverride={(kind) => ctx.setWorkspace({ ...workspace, childCodeRepositories: setChildCodeRepository(workspace.childCodeRepositories, repo.path, kind) })}
+          />
+        ))}
+      </ul>
+      <FieldError message={errors['disabledChildRepos']} />
+      <FieldError message={errors['childCodeRepositories']} />
+    </div>
+  );
+}
+
+function ChildRepoRow({
+  repo,
+  on,
+  onChange,
+  override,
+  onOverride,
+}: {
+  repo: ChildRepo;
+  on: boolean;
+  onChange: (on: boolean) => void;
+  override: CodeRepositoryKind | null;
+  onOverride: (kind: CodeRepositoryKind | null) => void;
+}) {
+  const unusable = repo.problems.length > 0;
+  return (
+    <li data-child-repo className="flex flex-col gap-1.5 border-b border-hairline py-2.5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Switch checked={on} disabled={unusable} onChange={onChange} label={`Child Repo ${repo.path}`} />
+        <span className="min-w-0 break-all font-data text-ink">{repo.path}</span>
+        {repo.branch !== null && <span className="min-w-0 break-all font-data text-small text-muted">{repo.branch}</span>}
+        {unusable && <span className="rounded-full bg-fail-tint px-2 py-0.5 text-micro font-bold text-fail">Unusable</span>}
+      </div>
+      {repo.problems.map((problem) => (
+        <ChildRepoReason key={problem.kind} problem={problem} />
+      ))}
+      {!unusable && (
+        <div className="flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className={repo.detectedCodeRepository ? 'font-bold text-ink' : 'text-small text-muted'}>
+              {repo.detectedCodeRepository ? REPOSITORY_LABEL[repo.detectedCodeRepository] : 'None detected from the origin remote'}
+            </span>
+            {repo.detectedCodeRepository && <span className="rounded-full bg-done-tint px-2 py-0.5 text-micro font-bold text-done">Detected</span>}
+          </div>
+          <select
+            aria-label={`Code Repository for ${repo.path}`}
+            className={`${selectField} w-full sm:w-64`}
+            value={override ?? ''}
+            onChange={(e) => onOverride(parseCodeRepositoryOverride(e.target.value))}
+          >
+            <option value="">Detected from origin</option>
+            {REPOSITORY_KINDS.map((k) => (
+              <option key={k} value={k}>
+                {REPOSITORY_LABEL[k]}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+    </li>
+  );
+}
+
+function ChildRepoReason({ problem }: { problem: ChildRepoProblem }) {
+  switch (problem.kind) {
+    case 'not-ignored':
+      return (
+        <div className="flex flex-col gap-1 text-small text-muted">
+          <p>It isn’t gitignored. Add this line to the Working Directory’s .gitignore:</p>
+          <div className="flex items-center gap-1">
+            <code className="min-w-0 break-all font-data text-ink">{problem.ignoreLine}</code>
+            <CopyButton text={problem.ignoreLine} label={`Copy ${problem.ignoreLine}`} />
+          </div>
+        </div>
+      );
+    case 'detached-head':
+      return <p className="text-small text-muted">HEAD is detached. Check out a branch to use it.</p>;
+    case 'whitespace-in-path':
+      return <p className="text-small text-muted">Its path contains whitespace, so workflow commands can’t list it safely. Rename the folder to use it.</p>;
+    default: {
+      const exhaustive: never = problem;
+      return exhaustive;
+    }
+  }
 }
 
 function tokenSource(kind: CodeRepositoryKind | null): string {

@@ -71,7 +71,7 @@ function coordinator(dataDir: string, over: Partial<MergeCoordinatorDeps>): Merg
   const archive = new TaskArchive({ dataDir, ensureArchiveId: async () => 'arch-1', workspaceName: async () => 'ws' });
   return new MergeCoordinator({
     getConfig: overriddenConfig,
-    prompts: () => ({ ...bundledEnginePrompts(), conflictResolution: 'FRAGMENT in {baseDir}: keep {baseBranch} and {taskBranch}.' }),
+    prompts: () => ({ ...bundledEnginePrompts(), conflictResolution: 'FRAGMENT in {baseDir} of {repoDir}: keep {baseBranch} and {taskBranch}.' }),
     archive,
     criticDrive: resolvingDrive,
     ...over,
@@ -100,11 +100,12 @@ describe('merge-conflict resolver prompts are archived (ADR-0047)', () => {
       epicRef: trackerRef(7),
       defaultBranch: 'main',
       integrationBranch: 'epic/7',
+      spannedRepos: null,
       runPostMergeCheck: async () => ({ pass: true, output: '' }),
     });
 
     expect(outcome.kind).toBe('merged');
-    const expected = () => `EPIC turn 1 epic/7->main\n- base.txt\nFRAGMENT in ${sentCwd}: keep main and epic/7.`;
+    const expected = () => `EPIC turn 1 epic/7->main\n- base.txt\nFRAGMENT in ${sentCwd} of ${repo}: keep main and epic/7.`;
     expect(sentPrompts).toEqual([expected()]);
     const archive = new TaskArchive({ dataDir, ensureArchiveId: async () => 'arch-1', workspaceName: async () => 'ws' });
     const root = await archive.ensureEpic(4, trackerRef(7));
@@ -134,6 +135,7 @@ describe('merge-conflict resolver prompts are archived (ADR-0047)', () => {
       epicRef: trackerRef(8),
       defaultBranch: 'main',
       integrationBranch: 'epic/8',
+      spannedRepos: null,
       runPostMergeCheck: async () => ({ pass: true, output: '' }),
     });
 
@@ -171,6 +173,7 @@ describe('merge-conflict resolver prompts are archived (ADR-0047)', () => {
       epicRef: trackerRef(9),
       defaultBranch: 'main',
       integrationBranch: 'epic/9',
+      spannedRepos: null,
       runPostMergeCheck: async () => ({ pass: true, output: '' }),
     });
 
@@ -195,6 +198,7 @@ describe('merge-conflict resolver prompts are archived (ADR-0047)', () => {
       epicRef: trackerRef(10),
       defaultBranch: 'main',
       integrationBranch: 'epic/10',
+      spannedRepos: null,
       runPostMergeCheck: async () => ({ pass: true, output: '' }),
     });
 

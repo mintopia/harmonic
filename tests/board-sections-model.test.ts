@@ -54,6 +54,7 @@ const task = (id: number, state: TaskState, extra: Partial<Task> = {}): Task => 
   trackerLabel: null,
   branch: null,
   stat: null,
+  repoDiffs: null,
   runStartedAt: null,
   toolCount: null,
   attemptId: null,

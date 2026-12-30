@@ -20,6 +20,52 @@
       }
     },
     "schemas": {
+      "ChildRepoProblemInput": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "not-ignored"
+              },
+              "ignoreLine": {
+                "type": "string",
+                "example": "/services/api/",
+                "description": "The line to add to the Working Directory's root .gitignore."
+              }
+            },
+            "required": [
+              "kind",
+              "ignoreLine"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "detached-head"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "whitespace-in-path"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        ]
+      },
       "ErrorResponseInput": {
         "type": "object",
         "properties": {
@@ -177,6 +223,30 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "pullRequests": {
+            "description": "Publish: every PR or MR opened, one per changed repo; set only when several repos changed. `url` and `number` are then the first one's.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repo": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "number": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "repo",
+                "url"
+              ]
+            }
+          },
           "branch": {
             "description": "Publish: the branch pushed.",
             "type": "string"
@@ -241,6 +311,53 @@
               "error": {
                 "description": "Why the push failed.",
                 "type": "string"
+              },
+              "childRepos": {
+                "description": "Child Repos this checkpoint pushed new commits in or failed to push; absent when there are none. The fields above are the Home Repo's.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "description": "The Child Repo's path within the Home Repo.",
+                      "example": "packages/shared"
+                    },
+                    "sha": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The commit the Ticket branch was pushed at in this Child Repo; null when the push failed.",
+                      "example": "7be03d1"
+                    },
+                    "forced": {
+                      "type": "boolean",
+                      "description": "True when the push rewrote history already on the remote.",
+                      "example": false
+                    },
+                    "files": {
+                      "description": "How many files this step's commits changed in this Child Repo; absent when unknown.",
+                      "example": 2,
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "error": {
+                      "description": "Why the push failed.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "sha",
+                    "forced"
+                  ]
+                }
               }
             },
             "required": [
@@ -1544,6 +1661,23 @@
           "nextRunAt"
         ]
       },
+      "UnsavedCloneInput": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "example": "vendor/lib"
+          },
+          "reason": {
+            "type": "string",
+            "example": "1 unpushed commit"
+          }
+        },
+        "required": [
+          "path",
+          "reason"
+        ]
+      },
       "WorktreeInventoryEntryInput": {
         "type": "object",
         "properties": {
@@ -1658,6 +1792,13 @@
             ],
             "example": 3
           },
+          "unsavedClones": {
+            "readOnly": true,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnsavedCloneInput"
+            }
+          },
           "state": {
             "type": "string",
             "enum": [
@@ -1680,6 +1821,7 @@
           "sizeBytes",
           "dirty",
           "changeCount",
+          "unsavedClones",
           "state"
         ]
       },
@@ -3463,6 +3605,55 @@
             ],
             "example": "96\t0\tsrc/server/rate-limit.ts"
           },
+          "repoDiffs": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "example": "services/api",
+                      "description": "The repo's path in the Working Directory; `.` is the Home Repo."
+                    },
+                    "baseBranch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "main"
+                    },
+                    "stat": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "96\t0\tsrc/server/rate-limit.ts",
+                      "description": "`git diff --numstat` of the repo: empty when unchanged, null when it could not be read."
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "baseBranch",
+                    "stat"
+                  ]
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One entry per repo when the Task spans Child Repos; null otherwise."
+          },
           "runStartedAt": {
             "anyOf": [
               {
@@ -3693,6 +3884,7 @@
           "trackerLabel",
           "branch",
           "stat",
+          "repoDiffs",
           "runStartedAt",
           "toolCount",
           "attemptId",
@@ -4493,6 +4685,55 @@
             ],
             "example": "96\t0\tsrc/server/rate-limit.ts"
           },
+          "repoDiffs": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "example": "services/api",
+                      "description": "The repo's path in the Working Directory; `.` is the Home Repo."
+                    },
+                    "baseBranch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "main"
+                    },
+                    "stat": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "96\t0\tsrc/server/rate-limit.ts",
+                      "description": "`git diff --numstat` of the repo: empty when unchanged, null when it could not be read."
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "baseBranch",
+                    "stat"
+                  ]
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One entry per repo when the Task spans Child Repos; null otherwise."
+          },
           "runStartedAt": {
             "anyOf": [
               {
@@ -4722,6 +4963,7 @@
           "trackerLabel",
           "branch",
           "stat",
+          "repoDiffs",
           "runStartedAt",
           "toolCount",
           "attemptId",
@@ -5507,6 +5749,55 @@
             ],
             "example": "96\t0\tsrc/server/rate-limit.ts"
           },
+          "repoDiffs": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "example": "services/api",
+                      "description": "The repo's path in the Working Directory; `.` is the Home Repo."
+                    },
+                    "baseBranch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "main"
+                    },
+                    "stat": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "96\t0\tsrc/server/rate-limit.ts",
+                      "description": "`git diff --numstat` of the repo: empty when unchanged, null when it could not be read."
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "baseBranch",
+                    "stat"
+                  ]
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One entry per repo when the Task spans Child Repos; null otherwise."
+          },
           "runStartedAt": {
             "anyOf": [
               {
@@ -5738,6 +6029,7 @@
           "trackerLabel",
           "branch",
           "stat",
+          "repoDiffs",
           "runStartedAt",
           "toolCount",
           "attemptId",
@@ -5877,6 +6169,27 @@
             ],
             "example": "https://github.com/mintopia/harmonic/pull/812"
           },
+          "pullRequests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repo": {
+                  "type": "string",
+                  "example": "services/api"
+                },
+                "url": {
+                  "type": "string",
+                  "example": "https://github.com/mintopia/harmonic/pull/812"
+                }
+              },
+              "required": [
+                "repo",
+                "url"
+              ]
+            },
+            "description": "Every PR/MR open for this Attempt, one per changed repo; `repo` is '.' for the Home Repo."
+          },
           "usage": {
             "anyOf": [
               {
@@ -5953,6 +6266,7 @@
           "baseBranch",
           "verifiedHeadOid",
           "pullRequestUrl",
+          "pullRequests",
           "usage",
           "toolCalls",
           "startedAt",
@@ -6202,6 +6516,11 @@
               },
               "taskBranch": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6222,6 +6541,11 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6245,6 +6569,11 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6262,6 +6591,11 @@
               },
               "mergeOid": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6277,6 +6611,11 @@
                 "const": "post-check-passed"
               },
               "mergeOid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -6297,6 +6636,11 @@
               },
               "revertOid": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6313,6 +6657,11 @@
                 "const": "merged"
               },
               "mergeOid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -6345,6 +6694,11 @@
               },
               "error": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6366,6 +6720,11 @@
               },
               "baseBranch": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6385,6 +6744,11 @@
                 "type": "string"
               },
               "leftBranch": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -6407,6 +6771,11 @@
                 "type": "string"
               },
               "mergeOid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -6435,6 +6804,11 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6461,6 +6835,11 @@
                 ]
               },
               "message": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -6486,6 +6865,11 @@
               },
               "taskBranch": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6506,6 +6890,11 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6529,6 +6918,11 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6546,6 +6940,11 @@
               },
               "mergeOid": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6561,6 +6960,11 @@
                 "const": "post-check-passed"
               },
               "mergeOid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -6581,6 +6985,11 @@
               },
               "revertOid": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6597,6 +7006,11 @@
                 "const": "merged"
               },
               "mergeOid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -6629,6 +7043,11 @@
               },
               "error": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6650,6 +7069,11 @@
               },
               "baseBranch": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6669,6 +7093,11 @@
                 "type": "string"
               },
               "leftBranch": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -6691,6 +7120,11 @@
                 "type": "string"
               },
               "mergeOid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -6719,6 +7153,11 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6746,6 +7185,11 @@
               },
               "message": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6768,6 +7212,11 @@
                 "type": "string"
               },
               "oid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -6793,6 +7242,11 @@
               },
               "error": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -6800,6 +7254,60 @@
               "branch",
               "fromBranch",
               "error"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "step": {
+                "type": "string",
+                "const": "branch-published"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "remote": {
+                "type": "string"
+              },
+              "oid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
+              }
+            },
+            "required": [
+              "step",
+              "branch",
+              "remote",
+              "oid"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "step": {
+                "type": "string",
+                "const": "branch-unpublished"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "remote": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
+              }
+            },
+            "required": [
+              "step",
+              "branch",
+              "remote"
             ]
           },
           {
@@ -8596,6 +9104,43 @@
             ],
             "example": null
           },
+          "disabledChildRepos": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "example": null
+          },
+          "childCodeRepositories": {
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "enum": [
+                    "github",
+                    "gitlab",
+                    "forgejo",
+                    "git"
+                  ]
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "example": null
+          },
           "triageLabels": {
             "anyOf": [
               {
@@ -8715,6 +9260,8 @@
           "exportIncludeStates",
           "configuredTracker",
           "codeRepository",
+          "disabledChildRepos",
+          "childCodeRepositories",
           "triageLabels",
           "archiveRetentionDays",
           "archiveRetentionMaxTotalMB",
@@ -10506,6 +11053,58 @@
           "repoDocTriageLabels"
         ]
       },
+      "ChildRepoInput": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "example": "services/api",
+            "description": "Relative to the Working Directory, `/`-separated."
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "example": "main",
+            "description": "The checked-out branch; null when HEAD is detached."
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChildRepoProblemInput"
+            },
+            "description": "Why the Child Repo is unusable; empty when usable."
+          },
+          "detectedCodeRepository": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "github",
+                  "gitlab",
+                  "forgejo",
+                  "git"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Code Repository kind detected from the Child Repo's origin remote; null when it has no recognisable origin."
+          }
+        },
+        "required": [
+          "path",
+          "branch",
+          "problems",
+          "detectedCodeRepository"
+        ]
+      },
       "SecretStatusInput": {
         "type": "object",
         "properties": {
@@ -11415,6 +12014,55 @@
           "outcome"
         ]
       },
+      "ChildRepoProblem": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "not-ignored"
+              },
+              "ignoreLine": {
+                "type": "string",
+                "example": "/services/api/",
+                "description": "The line to add to the Working Directory's root .gitignore."
+              }
+            },
+            "required": [
+              "kind",
+              "ignoreLine"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "detached-head"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "whitespace-in-path"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
       "ErrorResponse": {
         "type": "object",
         "properties": {
@@ -11577,6 +12225,31 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "pullRequests": {
+            "description": "Publish: every PR or MR opened, one per changed repo; set only when several repos changed. `url` and `number` are then the first one's.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repo": {
+                  "type": "string"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "number": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "repo",
+                "url"
+              ],
+              "additionalProperties": false
+            }
+          },
           "branch": {
             "description": "Publish: the branch pushed.",
             "type": "string"
@@ -11641,6 +12314,54 @@
               "error": {
                 "description": "Why the push failed.",
                 "type": "string"
+              },
+              "childRepos": {
+                "description": "Child Repos this checkpoint pushed new commits in or failed to push; absent when there are none. The fields above are the Home Repo's.",
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "description": "The Child Repo's path within the Home Repo.",
+                      "example": "packages/shared"
+                    },
+                    "sha": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The commit the Ticket branch was pushed at in this Child Repo; null when the push failed.",
+                      "example": "7be03d1"
+                    },
+                    "forced": {
+                      "type": "boolean",
+                      "description": "True when the push rewrote history already on the remote.",
+                      "example": false
+                    },
+                    "files": {
+                      "description": "How many files this step's commits changed in this Child Repo; absent when unknown.",
+                      "example": 2,
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "error": {
+                      "description": "Why the push failed.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "sha",
+                    "forced"
+                  ],
+                  "additionalProperties": false
+                }
               }
             },
             "required": [
@@ -12963,6 +13684,24 @@
         ],
         "additionalProperties": false
       },
+      "UnsavedClone": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "example": "vendor/lib"
+          },
+          "reason": {
+            "type": "string",
+            "example": "1 unpushed commit"
+          }
+        },
+        "required": [
+          "path",
+          "reason"
+        ],
+        "additionalProperties": false
+      },
       "WorktreeInventoryEntry": {
         "type": "object",
         "properties": {
@@ -13079,6 +13818,13 @@
             ],
             "example": 3
           },
+          "unsavedClones": {
+            "readOnly": true,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UnsavedClone"
+            }
+          },
           "state": {
             "type": "string",
             "enum": [
@@ -13101,6 +13847,7 @@
           "sizeBytes",
           "dirty",
           "changeCount",
+          "unsavedClones",
           "state"
         ],
         "additionalProperties": false
@@ -14906,6 +15653,56 @@
             ],
             "example": "96\t0\tsrc/server/rate-limit.ts"
           },
+          "repoDiffs": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "example": "services/api",
+                      "description": "The repo's path in the Working Directory; `.` is the Home Repo."
+                    },
+                    "baseBranch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "main"
+                    },
+                    "stat": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "96\t0\tsrc/server/rate-limit.ts",
+                      "description": "`git diff --numstat` of the repo: empty when unchanged, null when it could not be read."
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "baseBranch",
+                    "stat"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One entry per repo when the Task spans Child Repos; null otherwise."
+          },
           "runStartedAt": {
             "anyOf": [
               {
@@ -15138,6 +15935,7 @@
           "trackerLabel",
           "branch",
           "stat",
+          "repoDiffs",
           "runStartedAt",
           "toolCount",
           "attemptId",
@@ -15947,6 +16745,56 @@
             ],
             "example": "96\t0\tsrc/server/rate-limit.ts"
           },
+          "repoDiffs": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "example": "services/api",
+                      "description": "The repo's path in the Working Directory; `.` is the Home Repo."
+                    },
+                    "baseBranch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "main"
+                    },
+                    "stat": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "96\t0\tsrc/server/rate-limit.ts",
+                      "description": "`git diff --numstat` of the repo: empty when unchanged, null when it could not be read."
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "baseBranch",
+                    "stat"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One entry per repo when the Task spans Child Repos; null otherwise."
+          },
           "runStartedAt": {
             "anyOf": [
               {
@@ -16178,6 +17026,7 @@
           "trackerLabel",
           "branch",
           "stat",
+          "repoDiffs",
           "runStartedAt",
           "toolCount",
           "attemptId",
@@ -16972,6 +17821,56 @@
             ],
             "example": "96\t0\tsrc/server/rate-limit.ts"
           },
+          "repoDiffs": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "example": "services/api",
+                      "description": "The repo's path in the Working Directory; `.` is the Home Repo."
+                    },
+                    "baseBranch": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "main"
+                    },
+                    "stat": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "example": "96\t0\tsrc/server/rate-limit.ts",
+                      "description": "`git diff --numstat` of the repo: empty when unchanged, null when it could not be read."
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "baseBranch",
+                    "stat"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One entry per repo when the Task spans Child Repos; null otherwise."
+          },
           "runStartedAt": {
             "anyOf": [
               {
@@ -17205,6 +18104,7 @@
           "trackerLabel",
           "branch",
           "stat",
+          "repoDiffs",
           "runStartedAt",
           "toolCount",
           "attemptId",
@@ -17344,6 +18244,28 @@
             ],
             "example": "https://github.com/mintopia/harmonic/pull/812"
           },
+          "pullRequests": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "repo": {
+                  "type": "string",
+                  "example": "services/api"
+                },
+                "url": {
+                  "type": "string",
+                  "example": "https://github.com/mintopia/harmonic/pull/812"
+                }
+              },
+              "required": [
+                "repo",
+                "url"
+              ],
+              "additionalProperties": false
+            },
+            "description": "Every PR/MR open for this Attempt, one per changed repo; `repo` is '.' for the Home Repo."
+          },
           "usage": {
             "anyOf": [
               {
@@ -17420,6 +18342,7 @@
           "baseBranch",
           "verifiedHeadOid",
           "pullRequestUrl",
+          "pullRequests",
           "usage",
           "toolCalls",
           "startedAt",
@@ -17676,6 +18599,11 @@
               },
               "taskBranch": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -17697,6 +18625,11 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -17721,6 +18654,11 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -17739,6 +18677,11 @@
               },
               "mergeOid": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -17755,6 +18698,11 @@
                 "const": "post-check-passed"
               },
               "mergeOid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -17776,6 +18724,11 @@
               },
               "revertOid": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -17793,6 +18746,11 @@
                 "const": "merged"
               },
               "mergeOid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -17826,6 +18784,11 @@
               },
               "error": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -17848,6 +18811,11 @@
               },
               "baseBranch": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -17868,6 +18836,11 @@
                 "type": "string"
               },
               "leftBranch": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -17891,6 +18864,11 @@
                 "type": "string"
               },
               "mergeOid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -17920,6 +18898,11 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -17947,6 +18930,11 @@
                 ]
               },
               "message": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -17973,6 +18961,11 @@
               },
               "taskBranch": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -17994,6 +18987,11 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -18018,6 +19016,11 @@
                 "type": "integer",
                 "minimum": -9007199254740991,
                 "maximum": 9007199254740991
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -18036,6 +19039,11 @@
               },
               "mergeOid": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -18052,6 +19060,11 @@
                 "const": "post-check-passed"
               },
               "mergeOid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -18073,6 +19086,11 @@
               },
               "revertOid": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -18090,6 +19108,11 @@
                 "const": "merged"
               },
               "mergeOid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -18123,6 +19146,11 @@
               },
               "error": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -18145,6 +19173,11 @@
               },
               "baseBranch": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -18165,6 +19198,11 @@
                 "type": "string"
               },
               "leftBranch": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -18188,6 +19226,11 @@
                 "type": "string"
               },
               "mergeOid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -18217,6 +19260,11 @@
                 "items": {
                   "type": "string"
                 }
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -18245,6 +19293,11 @@
               },
               "message": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -18268,6 +19321,11 @@
                 "type": "string"
               },
               "oid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
                 "type": "string"
               }
             },
@@ -18294,6 +19352,11 @@
               },
               "error": {
                 "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
               }
             },
             "required": [
@@ -18301,6 +19364,62 @@
               "branch",
               "fromBranch",
               "error"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "step": {
+                "type": "string",
+                "const": "branch-published"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "remote": {
+                "type": "string"
+              },
+              "oid": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
+              }
+            },
+            "required": [
+              "step",
+              "branch",
+              "remote",
+              "oid"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "step": {
+                "type": "string",
+                "const": "branch-unpublished"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "remote": {
+                "type": "string"
+              },
+              "repo": {
+                "description": "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.",
+                "example": "services/api",
+                "type": "string"
+              }
+            },
+            "required": [
+              "step",
+              "branch",
+              "remote"
             ],
             "additionalProperties": false
           },
@@ -20134,6 +21253,43 @@
             ],
             "example": null
           },
+          "disabledChildRepos": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "example": null
+          },
+          "childCodeRepositories": {
+            "anyOf": [
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "type": "string",
+                  "enum": [
+                    "github",
+                    "gitlab",
+                    "forgejo",
+                    "git"
+                  ]
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "example": null
+          },
           "triageLabels": {
             "anyOf": [
               {
@@ -20253,6 +21409,8 @@
           "exportIncludeStates",
           "configuredTracker",
           "codeRepository",
+          "disabledChildRepos",
+          "childCodeRepositories",
           "triageLabels",
           "archiveRetentionDays",
           "archiveRetentionMaxTotalMB",
@@ -22094,6 +23252,59 @@
           "detectedTracker",
           "detectedCodeRepository",
           "repoDocTriageLabels"
+        ],
+        "additionalProperties": false
+      },
+      "ChildRepo": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "example": "services/api",
+            "description": "Relative to the Working Directory, `/`-separated."
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "example": "main",
+            "description": "The checked-out branch; null when HEAD is detached."
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChildRepoProblem"
+            },
+            "description": "Why the Child Repo is unusable; empty when usable."
+          },
+          "detectedCodeRepository": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "github",
+                  "gitlab",
+                  "forgejo",
+                  "git"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The Code Repository kind detected from the Child Repo's origin remote; null when it has no recognisable origin."
+          }
+        },
+        "required": [
+          "path",
+          "branch",
+          "problems",
+          "detectedCodeRepository"
         ],
         "additionalProperties": false
       },
@@ -24801,7 +26012,7 @@
             }
           },
           "409": {
-            "description": "The task is in a state that cannot be steered (draft, ready, done, or cancelled).",
+            "description": "The task is in a state that cannot be steered (draft, ready, done, or cancelled), or it is escalated and another direct-mode Task holds a repository it needs.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25059,7 +26270,7 @@
             }
           },
           "409": {
-            "description": "The task is not escalated, has no candidate to accept (the branch has no commits ahead of its base), or the merging failed (the detail says why); it stays escalated.",
+            "description": "The task is not escalated, has no candidate to accept (the branch has no commits ahead of its base), needs a repository another direct-mode Task holds, or the merging failed (the detail says why); it stays escalated.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25154,7 +26365,7 @@
             }
           },
           "409": {
-            "description": "The task is not escalated.",
+            "description": "The task is not escalated, or `startNow` was sent while another direct-mode Task holds a repository it needs; it stays escalated.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25470,7 +26681,7 @@
         "tags": [
           "Attempts"
         ],
-        "description": "Start an attempt for a ready task. Key scopes: full, attempt.",
+        "description": "Start an attempt for a ready task. A direct-mode Task waits its turn: while another Task holds its Working Directory, or a Child Repo they share, it stays `ready` and the request is refused. Key scopes: full, attempt.",
         "parameters": [
           {
             "schema": {
@@ -25491,6 +26702,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AttemptSummary"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The task is not ready, or another direct-mode Task (named in the message) holds a repository it needs.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -26724,7 +27945,7 @@
         "tags": [
           "Attempts"
         ],
-        "description": "Branch and diffstat for the review inbox (worktree-mode attempts only; other fields are null). Key scopes: full, attempt, read.",
+        "description": "Branch and diffstat for the review inbox (worktree-mode attempts only; other fields are null). `repos` holds one diffstat per repo when the Task spans Child Repos. Key scopes: full, attempt, read.",
         "parameters": [
           {
             "schema": {
@@ -26740,7 +27961,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The attempt's branch and its diffstat against the base; nulls outside worktree mode.",
+            "description": "The attempt's branch and its diffstat against the base; nulls outside worktree mode, except `repos`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -26778,15 +27999,66 @@
                         }
                       ],
                       "example": "96\t0\tsrc/server/rate-limit.ts\n5\t3\tsrc/server/app.ts"
+                    },
+                    "repos": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "example": "services/api",
+                                "description": "The repo's path in the Working Directory; `.` is the Home Repo."
+                              },
+                              "baseBranch": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "example": "main"
+                              },
+                              "stat": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "example": "96\t0\tsrc/server/rate-limit.ts",
+                                "description": "`git diff --numstat` of the repo: empty when unchanged, null when it could not be read."
+                              }
+                            },
+                            "required": [
+                              "path",
+                              "baseBranch",
+                              "stat"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "One entry per repo when the Task spans Child Repos; null otherwise."
                     }
                   },
                   "required": [
                     "branch",
                     "baseBranch",
-                    "stat"
+                    "stat",
+                    "repos"
                   ],
                   "additionalProperties": false,
-                  "description": "The attempt's branch and its diffstat against the base; nulls outside worktree mode."
+                  "description": "The attempt's branch and its diffstat against the base; nulls outside worktree mode, except `repos`."
                 }
               }
             }
@@ -26799,7 +28071,7 @@
         "tags": [
           "Attempts"
         ],
-        "description": "Per-file unified-diff hunks for the review pane (worktree-mode attempts only). Empty `files` outside worktree mode or when the branch/worktree is gone. Key scopes: full, attempt, read.",
+        "description": "Per-file unified-diff hunks for the review pane, each with the repo that owns it. Covers worktree-mode attempts and Tasks that span Child Repos; otherwise, or when the branch/worktree is gone, `files` is empty. Key scopes: full, attempt, read.",
         "parameters": [
           {
             "schema": {
@@ -26837,7 +28109,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The attempt's changed files with parsed +/- hunks; empty outside worktree mode.",
+            "description": "The attempt's changed files with parsed +/- hunks.",
             "content": {
               "application/json": {
                 "schema": {
@@ -26914,6 +28186,11 @@
                               ],
                               "additionalProperties": false
                             }
+                          },
+                          "repo": {
+                            "type": "string",
+                            "example": "services/api",
+                            "description": "The repo's path in the Working Directory; `.` is the Home Repo."
                           }
                         },
                         "required": [
@@ -26921,7 +28198,8 @@
                           "status",
                           "additions",
                           "deletions",
-                          "lines"
+                          "lines",
+                          "repo"
                         ],
                         "additionalProperties": false
                       }
@@ -26938,7 +28216,7 @@
                     "total"
                   ],
                   "additionalProperties": false,
-                  "description": "The attempt's changed files with parsed +/- hunks; empty outside worktree mode."
+                  "description": "The attempt's changed files with parsed +/- hunks."
                 }
               }
             }
@@ -28791,6 +30069,49 @@
                           "forgejo",
                           "git"
                         ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "disabledChildRepos": {
+                    "example": [
+                      "services/api"
+                    ],
+                    "anyOf": [
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "childCodeRepositories": {
+                    "example": {
+                      "services/api": "gitlab"
+                    },
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "propertyNames": {
+                          "type": "string",
+                          "minLength": 1
+                        },
+                        "additionalProperties": {
+                          "type": "string",
+                          "enum": [
+                            "github",
+                            "gitlab",
+                            "forgejo",
+                            "git"
+                          ]
+                        }
                       },
                       {
                         "type": "null"
@@ -43134,7 +44455,7 @@
         "tags": [
           "Worktrees"
         ],
-        "description": "Human-only, confirmed removal of a managed worktree and its Harmonic branch. Dirty and unreadable worktrees are never removed automatically; this is the explicit operator disposition path. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "Human-only, confirmed removal of a managed worktree and its Harmonic branch. Dirty and unreadable worktrees are never removed automatically; this is the explicit operator disposition path. A worktree holding a clone with unpushed or uncommitted work is refused unless `discardClones` is `true`. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "parameters": [
           {
             "schema": {
@@ -43145,6 +44466,19 @@
             "in": "query",
             "name": "workspaceId",
             "required": false
+          },
+          {
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "in": "query",
+            "name": "discardClones",
+            "required": false,
+            "description": "`true` also discards clones inside the worktree that hold unpushed or uncommitted work."
           },
           {
             "schema": {
@@ -43205,6 +44539,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "A clone inside the worktree holds unpushed or uncommitted work.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -43214,7 +44558,7 @@
         "tags": [
           "Worktrees"
         ],
-        "description": "The uncommitted paths that a forced cleanup would discard. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "The uncommitted paths, and the clones with unpushed or uncommitted work, that a forced cleanup would discard. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "parameters": [
           {
             "schema": {
@@ -43247,7 +44591,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The uncommitted files that cleanup would discard.",
+            "description": "The unsaved work that cleanup would discard.",
             "content": {
               "application/json": {
                 "schema": {
@@ -43258,13 +44602,21 @@
                       "items": {
                         "type": "string"
                       }
+                    },
+                    "clones": {
+                      "readOnly": true,
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/UnsavedClone"
+                      }
                     }
                   },
                   "required": [
-                    "files"
+                    "files",
+                    "clones"
                   ],
                   "additionalProperties": false,
-                  "description": "The uncommitted files that cleanup would discard."
+                  "description": "The unsaved work that cleanup would discard."
                 }
               }
             }
@@ -44699,6 +46051,70 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TrackerDetection"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No Workspace has that id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/workspaces/{id}/child-repos": {
+      "get": {
+        "tags": [
+          "Workspaces"
+        ],
+        "description": "The Child Repos found on disk below the Workspace's Working Directory, with any problem that makes each one unusable. A Child Repo is on unless the Workspace's disabledChildRepos lists it. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "parameters": [
+          {
+            "schema": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991,
+              "example": 4821
+            },
+            "in": "path",
+            "name": "id",
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Sorted by path; empty when the Working Directory is not itself a git repo.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "childRepos": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/ChildRepo"
+                      }
+                    }
+                  },
+                  "required": [
+                    "childRepos"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Sorted by path; empty when the Working Directory is not itself a git repo."
                 }
               }
             }
@@ -46618,7 +48034,7 @@
         "tags": [
           "Filesystem"
         ],
-        "description": "Read the Workspace Git status without changing its working directory or index. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "Read the Git status of the Home Repo and every usable Child Repo, switched on for Tasks or not, without changing a working directory or index. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "parameters": [
           {
             "schema": {
@@ -46633,12 +48049,79 @@
         ],
         "responses": {
           "200": {
-            "description": "Git status entries from porcelain v2 output.",
+            "description": "The repos and their changed paths.",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "repos": {
+                      "type": "array",
+                      "items": {
+                        "oneOf": [
+                          {
+                            "type": "object",
+                            "properties": {
+                              "state": {
+                                "type": "string",
+                                "enum": [
+                                  "read"
+                                ]
+                              },
+                              "path": {
+                                "type": "string",
+                                "example": "services/api",
+                                "description": "A Child Repo's path relative to the Working Directory; empty for the Home Repo."
+                              },
+                              "branch": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "The checked-out branch; null when HEAD is detached."
+                              }
+                            },
+                            "required": [
+                              "state",
+                              "path",
+                              "branch"
+                            ],
+                            "additionalProperties": false
+                          },
+                          {
+                            "type": "object",
+                            "properties": {
+                              "state": {
+                                "type": "string",
+                                "enum": [
+                                  "failed"
+                                ]
+                              },
+                              "path": {
+                                "type": "string",
+                                "example": "services/api",
+                                "description": "A Child Repo's path relative to the Working Directory; empty for the Home Repo."
+                              },
+                              "error": {
+                                "type": "string",
+                                "description": "Why git could not read this repo's status."
+                              }
+                            },
+                            "required": [
+                              "state",
+                              "path",
+                              "error"
+                            ],
+                            "additionalProperties": false
+                          }
+                        ]
+                      },
+                      "description": "The Home Repo first, then every usable Child Repo sorted by path. A repo git cannot read is `failed` and has no entries."
+                    },
                     "entries": {
                       "type": "array",
                       "items": {
@@ -46674,22 +48157,30 @@
                               "U",
                               "?"
                             ]
+                          },
+                          "repo": {
+                            "type": "string",
+                            "example": "services/api",
+                            "description": "A Child Repo's path relative to the Working Directory; empty for the Home Repo."
                           }
                         },
                         "required": [
                           "path",
                           "indexStatus",
-                          "worktreeStatus"
+                          "worktreeStatus",
+                          "repo"
                         ],
                         "additionalProperties": false
-                      }
+                      },
+                      "description": "Changed paths across every readable repo, relative to the Working Directory."
                     }
                   },
                   "required": [
+                    "repos",
                     "entries"
                   ],
                   "additionalProperties": false,
-                  "description": "Git status entries from porcelain v2 output."
+                  "description": "The repos and their changed paths."
                 }
               }
             }
@@ -46702,7 +48193,7 @@
         "tags": [
           "Filesystem"
         ],
-        "description": "Unified diff of one working-directory path (staged + unstaged vs HEAD; an untracked file reads as all-added). Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "Unified diff of one working-directory path (staged + unstaged vs the HEAD of the repo that owns it; an untracked file reads as all-added). Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "parameters": [
           {
             "schema": {
@@ -46857,7 +48348,7 @@
         "tags": [
           "Filesystem"
         ],
-        "description": "Stage selected paths in a Workspace Git repository. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "Stage selected paths, each in the Git repository that owns it. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "requestBody": {
           "required": true,
           "content": {
@@ -46919,7 +48410,7 @@
         "tags": [
           "Filesystem"
         ],
-        "description": "Unstage selected paths in a Workspace Git repository. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "Unstage selected paths, each in the Git repository that owns it. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "requestBody": {
           "required": true,
           "content": {
@@ -46981,7 +48472,7 @@
         "tags": [
           "Filesystem"
         ],
-        "description": "Discard selected tracked or untracked paths in a Workspace Git repository. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "Discard selected tracked or untracked paths, each in the Git repository that owns it. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "requestBody": {
           "required": true,
           "content": {
@@ -47043,7 +48534,7 @@
         "tags": [
           "Filesystem"
         ],
-        "description": "Commit the staged changes in a Workspace Git repository. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
+        "description": "Commit the staged changes of one repo: the Home Repo by default, or a usable Child Repo. Operator only: reachable with a full-scope key or session, not an attempt-scoped Attempt Key or a Read Key.",
         "requestBody": {
           "required": true,
           "content": {
@@ -47060,6 +48551,12 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 10000
+                  },
+                  "repo": {
+                    "default": "",
+                    "type": "string",
+                    "example": "services/api",
+                    "description": "A Child Repo's path relative to the Working Directory; empty for the Home Repo."
                   }
                 },
                 "required": [
@@ -47090,6 +48587,16 @@
                   ],
                   "additionalProperties": false,
                   "description": "The staged changes are committed."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "`repo` is not a usable Child Repo.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }

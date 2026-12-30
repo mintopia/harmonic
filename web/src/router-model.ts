@@ -7,7 +7,7 @@ export type SortKey = (typeof SORT_KEYS)[number];
 export const TABLE_PRIORITIES = ['high', 'normal', 'low'] as const;
 export interface TableFilters { state: string[]; harness: string[]; priority: string[]; search: string; sortBy: SortKey; order: 'asc' | 'desc'; }
 export const DEFAULT_TABLE_FILTERS: TableFilters = { state: [], harness: [], priority: [], search: '', sortBy: 'createdAt', order: 'desc' };
-export type RailSelection = { kind: 'none' } | { kind: 'stats' } | { kind: 'attempt'; attemptNumber: number } | { kind: 'timeline' } | { kind: 'changes' } | { kind: 'file'; path: string };
+export type RailSelection = { kind: 'none' } | { kind: 'stats' } | { kind: 'attempt'; attemptNumber: number } | { kind: 'timeline' } | { kind: 'changes' } | { kind: 'file'; path: string; repo?: string };
 export const NO_SELECTION: RailSelection = { kind: 'none' };
 export type Scope = { kind: 'global' } | { kind: 'workspace'; workspaceId: number };
 export interface Route {

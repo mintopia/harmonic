@@ -3,6 +3,7 @@ import { tasks, workspaces } from '../src/db/schema.js';
 import { WorktreeInventory, type WorktreeInventoryRepository } from '../src/domain/worktree-inventory.js';
 import { WorktreeReconciler, type WorktreeRepository } from '../src/domain/worktree-reconciler.js';
 import { Git } from '../src/execution/git.js';
+import { TaskWorktreeGit } from '../src/execution/task-worktree.js';
 import { createWorktreeServices } from '../src/server/app-worktrees.js';
 import { EventBus } from '../src/server/bus.js';
 import { startServer, stubHarness, type TestServer, waitFor } from './helpers.js';
@@ -443,6 +444,8 @@ describe('worktree-reconciler', () => {
       isValidWorktree: overrides.isValidWorktree ?? unexpected('isValidWorktree'),
       addWorktreeCheckout: overrides.addWorktreeCheckout ?? unexpected('addWorktreeCheckout'),
       branchExists: overrides.branchExists ?? unexpected('branchExists'),
+      childRepoPaths: overrides.childRepoPaths ?? (async () => []),
+      ensureChildWorktree: overrides.ensureChildWorktree ?? unexpected('ensureChildWorktree'),
       removeWorktreeAndDeleteBranch: overrides.removeWorktreeAndDeleteBranch ?? unexpected('removeWorktreeAndDeleteBranch'),
     };
   }
@@ -544,7 +547,7 @@ describe('worktree-reconciler', () => {
       const addWorktreeCheckout = vi.fn(async () => {});
 
       const reconciler = new WorktreeReconciler(
-        async () => [{ id: 7, workspaceId: 1 }],
+        async () => [{ id: 7, workspaceId: 1, repos: null }],
         async () => [{ id: 1, workingDir: '/repo' }],
         fakeGit({
           listWorktrees: async () => [],
@@ -566,7 +569,7 @@ describe('worktree-reconciler', () => {
       const addWorktreeCheckout = vi.fn(async () => {});
 
       const reconciler = new WorktreeReconciler(
-        async () => [{ id: 7, workspaceId: 1 }],
+        async () => [{ id: 7, workspaceId: 1, repos: null }],
         async () => [{ id: 1, workingDir: '/repo' }],
         fakeGit({
           listWorktrees: async () => [],
@@ -586,7 +589,7 @@ describe('worktree-reconciler', () => {
       const addWorktreeCheckout = vi.fn(async () => {});
 
       const reconciler = new WorktreeReconciler(
-        async () => [{ id: 7, workspaceId: 1 }],
+        async () => [{ id: 7, workspaceId: 1, repos: null }],
         async () => [{ id: 1, workingDir: '/repo' }],
         fakeGit({
           listWorktrees: async () => [],
@@ -635,7 +638,7 @@ describe('worktree-reconciler', () => {
       const reconciler = new WorktreeReconciler(
         async () => [],
         async () => [{ id: 1, workingDir: repo }],
-        Git,
+        TaskWorktreeGit,
         managedRoot,
       );
 
@@ -660,7 +663,7 @@ describe('worktree-reconciler', () => {
       const reconciler = new WorktreeReconciler(
         async () => [],
         async () => [{ id: 1, workingDir: repo }],
-        Git,
+        TaskWorktreeGit,
         managedRoot,
       );
 
@@ -678,10 +681,12 @@ describe('worktree-inventory', () => {
     };
     return {
       listWorktrees: overrides.listWorktrees ?? unexpected('listWorktrees'),
+      childRepoPaths: overrides.childRepoPaths ?? (async () => []),
       changeCount: overrides.changeCount ?? unexpected('changeCount'),
       isValidWorktree: overrides.isValidWorktree ?? unexpected('isValidWorktree'),
       pathExists: overrides.pathExists ?? unexpected('pathExists'),
       worktreeSize: overrides.worktreeSize ?? unexpected('worktreeSize'),
+      unsavedClones: overrides.unsavedClones ?? (async () => []),
     };
   }
 
@@ -712,12 +717,12 @@ describe('worktree-inventory', () => {
       );
 
       await expect(inventory.snapshot()).resolves.toEqual([
-        { workspaceId: 1, path: '/trees/task-1', branch: 'harmonic/task-1', subject: { kind: 'task', taskId: 1, title: 'Active issue' }, sizeBytes: 42, dirty: true, changeCount: 3, state: 'Dirty' },
-        { workspaceId: 1, path: '/trees/task-2', branch: 'harmonic/task-2', subject: { kind: 'task', taskId: 2, title: 'Completed issue' }, sizeBytes: 42, dirty: false, changeCount: 0, state: 'Stale' },
-        { workspaceId: 1, path: '/trees/task-4', branch: 'harmonic/task-4', subject: { kind: 'task', taskId: 4, title: 'Unreadable issue' }, sizeBytes: null, dirty: null, changeCount: null, state: 'Unreadable' },
-        { workspaceId: 1, path: '/trees/task-99', branch: 'harmonic/task-99', subject: null, sizeBytes: 42, dirty: false, changeCount: 0, state: 'Orphan' },
-        { workspaceId: 1, path: '/trees/scratch', branch: 'operator/wip', subject: null, sizeBytes: 42, dirty: false, changeCount: 0, state: 'Orphan' },
-        { workspaceId: 1, path: '/trees/task-3', branch: 'harmonic/task-3', subject: { kind: 'task', taskId: 3, title: 'Missing issue' }, sizeBytes: null, dirty: null, changeCount: null, state: 'Missing' },
+        { workspaceId: 1, path: '/trees/task-1', branch: 'harmonic/task-1', subject: { kind: 'task', taskId: 1, title: 'Active issue' }, sizeBytes: 42, dirty: true, changeCount: 3, unsavedClones: [], state: 'Dirty' },
+        { workspaceId: 1, path: '/trees/task-2', branch: 'harmonic/task-2', subject: { kind: 'task', taskId: 2, title: 'Completed issue' }, sizeBytes: 42, dirty: false, changeCount: 0, unsavedClones: [], state: 'Stale' },
+        { workspaceId: 1, path: '/trees/task-4', branch: 'harmonic/task-4', subject: { kind: 'task', taskId: 4, title: 'Unreadable issue' }, sizeBytes: null, dirty: null, changeCount: null, unsavedClones: [], state: 'Unreadable' },
+        { workspaceId: 1, path: '/trees/task-99', branch: 'harmonic/task-99', subject: null, sizeBytes: 42, dirty: false, changeCount: 0, unsavedClones: [], state: 'Orphan' },
+        { workspaceId: 1, path: '/trees/scratch', branch: 'operator/wip', subject: null, sizeBytes: 42, dirty: false, changeCount: 0, unsavedClones: [], state: 'Orphan' },
+        { workspaceId: 1, path: '/trees/task-3', branch: 'harmonic/task-3', subject: { kind: 'task', taskId: 3, title: 'Missing issue' }, sizeBytes: null, dirty: null, changeCount: null, unsavedClones: [], state: 'Missing' },
       ]);
     });
 
@@ -738,7 +743,7 @@ describe('worktree-inventory', () => {
       );
 
       await expect(inventory.snapshot()).resolves.toEqual([
-        { workspaceId: 1, path: '/trees/task-7', branch: 'harmonic/task-7', subject: null, sizeBytes: 42, dirty: false, changeCount: 0, state: 'Orphan' },
+        { workspaceId: 1, path: '/trees/task-7', branch: 'harmonic/task-7', subject: null, sizeBytes: 42, dirty: false, changeCount: 0, unsavedClones: [], state: 'Orphan' },
       ]);
     });
 
@@ -764,7 +769,7 @@ describe('worktree-inventory', () => {
       );
 
       await expect(inventory.snapshot()).resolves.toEqual([
-        { workspaceId: 1, path: '/trees/task-7', branch: 'harmonic/task-7', subject: null, sizeBytes: 42, dirty: false, changeCount: 0, state: 'Orphan' },
+        { workspaceId: 1, path: '/trees/task-7', branch: 'harmonic/task-7', subject: null, sizeBytes: 42, dirty: false, changeCount: 0, unsavedClones: [], state: 'Orphan' },
       ]);
       expect(probed).toEqual(['/trees/task-7']);
     });
@@ -814,16 +819,18 @@ describe('worktree inventory size failure', () => {
       async () => [{ id: 1, workingDir: '/repo' }],
       async () => [],
       {
+        childRepoPaths: async () => [],
         listWorktrees: async () => [{ path: '/trees/task-7', branch: 'harmonic/task-7' }],
         isValidWorktree: async () => true,
         pathExists: async () => true,
         changeCount: async () => 2,
+        unsavedClones: async () => [],
         worktreeSize: async () => null,
       },
       '/trees',
     );
     await expect(inventory.snapshot()).resolves.toEqual([
-      { workspaceId: 1, path: '/trees/task-7', branch: 'harmonic/task-7', subject: null, sizeBytes: null, dirty: true, changeCount: 2, state: 'Orphan' },
+      { workspaceId: 1, path: '/trees/task-7', branch: 'harmonic/task-7', subject: null, sizeBytes: null, dirty: true, changeCount: 2, unsavedClones: [], state: 'Orphan' },
     ]);
   });
 
@@ -832,10 +839,12 @@ describe('worktree inventory size failure', () => {
       async () => [{ id: 1, workingDir: '/repo' }],
       async () => [],
       {
+        childRepoPaths: async () => [],
         listWorktrees: async () => [{ path: '/trees/task-7', branch: 'harmonic/task-7' }],
         isValidWorktree: async () => true,
         pathExists: async () => true,
         changeCount: async () => 0,
+        unsavedClones: async () => [],
         worktreeSize: async () => {
           throw new Error('boom');
         },

@@ -28,6 +28,24 @@ export function parseCodeRepositoryOverride(raw: string): CodeRepositoryKind | n
   return isCodeRepositoryKind(raw) ? raw : null;
 }
 
+/** `null` when nothing is off, so switching a Child Repo off and on again leaves the form clean. */
+export function toggleChildRepo(disabled: Workspace['disabledChildRepos'], path: string, on: boolean): Workspace['disabledChildRepos'] {
+  const rest = (disabled ?? []).filter((p) => p !== path);
+  const next = on ? rest : [...rest, path].sort();
+  return next.length > 0 ? next : null;
+}
+
+/** `null` when no override remains, so choosing "Detected from origin" again leaves the form clean. */
+export function setChildCodeRepository(
+  current: Workspace['childCodeRepositories'],
+  path: string,
+  kind: CodeRepositoryKind | null,
+): Workspace['childCodeRepositories'] {
+  const { [path]: _dropped, ...rest } = current ?? {};
+  const next = kind ? { ...rest, [path]: kind } : rest;
+  return Object.keys(next).length > 0 ? next : null;
+}
+
 export function applyTrackerSetting(
   kindId: string,
   current: Record<string, unknown> | undefined,
