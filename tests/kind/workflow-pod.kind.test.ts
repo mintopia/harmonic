@@ -101,7 +101,7 @@ describe.skipIf(!kubeconfigPath)('a workflow pod on a real kind cluster', () => 
     expect(isAncestor(upstream, one!.outputs.checkpoint!.sha, two!.outputs.checkpoint!.sha)).toBe(true);
     expect(git(upstream, 'log', '--format=%s', branch)).toBe('two\none\nbase');
 
-    expect(task.execution).toMatchObject({ target: 'kind', podState: 'deleted', namespace: NAMESPACE, image: IMAGE, source: 'workflow' });
+    await expect.poll(async () => (await server.api('GET', `/api/tasks/${id}`)).body.execution, { timeout: 30_000, interval: 500 }).toMatchObject({ target: 'kind', podState: 'deleted', namespace: NAMESPACE, image: IMAGE, source: 'workflow' });
     await expect.poll(() => leftovers(id), { timeout: 30_000, interval: 500 }).toEqual({ pods: [], secrets: [] });
     expect((await core.listNamespacedService({ namespace: NAMESPACE })).items.map((s) => s.metadata?.name).sort()).toEqual(servicesBefore);
   }, 300_000);

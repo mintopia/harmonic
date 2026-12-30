@@ -197,6 +197,8 @@ describe('a Home Repo with Child Repos on different base branches (#1062)', () =
       if (detail.integrate.held) throw new Error(`held: ${JSON.stringify(detail.integrate.held)}`);
       return detail.state === 'integrated' ? true : undefined;
     });
+    // The Epic settles before its spec is closed, which is a separate commit on main.
+    await waitFor(async () => tip(home) !== base.home);
 
     const memberFile = { [API]: 'api.txt', [WEB]: 'web.txt' };
     for (const repo of childPaths) {
