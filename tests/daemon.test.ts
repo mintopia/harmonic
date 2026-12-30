@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mkdtempSync, existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -139,6 +139,33 @@ describe('data-dir lock', () => {
     expect(losers).toHaveLength(1);
     expect(losers[0]!.holder!.pid).toBe(winners[0]!.pid);
     expect(daemonStatus(dir).info?.pid).toBe(winners[0]!.pid);
+  });
+
+  it('lets only one of three racing processes reclaim a stale lock', async () => {
+    const dir = freshDir();
+    writeDaemon(dir, info(await deadPid()));
+    const results = await Promise.all([4700, 4800, 4900].map((port) => raceClaim(dir, port)));
+    const winners = results.filter((result) => result.holder === null);
+    expect(winners).toHaveLength(1);
+    expect(daemonStatus(dir).info?.pid).toBe(winners[0]!.pid);
+    for (const loser of results.filter((result) => result.holder !== null)) expect(loser.holder!.pid).toBe(winners[0]!.pid);
+  });
+
+  it('reclaims a stale lock even when a crash left the reclaim guard behind, and leaves only the pidfile', async () => {
+    const dir = freshDir();
+    const dead = JSON.stringify(info(await deadPid()));
+    writeFileSync(pidFilePath(dir), dead);
+    writeFileSync(`${pidFilePath(dir)}.reclaim`, dead);
+    expect(acquireLock(dir, { port: 4700, host: '0.0.0.0' })).toBeNull();
+    expect(daemonStatus(dir).info?.pid).toBe(process.pid);
+    expect(readdirSync(dir)).toEqual(['harmonic.pid']);
+  });
+
+  it('claims a dir whose pidfile was left empty by a crash', () => {
+    const dir = freshDir();
+    writeFileSync(pidFilePath(dir), '');
+    expect(acquireLock(dir, { port: 4700, host: '0.0.0.0' })).toBeNull();
+    expect(daemonStatus(dir).info?.pid).toBe(process.pid);
   });
 
   it('release drops the lock only when we own it', () => {

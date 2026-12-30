@@ -1,4 +1,4 @@
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { logger } from './logger.js';
 
@@ -43,33 +43,72 @@ export function daemonStatus(dataDir: string): { running: boolean; info: DaemonI
   return { running: isAlive(info.pid), info };
 }
 
+/** Puts `source` at `target` whole, or returns false when `target` already exists. */
+function linkIfAbsent(source: string, target: string): boolean {
+  try {
+    linkSync(source, target);
+    return true;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw err;
+  }
+}
+
+type LockState = { kind: 'absent' } | { kind: 'stale' } | { kind: 'held'; holder: DaemonInfo };
+
+function inspectLock(file: string): LockState {
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { kind: 'absent' };
+    throw err;
+  }
+  try {
+    const holder = JSON.parse(text) as DaemonInfo;
+    return holder.pid !== process.pid && isAlive(holder.pid) ? { kind: 'held', holder } : { kind: 'stale' };
+  } catch {
+    logger.warn('daemon: unreadable pidfile, treating as stale', { path: file });
+    return { kind: 'stale' };
+  }
+}
+
+const RECLAIM_POLL_MS = 5;
+const RECLAIM_ATTEMPTS = 400;
+
 /** Claim the data-dir lock; returns the live holder's info if another running process owns the pidfile, else null. A dead or self-owned lock is reclaimed. */
 export function acquireLock(dataDir: string, self: { port: number; host: string }): DaemonInfo | null {
   mkdirSync(dataDir, { recursive: true });
   const path = pidFilePath(dataDir);
+  const guard = `${path}.reclaim`;
   const info: DaemonInfo = { pid: process.pid, port: self.port, host: self.host, startedAt: Date.now() };
-  // 'wx' (O_EXCL) makes the create itself the exclusivity check; a losing create only clears a stale or self-owned pid before retrying.
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const fd = openSync(path, 'wx');
-      writeSync(fd, JSON.stringify(info));
-      closeSync(fd);
-      return null;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+  // Written in full before it is linked into place: a claimant that saw a half-written pidfile would take it for stale and delete it.
+  const claim = `${path}.${process.pid}.claim`;
+  writeFileSync(claim, JSON.stringify(info));
+  try {
+    for (let attempt = 0; attempt < RECLAIM_ATTEMPTS; attempt++) {
+      if (linkIfAbsent(claim, path)) return null;
+      const lock = inspectLock(path);
+      if (lock.kind === 'held') return lock.holder;
+      if (lock.kind === 'absent') continue;
+      // Only the guard's owner may delete a pidfile, so a claimant acting on an old read cannot delete a new owner's.
+      if (linkIfAbsent(claim, guard)) {
+        try {
+          if (inspectLock(path).kind === 'stale') rmSync(path, { force: true });
+        } finally {
+          rmSync(guard, { force: true });
+        }
+        continue;
+      }
+      if (attempt === RECLAIM_ATTEMPTS / 2 && inspectLock(guard).kind === 'stale') rmSync(guard, { force: true });
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, RECLAIM_POLL_MS);
     }
-    const existing = readDaemon(dataDir);
-    if (existing && existing.pid !== process.pid && isAlive(existing.pid)) return existing;
-    try {
-      unlinkSync(path);
-    } catch (err) {
-      logger.debug('daemon: failed to clear stale pidfile', { path, error: err instanceof Error ? err.message : String(err) });
-    }
+  } finally {
+    rmSync(claim, { force: true });
   }
-  return readDaemon(dataDir);
+  throw new Error(`could not claim ${path}: another process is holding ${guard}`);
 }
 
-/** Drop the lock if it's ours (SIGKILL leaves it stale, reclaimed next boot). */
 export function releaseLock(dataDir: string): void {
   const info = readDaemon(dataDir);
   if (info?.pid === process.pid && existsSync(pidFilePath(dataDir))) rmSync(pidFilePath(dataDir));
