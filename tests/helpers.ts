@@ -273,6 +273,20 @@ export async function waitForCleanupSteps(server: TestServer, taskId: number): P
   });
 }
 
+/** Removes a directory a just-killed Harness may still be writing to. rmSync's own maxRetries never rescans, so one late file defeats it. */
+export async function removeDir(dir: string): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOTEMPTY' || Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+}
+
 export interface FirehoseClient {
   messages: any[];
   send: (message: unknown) => void;
@@ -557,10 +571,8 @@ export async function startServer(
     anonApi,
     close: async () => {
       await app.close();
-      // A Harness killed by close() can still be flushing files into these.
-      const removal = { recursive: true, force: true, maxRetries: 10, retryDelay: 50 };
-      rmSync(dataDir, removal);
-      rmSync(workspaceDir, removal);
+      await removeDir(dataDir);
+      await removeDir(workspaceDir);
     },
   };
 }

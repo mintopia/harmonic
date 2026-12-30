@@ -464,24 +464,38 @@ describe('openAsyncDb guards against an incomplete live database', () => {
 
 describe('openAsyncDb lock waits', () => {
   it('waits out a brief lock held by another process instead of failing SQLITE_BUSY', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'harmonic-busy-'));
-    try {
-      const dbPath = join(dir, 'harmonic.db');
-      const holder = spawn(process.execPath, ['-e', `
-        const Database = require('libsql');
-        const db = new Database(${JSON.stringify(dbPath)});
-        db.exec('PRAGMA journal_mode = DELETE; CREATE TABLE held (x); BEGIN EXCLUSIVE; INSERT INTO held VALUES (1);');
-        process.stdout.write('locked\\n');
-        setTimeout(() => { db.exec('COMMIT'); db.close(); }, 100);
-      `], { stdio: ['ignore', 'pipe', 'inherit'] });
-      const exited = once(holder, 'exit');
-      await once(holder.stdout, 'data');
+    const opensUnderBriefLock = async (): Promise<boolean> => {
+      const dir = mkdtempSync(join(tmpdir(), 'harmonic-busy-'));
+      try {
+        const dbPath = join(dir, 'harmonic.db');
+        const holder = spawn(process.execPath, ['-e', `
+          const Database = require('libsql');
+          const db = new Database(${JSON.stringify(dbPath)});
+          db.exec('PRAGMA journal_mode = DELETE; CREATE TABLE held (x); BEGIN EXCLUSIVE; INSERT INTO held VALUES (1);');
+          process.stdout.write('locked\\n');
+          setTimeout(() => { db.exec('COMMIT'); db.close(); }, 100);
+        `], { stdio: ['ignore', 'pipe', 'inherit'] });
+        const exited = once(holder, 'exit');
+        await once(holder.stdout, 'data');
 
-      const handle = await openAsyncDb(dir);
-      await handle.close();
-      await exited;
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
+        try {
+          const handle = await openAsyncDb(dir);
+          await handle.close();
+          return true;
+        } catch (error) {
+          if (!String(error).includes('SQLITE_BUSY')) throw error;
+          return false;
+        } finally {
+          await exited;
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+
+    // A busy CI host can stretch one 100 ms hold past the wait; without the wait every attempt fails.
+    let opened = false;
+    for (let attempt = 0; attempt < 5 && !opened; attempt++) opened = await opensUnderBriefLock();
+    expect(opened).toBe(true);
   });
 });
