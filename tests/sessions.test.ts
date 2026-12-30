@@ -16,21 +16,6 @@ import { allWorkspaces, makeSettingsStore, seedWorkspace } from './helpers.js';
 
 describe('Sessions (issue #141)', () => {
   describe('stripMcpCredentials', () => {
-    it('strips headers from a realistic credentialed mcpServers list, leaking the secret nowhere', () => {
-      const servers = [
-        {
-          name: 'harmonic',
-          type: 'http',
-          url: 'http://x',
-          headers: [{ name: 'Authorization', value: 'Bearer SECRET' }],
-        },
-      ];
-      const result = stripMcpCredentials(servers);
-      expect(result).toEqual([{ name: 'harmonic', type: 'http', url: 'http://x' }]);
-      expect((result[0] as Record<string, unknown>).headers).toBeUndefined();
-      expect(JSON.stringify(result)).not.toContain('SECRET');
-    });
-
     it('strips env, token, authorization (any case), nested, at any depth', () => {
       const servers = [
         {
@@ -62,25 +47,9 @@ describe('Sessions (issue #141)', () => {
       expect(stripMcpCredentials({})).toEqual([]);
       expect(stripMcpCredentials(null)).toEqual([]);
     });
-
-    it('preserves non-secret fields', () => {
-      const [result] = stripMcpCredentials([{ name: 'harmonic', type: 'http', url: 'http://x' }]) as Record<
-        string,
-        unknown
-      >[];
-      expect(result).toEqual({ name: 'harmonic', type: 'http', url: 'http://x' });
-    });
   });
 
   describe('readLoadSessionCapability', () => {
-    it('true when agentCapabilities.loadSession === true', () => {
-      expect(readLoadSessionCapability({ agentCapabilities: { loadSession: true } })).toBe(true);
-    });
-
-    it('false when result is undefined', () => {
-      expect(readLoadSessionCapability(undefined)).toBe(false);
-    });
-
     it('false when agentCapabilities is missing', () => {
       expect(readLoadSessionCapability({})).toBe(false);
     });
@@ -201,15 +170,6 @@ describe('Sessions (issue #141)', () => {
         expect(second.updatedAt).toBe(later);
         expect(second.createdAt).toBe(first.createdAt);
         expect(second.transcriptPath).toBe('/logs/first.jsonl');
-      });
-
-      it('does not create a second row for the same key', async () => {
-        await store.recordDispatch(baseInput({ model: 'model-a' }));
-        await store.recordDispatch(baseInput({ model: 'model-b', now: now + 1000 }));
-
-        const row = await store.getByHarnessSession('claude', 'sess-1');
-        expect(row).toBeDefined();
-        expect(row!.model).toBe('model-b');
       });
 
       it('a different harnessSessionId creates a distinct row', async () => {

@@ -1,12 +1,12 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import '../src/tracker/kinds.js';
 import { githubAdapter } from '../src/tracker/github.js';
 import { gitlabAdapter } from '../src/tracker/gitlab.js';
-import { seedWorkspace, startServer, type TestServer } from './helpers.js';
+import { startServer, type TestServer } from './helpers.js';
 
 const dirs: string[] = [];
 const repo = (declaration?: string): string => {
@@ -18,23 +18,22 @@ const repo = (declaration?: string): string => {
   }
   return dir;
 };
-let server: TestServer | undefined;
-afterEach(async () => {
-  await server?.close();
-  server = undefined;
+let server: TestServer;
+beforeAll(async () => {
+  server = await startServer();
+});
+afterAll(async () => {
+  await server.close();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 const start = async (dir: string) => {
-  server = await startServer();
-  const id = await seedWorkspace(server.app.ctx.asyncDb);
-  await server.app.ctx.workspaces.update(id, { workingDir: dir });
+  const { id } = await server.app.ctx.workspaces.create({ name: basename(dir), workingDir: dir });
   return { s: server, id };
 };
 
 describe('GET /tracker-kinds', () => {
   it('lists every registered kind with its settings JSON Schema', async () => {
-    server = await startServer();
     const { status, body } = await server.api('GET', '/api/tracker-kinds');
     expect(status).toBe(200);
     expect(body.kinds.map((k: { id: string }) => k.id)).toEqual(['github', 'gitlab', 'forgejo', 'jira', 'local-markdown']);
@@ -103,7 +102,6 @@ describe('POST /workspaces/:id/repository/verify', () => {
   });
 
   it('404s an unknown Workspace', async () => {
-    server = await startServer();
     expect((await server.api('POST', '/api/workspaces/99999/repository/verify')).status).toBe(404);
   });
 });

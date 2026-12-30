@@ -107,23 +107,6 @@ describe('lifecycleTimelineRows', () => {
     ]);
   });
 
-  it('makes an unattended permission-mode fallback visible', () => {
-    const rows = lifecycleTimelineRows([
-      lifecycle(10, {
-        event: 'mode_set',
-        requested: 'bypassPermissions',
-        applied: 'auto',
-        fallbackReason: 'configured-mode-not-advertised',
-      }),
-    ]);
-
-    expect(rows[0]).toMatchObject({
-      label: 'Permission mode fallback',
-      detail: 'bypassPermissions → auto',
-      tone: 'awaiting',
-    });
-  });
-
   it('renders the effective permission mode and distinguishes any requested-to-applied change', () => {
     const rows = lifecycleTimelineRows([
       lifecycle(10, { event: 'mode_set', requested: 'auto', applied: 'auto' }),
@@ -158,6 +141,28 @@ describe('lifecycleTimelineRows', () => {
     expect(rows[0]).toMatchObject({ label: 'Conflicts in 2 files', detail: 'src/a.ts\nsrc/b.ts', tone: 'awaiting', tag: 'MERGE' });
   });
 
+  it('names the repo on multi-repo merge steps, keeping merged and escalated and dropping post-check-skipped', () => {
+    const rows = lifecycleTimelineRows([
+      lifecycle(10, { event: 'merge-step', repo: 'services/api', step: { step: 'started', baseBranch: 'develop', taskBranch: 'task/1' } }),
+      lifecycle(20, { event: 'merge-step', repo: '.', step: { step: 'post-check-skipped', mergeOid: 'abcdef1234567' } }),
+      lifecycle(30, { event: 'merge-step', repo: '.', step: { step: 'checkout-synced', mergeOid: 'abcdef1234567', mergedPaths: ['a.ts'], keptPaths: ['b.ts'] } }),
+      lifecycle(40, { event: 'merge-step', repo: '.', step: { step: 'merged', mergeOid: 'abcdef1234567' } }),
+      lifecycle(50, { event: 'merge-step', repo: 'services/api', step: { step: 'escalated', reason: 'conflict', message: 'boom' } }),
+    ]);
+
+    expect(rows.map((row) => row.label)).toEqual(['Merge started', 'Checkout synced', 'Merged', 'Escalated — merge conflict']);
+    expect(rows[0]?.detail).toMatch(/^services\/api · /);
+    expect(rows[1]?.detail).toMatch(/^Home Repo · /);
+    expect(rows[1]?.detail).toContain('kept your local version');
+    expect(rows[2]?.detail).toMatch(/^Home Repo/);
+    expect(rows[3]?.detail).toMatch(/^services\/api/);
+  });
+
+  it('keeps post-check-skipped when the merge step has no repo', () => {
+    const rows = lifecycleTimelineRows([lifecycle(10, { event: 'merge-step', step: { step: 'post-check-skipped', mergeOid: 'abcdef1234567' } })]);
+    expect(rows).toHaveLength(1);
+  });
+
   it('humanises an unrecognised lifecycle event rather than dumping the raw token', () => {
     const rows = lifecycleTimelineRows([lifecycle(10, { event: 'some-new-signal' })]);
     expect(rows[0]).toMatchObject({ label: 'Some new signal', tone: 'neutral' });
@@ -183,6 +188,7 @@ describe('lifecycleTimelineRows', () => {
       lifecycle(60, { event: 'work-committed', oid: 'abcdef1234567', reason: 'attempt-end', attempt: 2 }),
       lifecycle(70, { event: 'commit-failed', error: 'lock held' }),
       lifecycle(80, { event: 'worktree-retained', worktree: 'task-42' }),
+      lifecycle(85, { event: 'worktree-kept', worktree: 'task-42', reason: 'vendor/lib (1 unpushed commit)' }),
       lifecycle(90, { event: 'worktree-removed', worktree: 'task-42' }),
       lifecycle(100, { event: 'worktree-remove-failed', worktree: 'task-42', error: 'busy' }),
       lifecycle(110, { event: 'branch-deleted', branch: 'harmonic/task-42', containedIn: 'develop' }),
@@ -198,6 +204,7 @@ describe('lifecycleTimelineRows', () => {
       ["Committed Attempt 2's uncommitted work", 'abcdef1', 'neutral', 'GIT'],
       ["Couldn't commit leftover work", 'lock held', 'failed', 'GIT'],
       ['Kept worktree task-42 for the warm session', null, 'neutral', 'GIT'],
+      ['Kept worktree task-42: a clone inside holds unsaved work', 'vendor/lib (1 unpushed commit)', 'neutral', 'GIT'],
       ['Removed worktree task-42', null, 'neutral', 'GIT'],
       ['Worktree task-42 could not be removed', 'busy', 'failed', 'GIT'],
       ['Deleted branch harmonic/task-42 (already merged into develop)', null, 'neutral', 'GIT'],

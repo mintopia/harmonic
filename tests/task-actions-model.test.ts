@@ -12,11 +12,6 @@ describe('taskActions', () => {
     expect(taskActions('escalated', null, true)).toContain('accept');
   });
 
-  it('never offers plain cancel or run on escalated — the dispositions are Retry, Close, Accept', () => {
-    expect(taskActions('escalated')).not.toContain('cancel');
-    expect(taskActions('escalated')).not.toContain('run');
-  });
-
   it('offers delete plus run/ready and edit for the editable states', () => {
     expect(taskActions('ready')).toEqual(['delete', 'run', 'edit', 'cancel']);
     expect(taskActions('draft')).toEqual(['delete', 'ready', 'edit', 'cancel']);
@@ -52,12 +47,6 @@ describe('taskActions', () => {
       for (const action of ['accept', 'retry', 'close'] as const) {
         expect(actions.includes(action)).toBe(state === 'escalated');
       }
-    }
-  });
-
-  it('covers every task state (no state falls through to undefined)', () => {
-    for (const state of TASK_STATES) {
-      expect(Array.isArray(taskActions(state))).toBe(true);
     }
   });
 

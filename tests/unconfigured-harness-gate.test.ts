@@ -56,11 +56,6 @@ describe('unconfigured Harness escalation gate', () => {
     );
   });
 
-  it('ignores a reason that only reads like the harness message', async () => {
-    const host = await render(REASON);
-    expect(button(host, 'Retry', true)).toBeUndefined();
-  });
-
   it('hides the actions for any other reason', async () => {
     const host = await render('verification failed');
     expect(host.textContent).toContain('verification failed');

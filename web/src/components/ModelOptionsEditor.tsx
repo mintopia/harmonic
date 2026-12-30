@@ -6,7 +6,8 @@ import { DiscoveryModelPicker } from './DiscoveryModelPicker';
 import { RemoveButton, RoutingListFrame, RoutingRowShell } from './RoutingLabelsEditor';
 import { FieldError, fieldLabel } from './SettingsSection';
 import { Switch } from './Switch';
-import { formatModelLabel, providerLabel } from './TaskIdentity';
+import { formatModelLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import {
   DESCRIPTION_LIMIT,
   blankModelOption,
@@ -79,13 +80,13 @@ function ModelOptionForm({
         <label className={fieldLabel} htmlFor="model-option-harness">Harness</label>
         <select id="model-option-harness" className={selectClass} value={draft.harness} onChange={(e) => changeHarness(e.target.value)}>
           {harnesses.map((h) => (
-            <option key={h} value={h}>{providerLabel(h)}</option>
+            <option key={h} value={h}>{harnessLabel(h)}</option>
           ))}
-          {!config.harnesses[draft.harness] && <option value={draft.harness}>{providerLabel(draft.harness)} (not configured)</option>}
+          {!config.harnesses[draft.harness] && <option value={draft.harness}>{harnessLabel(draft.harness)} (not configured)</option>}
         </select>
         {resetFrom !== null && (
           <span className="mt-1 inline-block rounded-sm bg-raised px-1.5 py-0.5 text-label text-muted">
-            Harness changed from {providerLabel(resetFrom)}: Model reset to {providerLabel(draft.harness)} default {config.harnesses[draft.harness]?.defaultModel ?? 'none'}
+            Harness changed from {harnessLabel(resetFrom)}: Model reset to {harnessLabel(draft.harness)} default {config.harnesses[draft.harness]?.defaultModel ?? 'none'}
           </span>
         )}
         <FieldError message={shown.harness} />
@@ -97,7 +98,7 @@ function ModelOptionForm({
           ariaLabel="Model"
           harness={draft.harness}
           value={draft.model}
-          options={(config.harnesses[draft.harness]?.models ?? []).map((m) => m.id)}
+          catalog={config.harnesses[draft.harness]?.models ?? []}
           onChange={(model) => setDraft({ ...draft, model })}
         />
         <FieldError message={shown.model} />
@@ -131,7 +132,7 @@ function LocalSummary({ option }: { option: ModelOption }) {
     <div className="min-w-0">
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
         <code className={`${box} w-[180px] font-data text-data`}>{option.id}</code>
-        <span className={`${box} w-[150px]`}>{providerLabel(option.harness)}</span>
+        <span className={`${box} w-[150px]`}>{harnessLabel(option.harness)}</span>
         <span className={`${box} w-[190px] font-data text-data`} title={option.model}>{formatModelLabel(option.model)}</span>
       </div>
       <p className={`${box} mt-1.5 w-full text-small`}>{option.description}</p>
@@ -145,7 +146,7 @@ function GlobalSummary({ option, enabled }: { option: ModelOption; enabled: bool
     <div className="min-w-0">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 py-1.5">
         <code className={`min-w-[140px] font-data text-data text-ink ${off}`}>{option.id}</code>
-        <span className={`text-ink ${off}`}>{providerLabel(option.harness)}</span>
+        <span className={`text-ink ${off}`}>{harnessLabel(option.harness)}</span>
         <span className={`font-data text-data text-ink ${off}`} title={option.model}>{formatModelLabel(option.model)}</span>
       </div>
       <p className="text-small text-muted">{option.description}</p>

@@ -1,10 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { api } from '../api';
-import type { AppConfig, Channel, ConfigLayers, ExportDeliveryState, Workspace } from '../types';
+import type { AppConfig, Channel, ConfigLayers, ExportDeliveryState, HarnessConfig, Workspace } from '../types';
 import { btnGhost, card, chip, field } from '../ui';
 import { FieldError, fieldLabel } from './SettingsSection';
 import { setBudgetField, summarizeBudget } from './guardrail-budget-model';
-import { ConfigField, registryField, toOptions, withCurrent, type FieldOption, type ScalarDescriptor } from './settings-fields';
+import { ConfigField, registryField, toOptions, withUnofferedCurrent, type FieldOption, type ScalarDescriptor } from './settings-fields';
 import { OverrideField, type OverridableDescriptor } from './settings-override-fields';
 import { InheritField } from './InheritField';
 import { Switch } from './Switch';
@@ -22,7 +22,8 @@ import { ModelOptionsEditor } from './ModelOptionsEditor';
 import { enabledOptionCount } from './model-option-model';
 import { RouteClassifierSettings } from './RouteClassifierSettings';
 import { GlobalClassifierSettings } from './GlobalClassifierSettings';
-import { providerLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
+import { isSubagentOnly, selectableModels } from '../../../src/domain/model-catalog.js';
 import { SecuritySection } from './SecuritySection';
 import { ArchiveRetentionSection, DestinationsSection, ExportSection, RedactionSection, AddDestinationButton, archiveStripRules } from './ArchiveExportSettings';
 import type { SettingTab } from '../../../src/domain/settings-registry.js';
@@ -88,9 +89,13 @@ function pick<T>(value: PerSurface<T>, surface: Surface): T {
 }
 
 
-function harnessOptions(config: AppConfig, current: string | null | undefined): FieldOption[] {
-  const options = toOptions(Object.keys(config.harnesses));
-  if (current && !config.harnesses[current]) return [...options, { value: current, label: `${current} (not configured)` }];
+function modelOptions(harness: HarnessConfig | undefined, current: string): FieldOption[] {
+  return withUnofferedCurrent(toOptions(selectableModels(harness).map((model) => model.id)), current, isSubagentOnly(harness, current) ? 'subagentOnly' : 'unlisted');
+}
+
+function harnessOptions(config: AppConfig, current?: string | null): FieldOption[] {
+  const options = Object.keys(config.harnesses).map((id) => ({ value: id, label: harnessLabel(id) }));
+  if (current && !config.harnesses[current]) return [...options, { value: current, label: `${harnessLabel(current)} (not configured)` }];
   return options;
 }
 
@@ -160,7 +165,7 @@ const chatHarness = scalar(
     id: 'settings-chat-harness',
     errorKey: 'chat.harness',
     get: (c) => c.chat.harness,
-    options: (c) => toOptions(Object.keys(c.harnesses)),
+    options: (c) => harnessOptions(c),
     set: (c, raw) => {
       const h = String(raw);
       return { ...c, chat: { harness: h, model: c.harnesses[h]?.defaultModel ?? c.chat.model } };
@@ -184,7 +189,7 @@ const chatModel = scalar(
     errorKey: 'chat.model',
     disabled: (c) => !c.harnesses[c.chat.harness],
     get: (c) => c.chat.model,
-    options: (c) => withCurrent(toOptions((c.harnesses[c.chat.harness]?.models ?? []).map((model) => model.id)), c.chat.model),
+    options: (c) => modelOptions(c.harnesses[c.chat.harness], c.chat.model),
     set: (c, raw) => ({ ...c, chat: { ...c.chat, model: String(raw) } }),
   }),
   {
@@ -195,7 +200,7 @@ const chatModel = scalar(
     get: (w) => w.chatModel,
     set: (w, v) => ({ ...w, chatModel: v as string | null }),
     inherited: (c) => c.chat.model,
-    options: (c, w) => withCurrent(toOptions((c.harnesses[w.chatHarness ?? c.chat.harness]?.models ?? []).map((model) => model.id)), w.chatModel ?? ''),
+    options: (c, w) => modelOptions(c.harnesses[w.chatHarness ?? c.chat.harness], w.chatModel ?? ''),
   },
 );
 
@@ -204,7 +209,7 @@ const taskHarness = scalar(
     id: 'settings-harness',
     errorKey: 'defaults.harness',
     get: (c) => c.defaults.harness,
-    options: (c) => toOptions(Object.keys(c.harnesses)),
+    options: (c) => harnessOptions(c),
     set: (c, raw) => ({ ...c, defaults: { ...c.defaults, harness: String(raw) } }),
   }),
   {
@@ -224,8 +229,7 @@ const taskModel = scalar(
     errorKey: (c) => `harnesses.${c.defaults.harness}.defaultModel`,
     disabled: (c) => !c.harnesses[c.defaults.harness],
     get: (c) => c.harnesses[c.defaults.harness]?.defaultModel ?? '',
-    options: (c) =>
-      withCurrent(toOptions((c.harnesses[c.defaults.harness]?.models ?? []).map((model) => model.id)), c.harnesses[c.defaults.harness]?.defaultModel ?? ''),
+    options: (c) => modelOptions(c.harnesses[c.defaults.harness], c.harnesses[c.defaults.harness]?.defaultModel ?? ''),
     set: (c, raw) => {
       const h = c.defaults.harness;
       const current = c.harnesses[h];
@@ -240,7 +244,7 @@ const taskModel = scalar(
     get: (w) => w.model,
     set: (w, v) => ({ ...w, model: v as string | null }),
     inherited: (c, w) => c.harnesses[w.harness ?? c.defaults.harness]?.defaultModel ?? '',
-    options: (c, w) => withCurrent(toOptions((c.harnesses[w.harness ?? c.defaults.harness]?.models ?? []).map((model) => model.id)), w.model ?? ''),
+    options: (c, w) => modelOptions(c.harnesses[w.harness ?? c.defaults.harness], w.model ?? ''),
   },
 );
 
@@ -1467,7 +1471,7 @@ export function sectionAnchor(title: string): string {
 export function stepValue(ctx: RenderCtx, tab: SettingTab, step: string): string | undefined {
   const key = `${tab}:${step}`;
   if (key === 'general:identity') return ctx.surface === 'global' ? ctx.config.name || undefined : ctx.workspace.name;
-  if (key === 'execution:agent') return (ctx.surface === 'global' ? ctx.config.defaults.harness : ctx.workspace.harness) ?? ctx.config.defaults.harness;
+  if (key === 'execution:agent') return harnessLabel((ctx.surface === 'global' ? null : ctx.workspace.harness) ?? ctx.config.defaults.harness);
   if (key === 'execution:where') return ctx.surface === 'global' ? ctx.config.defaults.isolationMode : (ctx.workspace.isolationMode ?? ctx.config.defaults.isolationMode);
   if (key === 'integrations:code' && ctx.surface === 'workspace') {
     return ctx.workspace.codeRepository ? REPOSITORY_LABEL[ctx.workspace.codeRepository] : undefined;
@@ -1501,7 +1505,7 @@ function agentStripRules(ctx: RenderCtx): ResolutionRule[] {
     {
       caption: 'Always matches',
       name: 'Default agent',
-      note: [providerLabel(harness), model].filter(Boolean).join(' · '),
+      note: [harnessLabel(harness), model].filter(Boolean).join(' · '),
       href: `#${sectionAnchor('Default agent')}`,
       always: true,
     },

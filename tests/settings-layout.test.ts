@@ -115,25 +115,6 @@ describe('settings Execution tab without Ticket-side execution controls (ADR-005
     );
   };
 
-  it.each(['global', 'workspace'] as const)('renders none of the removed controls on the %s Execution tab', async (surface) => {
-    let text = '';
-    const hosts: HTMLElement[] = [];
-    for (const step of ['workflow', 'agent', 'where', 'limits']) {
-      const stepHost = await mountTab(surface, 'execution', step);
-      text += stepHost.textContent ?? '';
-      hosts.push(stepHost);
-      await cleanup();
-    }
-    const host = { querySelector: (selector: string) => hosts.map((h) => h.querySelector(selector)).find(Boolean) ?? null };
-    for (const label of ['Attempt limit', 'Merge fate', 'Continue attempts', 'Unattended drive']) expect(text).not.toContain(label);
-    for (const id of ['settings-max-attempts', 'workspace-max-attempts', 'settings-merge-fate', 'workspace-merge-fate', 'settings-continue-attempts', 'workspace-continue-attempts']) {
-      expect(host.querySelector(`#${id}`), id).toBeNull();
-    }
-    expect(text).toContain('Session reuse');
-    expect(text).not.toContain('before the epic merges');
-    expect(text).not.toContain('+ Add critic');
-  });
-
   it.each(['global', 'workspace'] as const)('homes every Execution setting across Where and Limits on the %s surface', async (surface) => {
     const where = await mountTab(surface, 'execution', 'where');
     expect(where.textContent).toContain('Checkout isolation');

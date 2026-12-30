@@ -1,12 +1,12 @@
 import { describe, it, expect, afterEach, beforeEach, vi, beforeAll, afterAll } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { eq, sql } from 'drizzle-orm';
 import { tasks, agentMessages, type AgentMessageRecipient, type AgentMessageRow } from '../src/db/schema.js';
-import { startServer, stubHarness, waitFor, type TestServer, withArchivedPrompt, allWorkspaces, makeSettingsStore, seedWorkspace } from './helpers.js';
+import { ownWorkingDir, startServer, stubHarness, waitFor, type TestServer, withArchivedPrompt, allWorkspaces, makeSettingsStore, seedWorkspace } from './helpers.js';
 import { trackerRef } from '../src/tracker/adapter.js';
 import { openAsyncDb, type AsyncDbHandle } from '../src/db/async.js';
 import { baselineConfig } from '../src/config.js';
@@ -49,20 +49,20 @@ describe('agent message delivery (stub Harness, run-control seam)', () => {
   }
 
   async function sender() {
-    const created = await server.api('POST', '/api/tasks', { prompt: 'sender' });
-    const started = await server.api('POST', `/api/tasks/${created.body.id}/run`);
-    await waitFor(async () => (await server.api('GET', `/api/tasks/${created.body.id}`)).body.state === 'done');
-    const workspaceId = (await server.app.ctx.tasks.get(created.body.id)).workspaceId!;
+    const created = await server.api('POST', '/api/tasks', { prompt: 'sender', state: 'draft', workingDir: ownWorkingDir() });
+    const id = created.body.id as number;
+    const attempt = await server.app.ctx.attempts.create(id);
+    const workspaceId = (await server.app.ctx.tasks.get(id)).workspaceId!;
     await server.app.ctx.workspaces.update(workspaceId, { agentMessagesEnabled: true });
-    await server.app.ctx.asyncDb.write((d) => d.update(tasks).set({ state: 'working', trackerParent: trackerRef(EPIC) }).where(eq(tasks.id, created.body.id)).run());
-    const key = await server.app.ctx.auth.createKey(`am-${created.body.id}`, { scope: 'attempt', attemptId: started.body.id });
+    await server.app.ctx.asyncDb.write((d) => d.update(tasks).set({ state: 'working', trackerParent: trackerRef(EPIC) }).where(eq(tasks.id, id)).run());
+    const key = await server.app.ctx.auth.createKey(`am-${id}`, { scope: 'attempt', attemptId: attempt.id });
     const client = await mcpClient(server, key.token);
     clients.push(client);
-    return { id: created.body.id as number, client };
+    return { id, client };
   }
 
-  async function liveRecipient() {
-    const created = await server.api('POST', '/api/tasks', { prompt: JSON.stringify({ waitForSteer: true }) });
+  async function liveRecipient(releaseFile?: string) {
+    const created = await server.api('POST', '/api/tasks', { prompt: JSON.stringify({ waitForSteer: true, releaseFile }), workingDir: ownWorkingDir() });
     const id = created.body.id as number;
     await inEpic(id);
     await server.api('POST', `/api/tasks/${id}/run`);
@@ -71,7 +71,7 @@ describe('agent message delivery (stub Harness, run-control seam)', () => {
   }
 
   async function readyRecipient() {
-    const created = await server.api('POST', '/api/tasks', { prompt: 'held recipient' });
+    const created = await server.api('POST', '/api/tasks', { prompt: 'held recipient', workingDir: ownWorkingDir() });
     await inEpic(created.body.id);
     return created.body.id as number;
   }
@@ -112,11 +112,13 @@ describe('agent message delivery (stub Harness, run-control seam)', () => {
   it('queues, then delivers at the next turn, when the Harness cannot steer mid-turn', async () => {
     process.env.STUB_NO_STEERING = '1';
     await boot();
-    const b = await liveRecipient();
+    const releaseFile = join(dataDir, 'release-turn');
+    const b = await liveRecipient(releaseFile);
     const a = await sender();
 
     const sent = parse(await a.client.callTool({ name: 'send_message', arguments: { to: b, text: 'next turn please' } }));
     expect(sent.recipients[0]).toMatchObject({ taskId: b, receipt: 'queued', mode: 'next-turn' });
+    writeFileSync(releaseFile, '');
 
     await waitFor(async () => ((await receiptOf(sent.messageId, b)).receipt === 'delivered' ? true : undefined));
     expect(await receiptOf(sent.messageId, b)).toMatchObject({ receipt: 'delivered', mode: 'next-turn', deliveredAt: expect.any(Number) });
@@ -445,41 +447,42 @@ describe('agent_messages_changed notification', () => {
 });
 
 describe('agent message recipient index', () => {
-  let server: TestServer;
-  let dataDir = '';
+  let dataDir: string;
+  let asyncDb: AsyncDbHandle;
+  let tasks: TaskService;
+  let workspaceId: number;
 
+  beforeEach(async () => {
+    dataDir = mkdtempSync(join(tmpdir(), 'am-index-'));
+    asyncDb = await openAsyncDb(dataDir);
+    workspaceId = await seedWorkspace(asyncDb);
+    const settingsStore = await makeSettingsStore(dataDir);
+    tasks = new TaskService(asyncDb, () => baselineConfig(), allWorkspaces(asyncDb, settingsStore));
+  });
   afterEach(async () => {
-    await server?.close();
-    if (dataDir) rmSync(dataDir, { recursive: true, force: true });
-    dataDir = '';
+    await asyncDb.close();
+    rmSync(dataDir, { recursive: true, force: true });
   });
 
-  async function boot() {
-    dataDir ||= mkdtempSync(join(tmpdir(), 'am-index-'));
-    server = await startServer(stubHarness(), { dataDir });
-  }
-
   async function seed(recipients: AgentMessageRecipient[]) {
-    const created = await server.api('POST', '/api/tasks', { prompt: 'sender' });
-    const task = await server.app.ctx.tasks.get(created.body.id);
-    const started = await server.api('POST', `/api/tasks/${task.id}/run`);
-    const row = await server.app.ctx.agentMessages.create({
-      workspaceId: task.workspaceId!,
+    const sender = await tasks.create({ prompt: 'sender' });
+    const store = new AgentMessageStore(asyncDb);
+    const row = await store.create({
+      workspaceId,
       text: 'hello',
       replyTo: null,
       threadId: null,
-      senderTaskId: task.id,
-      senderAttemptId: started.body.id,
+      senderTaskId: sender.id,
+      senderAttemptId: 1,
       recipients,
     });
-    return { row, workspaceId: task.workspaceId! };
+    return { row, store };
   }
 
   const plan = async (query: ReturnType<typeof sql>) =>
-    (await server.app.ctx.asyncDb.read((d) => d.all<{ detail: string }>(query))).map((r) => r.detail).join('\n');
+    (await asyncDb.read((d) => d.all<{ detail: string }>(query))).map((r) => r.detail).join('\n');
 
   it('searches the recipient index instead of scanning agent_messages JSON', async () => {
-    await boot();
     const detail = await plan(
       sql`explain query plan select * from agent_messages where id in (select message_id from agent_message_recipients where task_id = 7 and receipt = 'held')`,
     );
@@ -488,9 +491,7 @@ describe('agent message recipient index', () => {
   });
 
   it('keeps the index in step with receipt changes', async () => {
-    await boot();
-    const { row } = await seed([{ taskId: 9001, receipt: 'held' }]);
-    const store = server.app.ctx.agentMessages;
+    const { row, store } = await seed([{ taskId: 9001, receipt: 'held' }]);
     expect((await store.listHeld(9001)).map((m) => m.id)).toEqual([row.id]);
     await store.markDelivered([row], 9001);
     expect(await store.listHeld(9001)).toEqual([]);
@@ -499,11 +500,10 @@ describe('agent message recipient index', () => {
   });
 
   it('backfills the index for messages stored before it existed', async () => {
-    await boot();
     const { row } = await seed([{ taskId: 9002, receipt: 'held' }]);
-    await server.app.ctx.asyncDb.write((d) => d.run(sql`delete from agent_message_recipients`));
-    await server.app.close();
-    await boot();
-    expect((await server.app.ctx.agentMessages.listHeld(9002)).map((m) => m.id)).toEqual([row.id]);
+    await asyncDb.write((d) => d.run(sql`delete from agent_message_recipients`));
+    await asyncDb.close();
+    asyncDb = await openAsyncDb(dataDir);
+    expect((await new AgentMessageStore(asyncDb).listHeld(9002)).map((m) => m.id)).toEqual([row.id]);
   });
 });

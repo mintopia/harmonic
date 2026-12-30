@@ -1,7 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { parse } from 'yaml';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { baselineConfig } from '../src/config.js';
 import { startServer, stubHarness, type TestServer } from './helpers.js';
 
@@ -79,15 +76,6 @@ describe('PATCH /api/config verification', () => {
     expect((await server.api('GET', '/api/config')).body.drive).not.toHaveProperty('continueAttempts');
   });
 
-  it('ignores the removed verify.task key (ADR-0055)', async () => {
-    const patched = await server.api('PATCH', '/api/config', {
-      verify: { epic: { preMerge: { commands: [{ command: 'npm', args: ['test'] }], critics: [] } } },
-    });
-    expect(patched.status).toBe(200);
-    expect(patched.body.verify).not.toHaveProperty('task');
-    expect(parse(readFileSync(join(server.dataDir, 'settings.yaml'), 'utf8')).global.verify?.task).toBeUndefined();
-  });
-
   it('accepts a command verifier and fills its defaults', async () => {
     const patched = await server.api('PATCH', '/api/config', {
       verify: { epic: { preMerge: { commands: [{ command: 'npm', args: ['test'] }], critics: [] } } },
@@ -121,14 +109,6 @@ describe('PATCH /api/config verification', () => {
     expect(unknownHarness.status).toBe(400);
   });
 
-  it('accepts an agent critic', async () => {
-    const patched = await server.api('PATCH', '/api/config', {
-      verify: { epic: { preMerge: { commands: [], critics: [{ name: 'Test critic', prompt: 'Review the diff.', model: 'stub-model', harness: 'claude' }] } } },
-    });
-    expect(patched.status).toBe(200);
-    expect(patched.body.verify.epic.preMerge.critics[0].model).toBe('stub-model');
-  });
-
   it('accepts a critic harness (issue #174) and round-trips it', async () => {
     const withHarness = await server.api('PATCH', '/api/config', {
       verify: { epic: { preMerge: { commands: [], critics: [{ name: 'Test critic', prompt: 'Review the diff.', model: 'gpt-6-sol', harness: 'codex' }] } } },
@@ -138,30 +118,6 @@ describe('PATCH /api/config verification', () => {
 
     const after = await server.api('GET', '/api/config');
     expect(after.body.verify.epic.preMerge.critics[0].harness).toBe('codex');
-  });
-
-  it('rejects a critic with no harness', async () => {
-    const patched = await server.api('PATCH', '/api/config', {
-      verify: { epic: { preMerge: { commands: [], critics: [{ name: 'Test critic', prompt: 'Review the diff.', model: 'claude-opus-5' }] } } },
-    });
-    expect(patched.status).toBe(400);
-    expect(patched.body.error.message).toContain('harness');
-  });
-
-  it('rejects a critic whose model is not in its harness, naming both', async () => {
-    const patched = await server.api('PATCH', '/api/config', {
-      verify: { epic: { preMerge: { commands: [], critics: [{ name: 'Test critic', prompt: 'Review the diff.', model: 'gpt-6-sol', harness: 'claude' }] } } },
-    });
-    expect(patched.status).toBe(400);
-    expect(patched.body.error.message).toContain('gpt-6-sol');
-    expect(patched.body.error.message).toContain('claude');
-  });
-
-  it('rejects an invalid critic harness (issue #174) — not one of the known harness ids', async () => {
-    const invalid = await server.api('PATCH', '/api/config', {
-      verify: { epic: { preMerge: { commands: [], critics: [{ name: 'Test critic', prompt: 'Review the diff.', model: 'claude-opus-5', harness: 'nonexistent' }] } } },
-    });
-    expect(invalid.status).toBe(400);
   });
 
   it('clears a configured command back to null', async () => {
@@ -229,6 +185,41 @@ describe('PATCH /api/config verification', () => {
     expect(patched.body.harnesses.claude.models).toContainEqual(expect.objectContaining({ id: 'claude-opus-5', contextWindow: 123_456 }));
     expect(patched.body.harnesses.claude.models).toContainEqual(expect.objectContaining({ id: 'stub-model' }));
   });
+});
+
+describe('PATCH /api/config refusals and workflow subjects', () => {
+  let server: TestServer;
+
+  beforeAll(async () => {
+    server = await startServer(stubHarness());
+  });
+  afterAll(async () => {
+    await server.close();
+  });
+
+  it('rejects a critic with no harness', async () => {
+    const patched = await server.api('PATCH', '/api/config', {
+      verify: { epic: { preMerge: { commands: [], critics: [{ name: 'Test critic', prompt: 'Review the diff.', model: 'claude-opus-5' }] } } },
+    });
+    expect(patched.status).toBe(400);
+    expect(patched.body.error.message).toContain('harness');
+  });
+
+  it('rejects a critic whose model is not in its harness, naming both', async () => {
+    const patched = await server.api('PATCH', '/api/config', {
+      verify: { epic: { preMerge: { commands: [], critics: [{ name: 'Test critic', prompt: 'Review the diff.', model: 'gpt-6-sol', harness: 'claude' }] } } },
+    });
+    expect(patched.status).toBe(400);
+    expect(patched.body.error.message).toContain('gpt-6-sol');
+    expect(patched.body.error.message).toContain('claude');
+  });
+
+  it('rejects an invalid critic harness (issue #174) — not one of the known harness ids', async () => {
+    const invalid = await server.api('PATCH', '/api/config', {
+      verify: { epic: { preMerge: { commands: [], critics: [{ name: 'Test critic', prompt: 'Review the diff.', model: 'claude-opus-5', harness: 'nonexistent' }] } } },
+    });
+    expect(invalid.status).toBe(400);
+  });
 
   it('rejects duplicate ids within a harness catalog', async () => {
     const patched = await server.api('PATCH', '/api/config', {
@@ -242,17 +233,6 @@ describe('PATCH /api/config verification', () => {
     });
 
     expect(patched.status).toBe(400);
-  });
-});
-
-describe('PATCH /api/config workflow subjects', () => {
-  let server: TestServer;
-
-  beforeEach(async () => {
-    server = await startServer(stubHarness());
-  });
-  afterEach(async () => {
-    await server.close();
   });
 
   it('refuses a ticket workflow as the Epic workflow and an Epic workflow as the ticket default', async () => {

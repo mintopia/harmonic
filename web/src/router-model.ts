@@ -1,13 +1,13 @@
+import { HARNESS_IDS } from '../../src/domain/harness.js';
 import { TASK_STATES, type TaskState, type TrackerRef } from './types.js';
 import { GLOBAL_RAIL_VIEWS, WORKSPACE_RAIL_VIEWS, type View } from './rail-model.js';
 
 export const SORT_KEYS = ['createdAt', 'updatedAt', 'priority', 'cost'] as const;
 export type SortKey = (typeof SORT_KEYS)[number];
-export const TABLE_HARNESSES = ['claude', 'codex', 'copilot', 'opencode'] as const;
 export const TABLE_PRIORITIES = ['high', 'normal', 'low'] as const;
 export interface TableFilters { state: string[]; harness: string[]; priority: string[]; search: string; sortBy: SortKey; order: 'asc' | 'desc'; }
 export const DEFAULT_TABLE_FILTERS: TableFilters = { state: [], harness: [], priority: [], search: '', sortBy: 'createdAt', order: 'desc' };
-export type RailSelection = { kind: 'none' } | { kind: 'stats' } | { kind: 'attempt'; attemptNumber: number } | { kind: 'timeline' } | { kind: 'changes' } | { kind: 'file'; path: string };
+export type RailSelection = { kind: 'none' } | { kind: 'stats' } | { kind: 'attempt'; attemptNumber: number } | { kind: 'timeline' } | { kind: 'changes' } | { kind: 'file'; path: string; repo?: string };
 export const NO_SELECTION: RailSelection = { kind: 'none' };
 export type Scope = { kind: 'global' } | { kind: 'workspace'; workspaceId: number };
 export interface Route {
@@ -36,7 +36,7 @@ function settingsOf(search: string): Route['settings'] {
 function filters(search: string): TableFilters {
   const params = new URLSearchParams(queryOf(search));
   const sort = params.get('sort');
-  return { state: csvValues(params.get('state') ?? '', TASK_STATES), harness: csvValues(params.get('harness') ?? '', TABLE_HARNESSES), priority: csvValues(params.get('priority') ?? '', TABLE_PRIORITIES), search: params.get('q') ?? '', sortBy: isSortKey(sort) ? sort : 'createdAt', order: params.get('order') === 'asc' ? 'asc' : 'desc' };
+  return { state: csvValues(params.get('state') ?? '', TASK_STATES), harness: csvValues(params.get('harness') ?? '', HARNESS_IDS), priority: csvValues(params.get('priority') ?? '', TABLE_PRIORITIES), search: params.get('q') ?? '', sortBy: isSortKey(sort) ? sort : 'createdAt', order: params.get('order') === 'asc' ? 'asc' : 'desc' };
 }
 function parseDetail(parts: string[]): Pick<Route, 'task' | 'epic' | 'conversation' | 'panel' | 'file'> {
   const [kind, rawId, panelKind, panelValue] = parts;

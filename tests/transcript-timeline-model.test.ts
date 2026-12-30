@@ -29,6 +29,15 @@ describe('transcriptLanes', () => {
     ]);
   });
 
+  it('names an Antigravity lane after the role its spawning call gave', () => {
+    const spawn = 'agy/4.1';
+    const lanes = transcriptLanes([
+      event(1, { sessionUpdate: 'tool_call', toolCallId: spawn, title: 'invoke_subagent Line Checker', _meta: { claudeCode: { toolName: 'invoke_subagent' } } }),
+      event(2, { content: { type: 'text', text: 'Reading.' }, _meta: { claudeCode: { parentToolUseId: spawn } } }),
+    ]);
+    expect(lanes.map(({ id, label }) => [id, label])).toEqual([['main', 'Main agent'], [spawn, 'Line Checker']]);
+  });
+
   it('uses a graceful fallback when the spawning call is absent and keeps unattributed events flat', () => {
     const events = [
       event(1, { content: { type: 'text', text: 'Main stream.' } }),

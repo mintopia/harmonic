@@ -97,7 +97,7 @@ export type ServerMessage =
   | { type: 'notification_created'; notification: import('./types.js').Notification }
   | { type: 'notifications_read'; ids: number[] }
   | { type: 'fs_changed'; workspaceId: number }
-  | { type: 'git_status'; workspaceId: number; entries: import('./types.js').GitStatusEntry[] }
+  | ({ type: 'git_status'; workspaceId: number } & import('./types.js').GitStatusSnapshot)
   | { type: 'conversation_event'; event: ConversationEvent }
   | { type: 'conversation_changed'; conversation: Conversation }
   | { type: 'conversation_commands'; conversationId: number; commands: AdvertisedCommand[] }

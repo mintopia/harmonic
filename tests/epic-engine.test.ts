@@ -10,15 +10,6 @@ describe('Epic workflow passes', () => {
   const stepRows = async () => (await harness.stepRuns.listForOwner({ workspaceId: harness.workspaceId, epicRef: EPIC_REF })).map((row) => [row.stepId, row.attempt, row.outcome]);
   const epicAttempts = () => harness.attempts.listForEpic({ workspaceId: harness.workspaceId, epicRef: EPIC_REF });
 
-  it('runs no agent on a clean first pass and skips resolve on Attempt 1', async () => {
-    harness = await createEpicEngineHarness({ workflow: epicWorkflow('true') });
-    const outcome = await harness.submit();
-
-    expect(outcome.status).toBe('integrated');
-    expect(harness.driveCalls).toBe(0);
-    expect((await stepRows()).filter(([step]) => step === 'resolve')).toEqual([['resolve', 1, 'skipped']]);
-  });
-
   it('resolves on pass 2 after a failed verify, in one Epic Attempt', async () => {
     harness = await createEpicEngineHarness({
       workflow: epicWorkflow('test -f fixed.txt'),

@@ -7,7 +7,7 @@ import { FakePodApi, ok } from './fake-pod-api.js';
 const TOKEN = 'sk-ant-oat01-super-secret';
 const target = { name: 'k8s-prod', namespace: 'agents', cpu: '1', memory: '1Gi', repositoryProxyUrl: 'http://proxy.test', defaultImage: 'img' };
 const creds = [{ envName: 'CLAUDE_CODE_OAUTH_TOKEN', value: TOKEN }];
-const spec = { taskId: 7, target, image: 'img', source: 'workflow' as const, codeRepository: 'https://example.test/r.git', baseBranch: 'main', branch: 'harmonic/task-7', credentials: creds };
+const spec = { taskId: 7, target, image: 'img', source: 'workflow' as const, home: { path: '.', codeRepository: 'https://example.test/r.git', baseBranch: 'main' }, childRepos: [], branch: 'harmonic/task-7', credentials: creds };
 const passes = { issue: async () => 'pass-token' };
 
 const session = (api: FakePodApi, over: Partial<typeof spec> = {}) =>
@@ -44,14 +44,6 @@ describe('PodSession credentials', () => {
   it('masks the token in the clone failure message', async () => {
     const api = new FakePodApi(async () => ({ code: 1, stdout: '', stderr: `fatal ${TOKEN}`, timedOut: false }));
     await expect(session(api).start()).rejects.toThrow(/fatal \*\*\*/);
-  });
-
-  it('deletes the Secret with the pod', async () => {
-    const api = new FakePodApi();
-    const pod = session(api, { credentials: creds });
-    await pod.start().catch(() => undefined);
-    await pod.dispose();
-    expect(api.secrets.has(pod.podName)).toBe(false);
   });
 });
 

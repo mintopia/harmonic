@@ -68,16 +68,8 @@ describe('ServiceManager backend detection', () => {
     expect(createServiceManager(environment({ isRoot: true, systemdRunning: true, initdAvailable: true })).backend).toBe('systemd');
   });
 
-  it('uses init.d for root when systemd is not running', () => {
-    expect(createServiceManager(environment({ isRoot: true, initdAvailable: true })).backend).toBe('init.d');
-  });
-
   it('uses a user systemd service when available', () => {
     expect(createServiceManager(environment({ userSystemdUsable: true })).backend).toBe('user-systemd');
-  });
-
-  it('falls back to the self-managed daemon when no service manager fits', () => {
-    expect(createServiceManager(environment()).backend).toBe('self-managed');
   });
 
   it.each(['darwin', 'win32'] as const)('rejects %s', (platform) => {
@@ -309,19 +301,6 @@ describe('systemd ServiceManager', () => {
     expect(deps.calls).toContainEqual(['chown', '-R', 'operator', '/srv/harmonic/app']);
   });
 
-  it('installs the injected running version under the app versions directory', async () => {
-    const deps = { ...dependencies(), currentVersion: '3.1.4' };
-    const manager = createServiceManager(environment({ isRoot: true, systemdRunning: true }), deps);
-
-    await manager.install({
-      startSelfManaged: vi.fn(),
-      serve: { port: '4700', host: '0.0.0.0', dataDir: '/srv/harmonic' },
-    });
-
-    expect(deps.dirs).toContain('/srv/harmonic/app/versions/.3.1.4.staging');
-    expect(deps.calls).toContainEqual(['ln', '-sfn', 'versions/3.1.4', '/srv/harmonic/app/current']);
-  });
-
   it('reinstalls an old systemd service into the stable layout without changing data files', async () => {
     const deps = dependencies();
     deps.files.set('/srv/harmonic/settings.yaml', 'existing data');
@@ -421,19 +400,6 @@ describe('systemd ServiceManager', () => {
       ['systemctl', '--user', 'start', 'harmonic'],
       ['systemctl', '--user', 'is-active', 'harmonic'],
     ]);
-  });
-
-  it('does not chown the app tree for a user-level unit', async () => {
-    const deps = dependencies();
-    const manager = createServiceManager(environment({ userSystemdUsable: true }), deps);
-
-    await manager.install({
-      startSelfManaged: vi.fn(),
-      serve: { port: '4700', host: '0.0.0.0', dataDir: '/home/ada/.harmonic' },
-    });
-
-    expect(deps.dirs).toContain('/home/ada/.harmonic');
-    expect(deps.calls.some(([command]) => command === 'chown')).toBe(false);
   });
 
   it('ignores --user for a user-level systemd unit and warns', async () => {

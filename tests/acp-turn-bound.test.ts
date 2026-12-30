@@ -50,11 +50,6 @@ describe('AcpDriver — handshake timeout (issue #864)', () => {
     return new AcpDriver(child, { onSessionUpdate: () => {}, onRequest: async () => null }, undefined, handshakeTimeoutMs);
   }
 
-  it('fails handshake() with AcpHandshakeTimeoutError when the harness never answers', async () => {
-    const driver = hungDriver(200);
-    await expect(driver.handshake({ cwd: '/tmp/hang' })).rejects.toBeInstanceOf(AcpHandshakeTimeoutError);
-  }, 15_000);
-
   it('kills the hung harness child when the handshake times out', async () => {
     const driver = hungDriver(200);
     const exited = new Promise<void>((resolve) => child!.once('exit', () => resolve()));

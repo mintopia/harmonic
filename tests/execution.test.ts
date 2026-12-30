@@ -272,50 +272,6 @@ describe('run execution over ACP (direct mode)', () => {
     }
   });
 
-  it('does not persist session-update echoes from model pinning', async () => {
-    const copilotServer = await startServer(stubHarness('copilot'));
-    const setModelEcho = async (srv: TestServer, harness: string, model: string) => {
-      const created = await srv.api('POST', '/api/tasks', {
-        harness,
-        model,
-        prompt: scenario({ echoSetModel: true }),
-      });
-      const started = await srv.api('POST', `/api/tasks/${created.body.id}/run`);
-      await waitFor(
-        async () => (await srv.api('GET', `/api/tasks/${created.body.id}`)).body.state === 'done',
-      );
-      const events = await srv.api('GET', `/api/attempts/${started.body.id}/events`);
-      return events.body.events.find((e: any) => e.type === 'session_update') ?? null;
-    };
-    try {
-      expect(await setModelEcho(copilotServer, 'copilot', 'claude-haiku-4.5')).toBeNull();
-      expect(await setModelEcho(copilotServer, 'copilot', 'auto')).toBeNull();
-      expect(await setModelEcho(server, 'claude', 'claude-sonnet-5')).toBeNull();
-    } finally {
-      await copilotServer.close();
-    }
-  });
-
-  it('an unauthenticated copilot spawn fails the run with a legible reason', async () => {
-    const overrides = stubHarness('copilot') as any;
-    overrides.harnesses.copilot.env = {
-      STUB_SESSION_NEW_ERROR: JSON.stringify({ code: -32000, message: 'Authentication required' }),
-    };
-    const copilotServer = await startServer(overrides);
-    try {
-      const created = await copilotServer.api('POST', '/api/tasks', { harness: 'copilot', prompt: 'hi' });
-      await copilotServer.api('POST', `/api/tasks/${created.body.id}/run`);
-      await waitFor(
-        async () => (await copilotServer.api('GET', `/api/tasks/${created.body.id}`)).body.state === 'escalated',
-      );
-      const run = (await copilotServer.api('GET', `/api/tasks/${created.body.id}/attempts/current`)).body;
-      expect(run.state).toBe('failed');
-      expect(run.reason).toContain('Authentication required');
-    } finally {
-      await copilotServer.close();
-    }
-  });
-
   it('run rejects tasks that are not ready', async () => {
     const draft = await server.api('POST', '/api/tasks', { prompt: 'p', state: 'draft' });
     expect((await server.api('POST', `/api/tasks/${draft.body.id}/run`)).status).toBe(409);
@@ -325,7 +281,6 @@ describe('run execution over ACP (direct mode)', () => {
 describe('direct Work Context occupancy (ADR-0001)', () => {
   let server: TestServer;
   const workingDirA = mkdtempSync(join(tmpdir(), 'harmonic-context-a-'));
-  const workingDirC = mkdtempSync(join(tmpdir(), 'harmonic-context-c-'));
 
   beforeAll(async () => {
     server = await startServer(stubHarness());
@@ -337,7 +292,7 @@ describe('direct Work Context occupancy (ADR-0001)', () => {
     await server.close();
   });
 
-  it('attaches a second Run to an already-working direct context (201), not blocked — the operator\'s accepted risk (#369)', async () => {
+  it('refuses a manual start into a busy direct context and leaves the Task ready (#1061)', async () => {
     const createdA = await server.api('POST', '/api/tasks', {
       prompt: scenario({ exit: 'hang' }),
       workingDir: workingDirA,
@@ -355,21 +310,12 @@ describe('direct Work Context occupancy (ADR-0001)', () => {
     expect(createdB.status).toBe(201);
     const taskBId = createdB.body.id;
     const startedB = await server.api('POST', `/api/tasks/${taskBId}/run`);
-    expect(startedB.status).toBe(201);
+    expect(startedB.status).toBe(409);
+    expect(startedB.body.error.message).toContain(`Work Context held by task ${taskAId} (working)`);
+    expect((await server.api('GET', `/api/tasks/${taskBId}`)).body.state).toBe('ready');
 
     const runsB = await server.api('GET', `/api/tasks/${taskBId}/attempts`);
-    expect(runsB.body.attempts).toHaveLength(1);
-  });
-
-  it('does not block a different Work Context while A is still working (control)', async () => {
-    const createdC = await server.api('POST', '/api/tasks', {
-      prompt: scenario({ exit: 'hang' }),
-      workingDir: workingDirC,
-    });
-    expect(createdC.status).toBe(201);
-    const startedC = await server.api('POST', `/api/tasks/${createdC.body.id}/run`);
-    expect(startedC.status).toBe(201);
-    await waitFor(async () => (await server.api('GET', `/api/tasks/${createdC.body.id}`)).body.state === 'working');
+    expect(runsB.body.attempts).toHaveLength(0);
   });
 });
 

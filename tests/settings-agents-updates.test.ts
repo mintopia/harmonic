@@ -50,6 +50,15 @@ describe('HarnessesSection table', () => {
     expect(host.querySelector('#harness-editor-claude')).toBeNull();
   });
 
+  it('names each Harness in the table and on its card', async () => {
+    const config = { harnesses: { opencode: harness('opencode', 1) } } as never as import('../web/src/types.js').AppConfig;
+    const host = await mountComponent(
+      createElement(HarnessesSection, { config, baseline: config, fieldErrors: { 'harnesses.opencode.command': 'Required' }, permissionModes: {}, onChange: () => {} }),
+    );
+    expect(host.querySelector('tbody td')!.textContent).toBe('OpenCode');
+    expect(host.querySelector('#harness-editor-opencode summary .font-semibold')!.textContent).toBe('OpenCode');
+  });
+
   it('opens the editor of a harness with field errors', async () => {
     const host = await mountComponent(
       createElement(HarnessesSection, { config: baselineConfig(), baseline: baselineConfig(), fieldErrors: { 'harnesses.claude.command': 'Required' }, permissionModes: {}, onChange: () => {} }),

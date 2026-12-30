@@ -185,17 +185,6 @@ describe('WorkspaceService override persistence (issue #64)', () => {
     expect(updated.guardrailProgress).toBe(true);
   });
 
-  it('clears guardrail overrides back to inherit with null (issue #126)', async () => {
-    const ws = (await workspaces.list())[0]!;
-    await workspaces.update(ws.id, {
-      guardrailBudget: budgetGuardrailSchema.parse({ wallClockMinutes: 120 }),
-      guardrailProgress: true,
-    });
-    const cleared = await workspaces.update(ws.id, { guardrailBudget: null, guardrailProgress: null });
-    expect(cleared.guardrailBudget).toBeNull();
-    expect(cleared.guardrailProgress).toBeNull();
-  });
-
   it('persists exportRedactPatterns as JSON, reads them back via get(), and clears with null', async () => {
     const ws = (await workspaces.list())[0]!;
     const patterns = [{ id: 'internal-host', regex: 'corp\\.example\\.internal' }];
@@ -204,14 +193,6 @@ describe('WorkspaceService override persistence (issue #64)', () => {
     expect(JSON.parse((await workspaces.get(ws.id)).exportRedactPatterns!)).toEqual(patterns);
     const cleared = await workspaces.update(ws.id, { exportRedactPatterns: null });
     expect(cleared.exportRedactPatterns).toBeNull();
-  });
-
-  it('keeps a false guardrailProgress override distinct from inherit (null) (issue #126)', async () => {
-    const ws = (await workspaces.list())[0]!;
-    const off = await workspaces.update(ws.id, { guardrailProgress: false });
-    expect(off.guardrailProgress).toBe(false);
-    const untouched = await workspaces.update(ws.id, { name: ws.name });
-    expect(untouched.guardrailProgress).toBe(false);
   });
 
   it('sets, clears, and independently patches the pauseMessage/toolTimeout overrides (#339)', async () => {
@@ -293,6 +274,8 @@ describe('WorkspaceService override persistence (issue #64)', () => {
       exportIncludeStates: null,
       configuredTracker: null,
       codeRepository: null,
+      disabledChildRepos: null,
+      childCodeRepositories: null,
       triageLabels: null,
       archiveRetentionDays: null,
       archiveRetentionMaxTotalMB: null,

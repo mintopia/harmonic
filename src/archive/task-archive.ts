@@ -2,9 +2,10 @@ import type { TrackerRef } from '../tracker/adapter.js';
 import { createWriteStream, type WriteStream } from 'node:fs';
 import { access, appendFile, copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
-import { basename, dirname, join, resolve, sep } from 'node:path';
-import type { TaskRow } from '../db/schema.js';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { HOME_REPO_PATH, type AttemptRepoDiff, type TaskRow } from '../db/schema.js';
 import { logger } from '../logger.js';
+import { adapterFor } from '../execution/harness/registry.js';
 import { yieldToEventLoop } from '../reliability/yield.js';
 import { PROMPT_INDEX_FILE, PROMPT_SEPARATOR, parsePromptSpans, promptSpanLine, readPromptSegments, type PromptSpan } from './prompt-spans.js';
 import type { VerificationOutputLog } from '../verification/command-verifier.js';
@@ -155,6 +156,11 @@ class AppendFile {
   }
 }
 
+function archivedName(harness: string, transcriptPath: string): string {
+  const layout = adapterFor(harness).transcript?.archive;
+  return layout ? relative(layout.root(transcriptPath), transcriptPath) : basename(transcriptPath);
+}
+
 export class TaskArchive {
   private readonly ensuring = new Map<string, Promise<string>>();
   private readonly manifestWrites = new Map<string, Promise<void>>();
@@ -193,6 +199,29 @@ export class TaskArchive {
         await appendFile(join(dir, 'operator-inputs.jsonl'), `${line}\n`);
       } catch (err) {
         warn('archive: operator input record failed', err, { taskId: task.id, action: input.action });
+      }
+    });
+  }
+
+  recordRepoDiffs(task: TaskRow, attemptNumber: number, repos: readonly AttemptRepoDiff[], diffOf: (repo: AttemptRepoDiff) => Promise<string>): Promise<void> {
+    return this.enqueue(task.id, async () => {
+      try {
+        const dir = join(await this.ensure(task), 'attempts', String(attemptNumber));
+        await rm(join(dir, 'repos'), { recursive: true, force: true });
+        await mkdir(join(dir, 'repos'), { recursive: true });
+        const recorded: (AttemptRepoDiff & { diff: string | null })[] = [];
+        for (const [index, repo] of repos.entries()) {
+          const text = await diffOf(repo).catch((err: unknown) => {
+            warn('archive: repo diff read failed', err, { taskId: task.id, repo: repo.path });
+            return '';
+          });
+          const diff = text === '' ? null : `repos/${index}-${repo.path === HOME_REPO_PATH ? 'home-repo' : safeSegment(repo.path)}.diff`;
+          if (diff) await writeFile(join(dir, diff), `${text}\n`);
+          recorded.push({ ...repo, diff });
+        }
+        await writeFile(join(dir, 'repos.json'), `${JSON.stringify(recorded, null, 2)}\n`);
+      } catch (err) {
+        warn('archive: repo diffs record failed', err, { taskId: task.id, attemptNumber });
       }
     });
   }
@@ -546,12 +575,13 @@ export class TaskArchive {
     attemptNumber: number,
     kind: 'implementation' | 'verification',
     nativePath: string | null,
+    harness: string,
   ): Promise<string | null> {
     try {
       const root = await this.existingOwnerDir(owner);
       if (!root) return null;
       const attemptDir = join(root, 'attempts', String(attemptNumber), kind);
-      const name = nativePath ? basename(nativePath) : null;
+      const name = nativePath ? archivedName(harness, nativePath) : null;
       if (kind === 'implementation') {
         const natives = [join(attemptDir, 'native')];
         const stepsDir = join(root, 'attempts', String(attemptNumber), 'steps');
@@ -672,6 +702,21 @@ export class TaskArchive {
     try {
       const native = join(await dir(), 'native');
       await mkdir(native, { recursive: true });
+      const layout = adapterFor(harness).transcript?.archive;
+      if (layout) {
+        const root = layout.root(transcriptPath);
+        for (const file of await layout.files(transcriptPath)) {
+          const target = join(native, relative(root, file));
+          try {
+            await mkdir(dirname(target), { recursive: true });
+            await copyFile(file, target);
+          } catch (err) {
+            warn('archive: native file copy failed', err, { ...fields, harness, file });
+          }
+          await yieldToEventLoop();
+        }
+        return;
+      }
       await copyFile(transcriptPath, join(native, basename(transcriptPath)));
       const subagents = join(dirname(transcriptPath), basename(transcriptPath, '.jsonl'), 'subagents');
       let entries: string[] = [];

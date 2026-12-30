@@ -28,22 +28,30 @@ export function stepTarget(step: Pick<WorkflowStepRun, 'outputs'>, execution: Pi
   return step.outputs.checkpoint ? { kind: 'k8s', name: execution.target } : { kind: 'local' };
 }
 
-export interface CheckpointView {
+interface CheckpointBase {
   branch: string;
-  sha: string | null;
-  forced: boolean;
-  noChanges: boolean;
-  files: number | null;
+  repoPath: string | null;
 }
 
-export function checkpointView(step: Pick<WorkflowStepRun, 'outputs'>): CheckpointView | null {
-  const checkpoint: StepCheckpoint | undefined = step.outputs.checkpoint;
-  if (!checkpoint) return null;
+export type CheckpointView =
+  | (CheckpointBase & { status: 'pushed'; sha: string | null; forced: boolean; noChanges: boolean; files: number | null })
+  | (CheckpointBase & { status: 'failed'; error: string });
+
+function toView(branch: string, repoPath: string | null, c: Pick<StepCheckpoint, 'sha' | 'forced' | 'unchanged' | 'files' | 'error'>): CheckpointView {
+  if (c.error !== undefined) return { status: 'failed', branch, repoPath, error: c.error };
   return {
-    branch: checkpoint.branch,
-    sha: checkpoint.sha === null ? null : checkpoint.sha.slice(0, 7),
-    forced: checkpoint.forced,
-    noChanges: !checkpoint.forced && checkpoint.unchanged === true,
-    files: checkpoint.files ?? null,
+    status: 'pushed',
+    branch,
+    repoPath,
+    sha: c.sha === null ? null : c.sha.slice(0, 7),
+    forced: c.forced,
+    noChanges: !c.forced && c.unchanged === true,
+    files: c.files ?? null,
   };
+}
+
+export function checkpointViews(step: Pick<WorkflowStepRun, 'outputs'>): CheckpointView[] {
+  const checkpoint: StepCheckpoint | undefined = step.outputs.checkpoint;
+  if (!checkpoint) return [];
+  return [toView(checkpoint.branch, null, checkpoint), ...(checkpoint.childRepos ?? []).map((child) => toView(checkpoint.branch, child.path, child))];
 }

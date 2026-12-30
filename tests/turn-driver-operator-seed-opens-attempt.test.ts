@@ -1,7 +1,7 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { trackerRef } from '../src/tracker/adapter.js';
 import { type AppConfig, type DeepPartial } from '../src/config.js';
-import { startServer, stubHarness, type TestServer, waitFor, withArchivedPrompt } from './helpers.js';
+import { cancelRunningTasks, startServer, stubHarness, type TestServer, waitFor, withArchivedPrompt } from './helpers.js';
 import type { ActiveRuns } from '../src/execution/active-runs.js';
 
 /**
@@ -29,6 +29,7 @@ describe('operator seed on an Attempt that opens with a warm, opportunistically-
     };
     server = await startServer(overrides);
   });
+  afterEach(() => cancelRunningTasks(server));
   afterAll(async () => {
     await server.close();
   });

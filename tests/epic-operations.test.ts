@@ -76,7 +76,10 @@ describe('Epic operation timeout', () => {
 
   const submitWithTwoConflictTurns = async (operationTimeoutMs?: number) => {
     const escalate = vi.fn();
+    let markStarted = (): void => undefined;
+    const started = new Promise<void>((resolve) => { markStarted = resolve; });
     const runWorkflow: EpicRunWorkflow = async () => {
+      markStarted();
       await new Promise((resolve) => setTimeout(resolve, 2 * RESOLVE_TURN_TIMEOUT_MS + 60_000));
       return { kind: 'integrated', mergeOid: 'merged-oid' };
     };
@@ -89,6 +92,7 @@ describe('Epic operation timeout', () => {
       ...(operationTimeoutMs !== undefined ? { operationTimeoutMs } : {}),
     });
     const submitted = coord.submit({ ref: trackerRef(42), members: ['completed'] });
+    await started;
     await vi.advanceTimersByTimeAsync(3 * RESOLVE_TURN_TIMEOUT_MS);
     return { out: await submitted, escalate };
   };

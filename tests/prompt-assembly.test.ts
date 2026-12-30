@@ -6,18 +6,13 @@ import {
   composeAttemptPrompt,
   composePauseMessage,
   composePeerContext,
-  peerFrame,
   renderConflictPrompt,
   renderEpicRefreshPrompt,
   type AttemptPromptInput,
-  type PeerEntry,
 } from '../src/execution/prompt-assembly.js';
 import { renderPrompt } from '../src/execution/prompt-template.js';
 
 const defaults = (): EnginePrompts => bundledEnginePrompts();
-
-const peerSection = (held: readonly PeerEntry[], prompts: EnginePrompts): string =>
-  composePeerContext(held, prompts).replace(`\n\n${renderPrompt('peerLine', prompts)}`, '');
 
 const OPERATOR = '## Operator message\n\nfocus on X';
 const HEAL =
@@ -56,10 +51,6 @@ describe('composeAttemptPrompt', () => {
 
   it('a fresh Session replaces the opening with the prior-session context', () => {
     expect(composeAttemptPrompt(input({ seed: 'focus on X', freshSessionContext: 'PRIOR' }), defaults())).toBe(`PRIOR\n\n${OPERATOR}`);
-  });
-
-  it('a fresh Session without prior context keeps the opening', () => {
-    expect(composeAttemptPrompt(input({ seed: 'focus on X', freshSessionContext: null }), defaults())).toBe(`OPEN\n\n${OPERATOR}`);
   });
 
   it('self-heal follows the opening, and an operator seed follows self-heal', () => {
@@ -114,31 +105,27 @@ describe('peer context', () => {
   it('sends only the peer line when nothing is held', () => {
     expect(composePeerContext([], defaults())).toBe(PEER_LINE);
   });
-
-  it('never re-expands braces in peer text', () => {
-    expect(peerSection([{ taskId: 1, harness: 'claude', text: 'literal {messages} {text}' }], defaults())).toContain('literal {messages} {text}');
-    expect(peerFrame({ id: 1, harness: 'claude' }, '$& {taskId}', defaults())).toBe('Message from Task #1 (Claude):\n\n$& {taskId}');
-  });
 });
 
 describe('resolver prompts', () => {
   it('renderConflictPrompt expands includes, then fills merge placeholders', () => {
     const out = renderConflictPrompt(
       'Turn {turn}: {taskBranch} into {baseBranch} at {baseDir}\n{paths}\n${{ prompts.conflictResolution }}',
-      { ...defaults(), conflictResolution: 'NOTE {baseDir}' },
-      { turn: 2, baseBranch: 'develop', taskBranch: 'task/1', unmergedPaths: ['a.ts', 'b.ts'], baseDir: '/w' },
+      { ...defaults(), conflictResolution: 'NOTE {baseDir} of {repoDir}' },
+      { turn: 2, baseBranch: 'develop', taskBranch: 'task/1', unmergedPaths: ['a.ts', 'b.ts'], baseDir: '/w', repoDir: '/home/services/api' },
     );
-    expect(out).toBe('Turn 2: task/1 into develop at /w\n- a.ts\n- b.ts\nNOTE /w');
+    expect(out).toBe('Turn 2: task/1 into develop at /w\n- a.ts\n- b.ts\nNOTE /w of /home/services/api');
   });
 
   it('renderEpicRefreshPrompt maps the refresh context onto the merge placeholders', () => {
-    const out = renderEpicRefreshPrompt('{defaultBranch}|{branch}|{detail}|{baseDir}|{baseBranch}|{taskBranch}', defaults(), {
+    const out = renderEpicRefreshPrompt('{defaultBranch}|{branch}|{detail}|{baseDir}|{repoDir}|{baseBranch}|{taskBranch}', defaults(), {
       defaultBranch: 'develop',
       branch: 'epic/3',
       detail: 'D',
       worktreePath: '/wt',
+      repoDir: '/home',
     });
-    expect(out).toBe('develop|epic/3|D|/wt|epic/3|develop');
+    expect(out).toBe('develop|epic/3|D|/wt|/home|epic/3|develop');
   });
 });
 

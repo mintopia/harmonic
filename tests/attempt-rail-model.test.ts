@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { changedFilesFromNumstat, currentAttemptId, attemptDisplay } from '../web/src/attempt-rail-model.js';
+import { changeSetOf, changeTotals, changedFilesFromNumstat, currentAttemptId, attemptDisplay, diffSections, fileSelected, unchangedLabel } from '../web/src/attempt-rail-model.js';
 import type { AttemptSummary, StepRun } from '../web/src/types.js';
 
 function run(over: Partial<AttemptSummary> = {}): AttemptSummary {
   return {
-    pullRequestUrl: null,
+    pullRequestUrl: null, pullRequests: [],
     id: 1,
     taskId: 7,
     number: 1,
@@ -55,14 +55,6 @@ describe('attemptDisplay', () => {
       dot: 'neutral',
       pulse: false,
     });
-  });
-
-  it('never reads a running run as anything but live work — there is no parked human gate', () => {
-    for (const stepId of ['rebase', 'implement', 'verify', 'review']) {
-      const steps = [step({ stepId, state: 'running' })];
-      expect(attemptDisplay(run({ state: 'running' }), steps).pulse).toBe(true);
-      expect(attemptDisplay(run({ state: 'running' }), steps).dot).toBe('running');
-    }
   });
 
   it('carries the running step id as the word on a pulsing amber dot for in-flight work', () => {
@@ -154,6 +146,71 @@ describe('changedFilesFromNumstat real git output', () => {
       'src/sub/h.ts',
       'tab\tname.ts',
       'é.ts',
+    ]);
+  });
+});
+
+describe('changeSetOf (ADR-0060 grouped changes)', () => {
+  const home = { path: '.', baseBranch: 'main', stat: '3\t1\tsrc/a.ts\n2\t0\tREADME.md' };
+  const api = { path: 'services/api', baseBranch: 'develop', stat: '5\t5\tsrc/a.ts' };
+
+  it('is a single ungrouped list when the Task has no Child Repos', () => {
+    const set = changeSetOf(null, '1\t2\tsrc/x.ts');
+    expect(set).toEqual({ kind: 'single', files: [{ path: 'src/x.ts', kind: 'M', additions: 1, deletions: 2 }] });
+  });
+
+  it('groups changed repos in server order, naming the Home Repo and Child Repos', () => {
+    const set = changeSetOf([home, api], null);
+    expect(set.kind).toBe('grouped');
+    if (set.kind !== 'grouped') return;
+    expect(set.groups.map((g) => [g.repo, g.name, g.baseBranch, g.files.length, g.unreadable])).toEqual([
+      ['.', 'Home Repo', 'main', 2, false],
+      ['services/api', 'services/api', 'develop', 1, false],
+    ]);
+    expect(set.unchanged).toBe(0);
+  });
+
+  it('counts empty-stat repos as unchanged and drops them from the groups', () => {
+    const set = changeSetOf([home, { path: 'a', baseBranch: null, stat: '' }, { path: 'b', baseBranch: null, stat: '' }], null);
+    if (set.kind !== 'grouped') throw new Error('expected grouped');
+    expect(set.groups.map((g) => g.repo)).toEqual(['.']);
+    expect(set.unchanged).toBe(2);
+  });
+
+  it('keeps an unreadable repo as a group and never counts it as unchanged', () => {
+    const set = changeSetOf([{ path: 'svc', baseBranch: 'main', stat: null }], null);
+    if (set.kind !== 'grouped') throw new Error('expected grouped');
+    expect(set.groups).toEqual([{ repo: 'svc', name: 'svc', baseBranch: 'main', files: [], unreadable: true }]);
+    expect(set.unchanged).toBe(0);
+  });
+
+  it('totals every repo, including same-path files', () => {
+    expect(changeTotals(changeSetOf([home, api], null))).toEqual({ files: 3, additions: 10, deletions: 6 });
+    expect(changeTotals(changeSetOf(null, '1\t2\tx'))).toEqual({ files: 1, additions: 1, deletions: 2 });
+  });
+
+  it('words the unchanged count in the singular and plural', () => {
+    expect(unchangedLabel(1)).toBe('1 repo unchanged');
+    expect(unchangedLabel(5)).toBe('5 repos unchanged');
+  });
+
+  it('matches a selection on repo and path, defaulting to the Home Repo', () => {
+    expect(fileSelected({ path: 'src/a.ts', repo: 'services/api' }, 'services/api', 'src/a.ts')).toBe(true);
+    expect(fileSelected({ path: 'src/a.ts', repo: 'services/api' }, '.', 'src/a.ts')).toBe(false);
+    expect(fileSelected({ path: 'src/a.ts' }, '.', 'src/a.ts')).toBe(true);
+    expect(fileSelected(null, '.', 'src/a.ts')).toBe(false);
+  });
+
+  it('sections diff files by repo in model order, hiding repos without files', () => {
+    const set = changeSetOf([home, api, { path: 'z', baseBranch: null, stat: '' }], null);
+    const files = [
+      { repo: 'services/api', path: 'src/a.ts' },
+      { repo: '.', path: 'src/a.ts' },
+    ];
+    const sections = diffSections(set, files);
+    expect(sections.map((s) => [s.repo, s.files.map((f) => f.path)])).toEqual([
+      ['.', ['src/a.ts']],
+      ['services/api', ['src/a.ts']],
     ]);
   });
 });

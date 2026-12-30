@@ -50,6 +50,25 @@ describe('harness-adapter', () => {
       expect(adapterFor('codex').sessionModelId).toBeUndefined();
     });
 
+    it('Antigravity pins its model on new and loaded Sessions and advertises no permission mode', () => {
+      const adapter = adapterFor('antigravity');
+      expect(adapter.sessionModelId?.('gemini-4-neon-high')).toBe('gemini-4-neon-high');
+      expect(adapter.sessionModelId?.('claude-opus-5-5-low')).toBe('claude-opus-5-5-low');
+      expect(adapter).toMatchObject({ commandPrefix: '/', requiresUnattendedPermissionMode: false });
+      expect(adapter.permissionModes).toBeUndefined();
+      expect(adapter.defaultPermissionMode).toBeUndefined();
+      expect(adapter.unattendedPermissionMode(['default', 'auto'], 'auto')).toBeUndefined();
+      expect(adapter.spawnEnv(spawnInput('gemini-4-neon-high'))).toEqual({ AGY_CLI_DISABLE_AUTO_UPDATE: 'true' });
+    });
+
+    it('Antigravity adds the skip-permissions flag only to unattended spawns', () => {
+      const adapter = adapterFor('antigravity');
+      expect(adapter.spawnArgs?.({ ...spawnInput('gemini-4-neon-high'), unattended: true })).toEqual(['--dangerously-skip-permissions']);
+      expect(adapter.spawnArgs?.({ ...spawnInput('gemini-4-neon-high'), unattended: false })).toEqual([]);
+      expect(adapter.spawnArgs?.(spawnInput('gemini-4-neon-high'))).toEqual([]);
+      for (const other of ['claude', 'codex', 'copilot', 'opencode']) expect(adapterFor(other).spawnArgs).toBeUndefined();
+    });
+
     it('OpenCode relies on its ACP permission defaults and generic ACP usage collection', () => {
       const adapter = adapterFor('opencode');
       expect(adapter).toMatchObject({ commandPrefix: '/', transcript: null, requiresUnattendedPermissionMode: false });
@@ -167,7 +186,7 @@ describe('harness-adapter', () => {
       expect(env).not.toHaveProperty('COPILOT_OTEL_FILE_EXPORTER_PATH');
     });
 
-    it.each(['claude', 'codex', 'copilot', 'opencode'])(
+    it.each(['claude', 'codex', 'copilot', 'opencode', 'antigravity'])(
       '%s registers the MCP server over ACP with the Attempt Key bearer header',
       (harness) => {
         expect(adapterFor(harness).mcpServers({ url: 'http://127.0.0.1:1/mcp', token: 'rk' })).toEqual([

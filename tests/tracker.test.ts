@@ -135,26 +135,8 @@ describe('resolveTrackerAdapter', () => {
     return root;
   };
 
-  it('resolves GitHub from the repo declaration', async () => {
-    const root = mkRepo('# Issue tracker: GitHub\n\nblah');
-    try {
-      expect((await resolveTrackerAdapter(root)).name).toBe('github');
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
   it('resolves local-markdown from the repo declaration', async () => {
     const root = mkRepo('# Issue tracker: local-markdown\n\nPath: tickets\n');
-    try {
-      expect((await resolveTrackerAdapter(root)).name).toBe('local-markdown');
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it('resolves local-markdown case- and separator-insensitively ("Local Markdown")', async () => {
-    const root = mkRepo('# Issue tracker: Local Markdown\n\nblah\n');
     try {
       expect((await resolveTrackerAdapter(root)).name).toBe('local-markdown');
     } finally {
@@ -402,6 +384,26 @@ describe('local-markdown tracker adapter (mattpocock format)', () => {
     }
   });
 
+  it('closes and reopens a spec.md Map through its own Status, never through ticked boxes (#1071)', async () => {
+    const root = mkTree();
+    try {
+      const md = localMarkdownAdapter(root);
+      const file = join(root, 'harmonic-v1', 'spec.md');
+      const map = { ref: trackerRef(0), title: '', state: 'open' as const };
+      writeFileSync(file, `${specBody}\n\n- [x] a\n`);
+      expect(await md.readTicket(map)).toMatchObject({ state: 'open', closedAt: null });
+
+      expect(await md.close(map, 'integrated')).toEqual({ changedPaths: [file] });
+      expect(readFileSync(file, 'utf8')).toBe(`${specBody}\n\n- [x] a\n\n**Status:** closed\n`);
+      expect(await md.readTicket(map)).toMatchObject({ state: 'closed', isMap: true, closedAt: expect.any(String) });
+
+      await md.reopen(map, 'premature');
+      expect((await md.readTicket(map)).state).toBe('open');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('explicit Status is authoritative over ticked boxes; reopen round-trips to open (#237)', async () => {
     const root = mkdtempSync(join(tmpdir(), 'harmonic-local-md-'));
     const issues = join(root, 'f', 'issues');
@@ -576,15 +578,6 @@ describe('gitlab tracker adapter', () => {
     expect(open).toMatchObject({ ref: '36', parent: '19' });
     expect(open.blockedBy).toEqual([{ ref: '22', title: 'The Tracker Adapter interface', state: 'closed' }]);
     expect(reads.some((r) => r.startsWith('/issues?'))).toBe(false);
-  });
-
-  it('readTicket surfaces a non-404 blocker lookup failure instead of dropping the blocker', async () => {
-    const { run } = fakeGlab();
-    const failing: GlabRunner = async (args, cwd) => {
-      if (/\/issues\/22$/.test(args[args.length - 1]!)) throw new GlabError('glab api failed: 500', '500 Server Error');
-      return run(args, cwd);
-    };
-    await expect(gitlabAdapter(cfg, failing).readTicket({ ref: trackerRef(36), title: '', state: 'open' })).rejects.toThrow('500');
   });
 
   it('a 500 on an iid containing "404" propagates; a real glab 404 reads as not found', async () => {

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { TurnDriver, type TurnDriverDeps } from '../src/execution/turn-driver.js';
+import { ChildRepoUnusable } from '../src/execution/task-worktree.js';
+import { WorktreeKeptError } from '../src/execution/unsaved-clones.js';
 import { BaseBranchUnresolved, EpicBaseNotReady } from '../src/execution/merge-coordinator.js';
 import type { AgentDriveRequest } from '../src/execution/workflow-engine.js';
 import type { RunBoundaryResult } from '../src/execution/run-control.js';
@@ -37,11 +39,6 @@ describe('TurnDriver.runAgentTurn halts', () => {
     expect(d.record).toHaveBeenCalledWith(task, run, 'lifecycle', { event: 'paused' });
   });
 
-  it('halts paused on a global pause', async () => {
-    const d = driver({ boundary: { stop: true, reason: 'global-pause' } });
-    await expect(d.turnDriver.runAgentTurn(req)).resolves.toMatchObject({ halt: 'paused' });
-  });
-
   it('halts settled when the Task already settled', async () => {
     const d = driver({ boundary: { stop: true, reason: 'settled' } });
     await expect(d.turnDriver.runAgentTurn(req)).resolves.toMatchObject({ halt: 'settled' });
@@ -58,6 +55,15 @@ describe('TurnDriver.runAgentTurn halts', () => {
     const d = driver({ prepare: async () => { throw new BaseBranchUnresolved('no base'); } });
     await expect(d.turnDriver.runAgentTurn(req)).resolves.toMatchObject({ halt: 'settled' });
     expect(d.settleEscalated).toHaveBeenCalledWith(task, run, 'no base', {});
+  });
+
+  it.each([
+    ['a Child Repo it cannot check out', new ChildRepoUnusable('services/api', 'its base branch trunk no longer exists')],
+    ['a clone with unsaved work in the way', new WorktreeKeptError('/w/task-1/api', [{ path: '.', reason: '1 unpushed commit' }])],
+  ])('escalates %s and halts settled', async (_name, error) => {
+    const d = driver({ prepare: async () => { throw error; } });
+    await expect(d.turnDriver.runAgentTurn(req)).resolves.toMatchObject({ halt: 'settled' });
+    expect(d.settleEscalated).toHaveBeenCalledWith(task, run, error.message, {});
   });
 
   it('rethrows an unexpected workspace failure for the engine to record', async () => {

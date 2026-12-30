@@ -9,7 +9,8 @@ import { createWorkspaceInputSchema, updateWorkspaceInputSchema, codeRepositoryS
 import { configuredTrackerSchema } from '../../tracker/configured.js';
 import { triageLabelsOverrideSchema } from '../../tracker/triage-labels.js';
 import type { ModelOptionOverlayEntry } from '../../config.js';
-import { CLASSIFIER_BACKENDS, classifierEndpointSchema, EXPORT_STATES, modelOptionIssues, modelOptionOverrideSchema, redactPatternsSchema } from '../../config.js';
+import { modelChoiceRefusal } from '../../domain/model-catalog.js';
+import { type AppConfig, CLASSIFIER_BACKENDS, classifierEndpointSchema, EXPORT_STATES, modelOptionIssues, modelOptionOverrideSchema, redactPatternsSchema } from '../../config.js';
 import {
   routingLabelOverrideSchema,
   workflowLabelOverrideSchema,
@@ -117,6 +118,8 @@ const workspaceSchema = z
     exportIncludeStates: z.array(z.enum(EXPORT_STATES)).nullable().meta({ example: null }),
     configuredTracker: configuredTrackerSchema.nullable().meta({ example: null }),
     codeRepository: codeRepositorySchema.nullable().meta({ example: null }),
+    disabledChildRepos: z.array(z.string()).nullable().meta({ example: null }),
+    childCodeRepositories: z.record(z.string(), codeRepositorySchema).nullable().meta({ example: null }),
     triageLabels: triageLabelsOverrideSchema.nullable().meta({ example: null }),
     archiveRetentionDays: z.number().nullable().meta({ example: null }),
     archiveRetentionMaxTotalMB: z.number().nullable().meta({ example: null }),
@@ -193,7 +196,26 @@ export async function workspaceRoutes(fastify: FastifyInstance, ctx: Pick<Tracki
       if (entry.kind === 'local' && !harnesses[entry.routingLabel.harness]) {
         throw new DomainError('validation', `routingLabels.${index}.routingLabel.harness: harness '${entry.routingLabel.harness}' is not configured`);
       }
+      const refusal = entry.kind === 'local' && modelChoiceRefusal(harnesses, entry.routingLabel.harness, entry.routingLabel.model);
+      if (refusal) throw new DomainError('validation', `routingLabels.${index}.routingLabel.model: ${refusal}`);
     });
+  };
+
+  const MODEL_CHOICES = [
+    { harness: 'harness', model: 'model', inherited: (global: AppConfig) => global.defaults.harness },
+    { harness: 'chatHarness', model: 'chatModel', inherited: (global: AppConfig) => global.chat.harness },
+    { harness: 'classifierHarness', model: 'classifierModel', inherited: (global: AppConfig) => global.classifier.harness ?? global.defaults.harness },
+  ] as const;
+
+  const assertModelChoices = (current: WorkspaceRow, body: WorkspaceUpdate) => {
+    const global = ctx.settingsStore.getGlobal();
+    for (const { harness, model, inherited } of MODEL_CHOICES) {
+      if (body[harness] === undefined && body[model] === undefined) continue;
+      const chosen = body[model] === undefined ? current[model] : body[model];
+      const harnessId = (body[harness] === undefined ? current[harness] : body[harness]) ?? inherited(global);
+      const refusal = chosen && modelChoiceRefusal(global.harnesses, harnessId, chosen);
+      if (refusal) throw new DomainError('validation', `${model}: ${refusal}`);
+    }
   };
 
   const assertWorkflowReferences = (body: WorkspaceUpdate) => {
@@ -346,6 +368,7 @@ export async function workspaceRoutes(fastify: FastifyInstance, ctx: Pick<Tracki
     async (req) => {
       const body = req.body;
       assertRoutingLabelOverlay(body.routingLabels);
+      assertModelChoices(await ctx.workspaces.get(req.params.id), body);
       assertWorkflowReferences(body);
       await assertWorkflowVarOverrides(body.workflowVars);
       if (body.modelOptions) assertModelOptionOverlay(body.modelOptions);

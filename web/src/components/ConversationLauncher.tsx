@@ -21,7 +21,8 @@ import { ConversationList } from './ConversationList';
 import { ElicitationPrompt } from './ElicitationPrompt';
 import { PathTail } from './PathTail';
 import { PermissionRules } from './PermissionRules';
-import { formatModelLabel, providerLabel } from './TaskIdentity';
+import { formatModelLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import { Icon } from './Icon';
 import { Composer, ContextMeter } from './conversation/Composer';
 import { StreamAnnouncer, Transcript } from './conversation/Transcript';
@@ -165,7 +166,7 @@ export function ConversationContextDrawer({
           <dl className="mt-2">
             <div className="grid grid-cols-[5rem_1fr] items-center gap-3 border-b border-hairline py-2">
               <dt className="text-small text-faint">Harness</dt>
-              <dd className="text-small text-ink">{providerLabel(conversation.harness)}</dd>
+              <dd className="text-small text-ink">{harnessLabel(conversation.harness)}</dd>
             </div>
             <div className="grid grid-cols-[5rem_1fr] items-center gap-3 border-b border-hairline py-2">
               <dt className="text-small text-faint">Model</dt>

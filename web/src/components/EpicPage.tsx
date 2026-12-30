@@ -680,6 +680,13 @@ export function EpicPage({
 
             {epic?.description && <Description text={epic.description} />}
 
+            {epic?.integrate.resolving && (
+              <section role="status" className={`${card} mb-6 border border-running/30 p-4`} aria-label="Epic conflict resolution">
+                <div className={`${sectionCaps} mb-2 text-running`}>Resolving conflict</div>
+                <p className="text-small text-muted">{epic.integrate.resolving}</p>
+              </section>
+            )}
+
             {epic?.integrate.held && (
               <section className={`${card} mb-6 border border-await/30 p-4`} aria-label="Epic escalation actions">
                 <div className={`${sectionCaps} mb-2 text-await`}>Escalated</div>
@@ -778,7 +785,7 @@ export function EpicPage({
             {!epic?.inPlace && (
               <section className="px-3.5 py-3.5" aria-label="Changed files">
                 <ChangedFilesNav
-                  files={diffFiles ?? []}
+                  changes={{ kind: 'single', files: diffFiles ?? [] }}
                   selectedFile={selectedFile}
                   onSelectFile={(path) => onSelect({ kind: 'file', path })}
                   onSelectChanges={() => onSelect({ kind: 'changes' })}

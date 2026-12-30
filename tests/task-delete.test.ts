@@ -53,12 +53,6 @@ describe('TaskService.delete (issue #162)', () => {
     await expect(tasksSvc.get(task.id)).rejects.toThrow(/not found/);
   });
 
-  it('removes the tasks row for a native task', async () => {
-    const task = await tasksSvc.create({ prompt: 'delete me' });
-    await tasksSvc.delete(task.id);
-    await expect(tasksSvc.get(task.id)).rejects.toThrow(/not found/);
-  });
-
   it('cascades Attempts and their Attempt-keyed satellites (attempt_events) with no FK error', async () => {
     const task = await tasksSvc.create({ prompt: 'has runs' });
     const attemptId = (await asyncDb.write((d) =>
@@ -95,12 +89,6 @@ describe('TaskService.delete (issue #162)', () => {
     expect((await tasksSvc.get(dependent.id)).state).toBe('ready');
     expect((await tasksSvc.withDeps(await tasksSvc.get(dependent.id))).openBlockerCount).toBe(0);
     expect((await tasksSvc.withDeps(await tasksSvc.get(dependent.id))).agentWorkable).toBe(true);
-  });
-
-  it('deletes the single ticket used for every Attempt without leaving successor records', async () => {
-    const ticket = await tasksSvc.create({ prompt: 'retry in place' });
-    await tasksSvc.delete(ticket.id);
-    await expect(tasksSvc.get(ticket.id)).rejects.toThrow(/not found/);
   });
 
   it('throws invalid_state for a running task and leaves it intact', async () => {

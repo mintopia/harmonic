@@ -48,6 +48,9 @@ const worktreeTask = (over: Partial<TaskRow> = {}): TaskRow =>
 const run = (over: Partial<AttemptRow> = {}): AttemptRow =>
   ({ id: 1, number: 1, branch: 'harmonic/task-1-run-1', baseBranch: 'main', ...over }) as AttemptRow;
 
+const PR_URL = 'https://github.com/o/r/pull/9';
+const HOME_REPO = [{ path: '.', baseBranch: 'main', pushed: true }];
+
 function fakeAdapter(ticketState: 'open' | 'closed' = 'open') {
   const calls = { close: [] as string[], reopen: [] as string[], openPR: [] as OpenPRInput[], read: [] as string[] };
   const adapter: TrackerAdapter = {
@@ -82,9 +85,13 @@ function fakeAdapter(ticketState: 'open' | 'closed' = 'open') {
   };
   const repository: RepositoryAdapter = {
     kind: 'fake',
-    openPR: async (input) => {
-      calls.openPR.push(input);
-      return 'https://github.com/o/r/pull/9';
+    pullRequests: {
+      findOpen: async () => null,
+      open: async (input) => {
+        calls.openPR.push(input);
+        return { url: PR_URL, body: input.body };
+      },
+      setBody: async () => {},
     },
     verify: async () => ({ ok: true }),
   };
@@ -152,13 +159,6 @@ describe('Drive Prompt fill (issue #33)', () => {
     expect(await drive.closeTicket(worktreeTask())).toBe(true);
   });
 
-  it('closeTicket closes an open mirrored ticket via the adapter (issue #139)', async () => {
-    const { adapter, calls } = fakeAdapter('open');
-    const drive = new AutoDrive(() => null, async () => adapter);
-    expect(await drive.closeTicket(worktreeTask())).toBe(true);
-    expect(calls.close).toEqual(['7']);
-  });
-
   it('fires onTicketClosed only on a genuine close — never on an already-closed ticket or a Task with no ref', async () => {
     const closed: (string | null)[] = [];
     const open = fakeAdapter('open');
@@ -174,7 +174,7 @@ describe('Drive Prompt fill (issue #33)', () => {
   });
 });
 
-describe('AutoDrive.openPullRequest and retryTicketClose (issue #139)', () => {
+describe('AutoDrive.openPullRequests and retryTicketClose (issue #139)', () => {
   it('retryTicketClose reports the error without recording a close-failed event', async () => {
     const { adapter } = fakeAdapter('open');
     adapter.close = async () => {
@@ -187,67 +187,50 @@ describe('AutoDrive.openPullRequest and retryTicketClose (issue #139)', () => {
     expect(failures).toEqual([]);
   });
 
-  it('opens a PR for the Attempt branch and does not close the issue', async () => {
+  it('opens a PR for the Attempt branch, records it and does not close the issue', async () => {
     const { adapter, repository, calls } = fakeAdapter('open');
-    const drive = new AutoDrive(() => null, async () => adapter, undefined, undefined, undefined, undefined, async () => repository);
-    expect(await drive.openPullRequest(worktreeTask(), run())).toBe('https://github.com/o/r/pull/9');
-    expect(calls.openPR).toHaveLength(1);
-    expect(calls.openPR[0]).toMatchObject({ branch: 'harmonic/task-1-run-1', baseBranch: 'main' });
+    const recorded: unknown[] = [];
+    const drive = new AutoDrive(() => null, async () => adapter, undefined, undefined, undefined, undefined, async () => repository, async (r, opened) => {
+      recorded.push({ attempt: r.id, opened });
+    });
+    expect(await drive.openPullRequests(worktreeTask(), run(), HOME_REPO)).toEqual({ opened: [{ repo: '.', url: PR_URL }], failures: [] });
+    expect(calls.openPR).toMatchObject([{ branch: 'harmonic/task-1-run-1', baseBranch: 'main', title: 'Fix the bug' }]);
+    expect(recorded).toEqual([{ attempt: 1, opened: [{ repo: '.', url: PR_URL }] }]);
     expect(calls.close).toEqual([]);
   });
 
-  it('records the PR URL on the Attempt that opened it', async () => {
-    const { adapter, repository } = fakeAdapter('open');
-    const recorded: Array<{ attempt: number; url: string }> = [];
-    const drive = new AutoDrive(() => null, async () => adapter, undefined, undefined, undefined, undefined, async () => repository, async (r, url) => {
-      recorded.push({ attempt: r.id, url });
-    });
-    await drive.openPullRequest(worktreeTask(), run());
-    expect(recorded).toEqual([{ attempt: 1, url: 'https://github.com/o/r/pull/9' }]);
-  });
-
-  it('records nothing when the Code Repository opened no PR', async () => {
-    const { adapter, repository } = fakeAdapter('open');
-    repository.openPR = async () => null;
-    const recorded: string[] = [];
-    const drive = new AutoDrive(() => null, async () => adapter, undefined, undefined, undefined, undefined, async () => repository, async (_r, url) => {
-      recorded.push(url);
-    });
-    expect(await drive.openPullRequest(worktreeTask(), run())).toBeNull();
-    expect(recorded).toEqual([]);
-  });
-
-  it('names the ticket as its kind writes it: PROJ-185 for Jira, #185 for a detected GitHub tracker', async () => {
+  it('names the ticket as its kind writes it, linked when it has a URL', async () => {
     const { adapter, repository, calls } = fakeAdapter('open');
-    const jira = new AutoDrive(() => null, async () => adapter, async () => ({ configuredTracker: JSON.stringify({ kind: 'jira', settings: {} }) }) as never, undefined, undefined, undefined, async () => repository);
-    await jira.openPullRequest(worktreeTask({ trackerRef: trackerRef('PROJ-185') }), run());
-    expect(calls.openPR[0]!.body).toBe('Auto-driven by Harmonic for PROJ-185.');
+    const jiraWorkspace = async () => ({ configuredTracker: JSON.stringify({ kind: 'jira', settings: {} }) });
+    const bodyFor = async (url: string | null, workspace: typeof jiraWorkspace | undefined, task: TaskRow): Promise<string> => {
+      await new AutoDrive(() => url, async () => adapter, workspace, undefined, undefined, undefined, async () => repository).openPullRequests(task, run(), HOME_REPO);
+      return calls.openPR.at(-1)!.body;
+    };
+    const jira = worktreeTask({ trackerRef: trackerRef('PROJ-185') });
+    expect(await bodyFor(null, jiraWorkspace, jira)).toContain('Auto-driven by Harmonic for PROJ-185.');
+    expect(await bodyFor('https://jira.test/browse/PROJ-185', jiraWorkspace, jira)).toContain('for [PROJ-185](https://jira.test/browse/PROJ-185).');
 
     const repo = mkdtempSync(join(tmpdir(), 'harmonic-autodrive-'));
     mkdirSync(join(repo, 'docs/agents'), { recursive: true });
     writeFileSync(join(repo, 'docs/agents/issue-tracker.md'), '# Issue tracker: GitHub\n');
     try {
-      const github = new AutoDrive(() => null, async () => adapter, undefined, undefined, undefined, undefined, async () => repository);
-      await github.openPullRequest(worktreeTask({ trackerRef: trackerRef('185'), workingDir: repo }), run());
-      expect(calls.openPR[1]!.body).toBe('Auto-driven by Harmonic for #185.');
+      expect(await bodyFor(null, undefined, worktreeTask({ trackerRef: trackerRef('185'), workingDir: repo }))).toContain('Auto-driven by Harmonic for #185.');
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
   });
 
-  it('throws when the forge refuses to create the PR', async () => {
+  it('reports why no PR was opened: the forge refused, or there is no forge', async () => {
     const { adapter, repository } = fakeAdapter('open');
-    repository.openPR = async () => {
+    repository.pullRequests!.open = async () => {
       throw new Error('no push permission');
     };
-    const drive = new AutoDrive(() => null, async () => adapter, undefined, undefined, undefined, undefined, async () => repository);
-    await expect(drive.openPullRequest(worktreeTask(), run())).rejects.toThrow('no push permission');
-  });
-
-  it('returns null without a Code Repository', async () => {
-    const { adapter } = fakeAdapter('open');
-    const drive = new AutoDrive(() => null, async () => adapter, undefined, undefined, undefined, undefined, async () => null);
-    expect(await drive.openPullRequest(worktreeTask(), run())).toBeNull();
+    const recorded: unknown[] = [];
+    const failuresWith = async (resolved: RepositoryAdapter | null) =>
+      (await new AutoDrive(() => null, async () => adapter, undefined, undefined, undefined, undefined, async () => resolved, async (_r, opened) => void recorded.push(opened)).openPullRequests(worktreeTask(), run(), HOME_REPO)).failures;
+    expect(await failuresWith(repository)).toEqual([{ repo: '.', detail: 'no push permission' }]);
+    expect(await failuresWith(null)).toEqual([{ repo: '.', detail: expect.stringContaining('no forge') }]);
+    expect(recorded).toEqual([]);
   });
 });
 
@@ -545,6 +528,25 @@ describe('AutoDrive.closeTicket — file-backed tracker commits its status chang
     expect(await drive.closeTicket(task)).toBe(true);
     expect(g('rev-list', '--count', 'HEAD')).toBe(afterFirst);
     expect(await Git.isDirty(repo)).toBe(false);
+  });
+
+  it('closes a ticket in a gitignored tracker folder without a commit (#1071)', async () => {
+    g('rm', '-r', '-q', '--cached', '.scratch');
+    writeFileSync(join(repo, '.gitignore'), '.scratch/\n');
+    g('add', '.gitignore');
+    g('commit', '-q', '-m', 'keep tickets local');
+    const before = g('rev-parse', 'HEAD');
+    const adapter = localMarkdownAdapter(join(repo, '.scratch'));
+    const commits: unknown[] = [];
+    const failures: unknown[] = [];
+    const drive = new AutoDrive(() => null, async () => adapter, undefined, undefined, (_task, commit) => commits.push(commit), (_task, error) => failures.push(error));
+
+    expect(await drive.closeTicket(worktreeTask({ trackerRef: trackerRef(7), workingDir: repo }))).toBe(true);
+
+    expect(failures).toEqual([]);
+    expect(commits).toEqual([null]);
+    expect(readFileSync(join(repo, '.scratch/issues/07-fix.md'), 'utf8')).toContain('**Status:** closed');
+    expect(g('rev-parse', 'HEAD')).toBe(before);
   });
 
   it('fires onTicketClosed with the commit oid + changed paths for a file-backed tracker', async () => {

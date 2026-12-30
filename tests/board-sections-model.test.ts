@@ -54,6 +54,7 @@ const task = (id: number, state: TaskState, extra: Partial<Task> = {}): Task => 
   trackerLabel: null,
   branch: null,
   stat: null,
+  repoDiffs: null,
   runStartedAt: null,
   toolCount: null,
   attemptId: null,
@@ -103,7 +104,7 @@ const epic = (ref: number, members: EpicMember[], extra: Partial<Epic> = {}): Ep
   ready: [],
   integration: { branch: `epic/${ref}`, exists: true, tip: 'a1f9c02' },
   verification: { status: 'pending', configured: false },
-  integrate: { inFlight: false, held: null },
+  integrate: { inFlight: false, held: null, resolving: null },
   mergeSteps: [],
   timelineEvents: [],
   foldedCount: members.filter((entry) => entry.mergeStatus === 'completed').length,
@@ -150,7 +151,7 @@ describe('boardSections — Attention / Running / Paused / Pending', () => {
 
   it('surfaces an escalated Epic (held whole-Epic merge) in Attention and as a band (ADR-0017)', () => {
     const held = epic(60, [member(1, 601, { mergeStatus: 'completed', state: 'done' })], {
-      integrate: { inFlight: false, held: 'already escalated for this member state; awaiting operator or a state change' },
+      integrate: { inFlight: false, held: 'already escalated for this member state; awaiting operator or a state change', resolving: null },
     });
     const sections = boardSections([task(601, 'done'), task(7, 'escalated')], [held]);
     expect(isEscalatedEpic(held)).toBe(true);
@@ -240,7 +241,7 @@ describe('boardSections — Attention / Running / Paused / Pending', () => {
   it('keeps a fully-folded, actively-integrating Epic on the board with an empty band', () => {
     const integrating = epic(70, [member(1, 701, { mergeStatus: 'completed', state: 'done' })], {
       state: 'integrating',
-      integrate: { inFlight: true, held: null },
+      integrate: { inFlight: true, held: null, resolving: null },
     });
     const sections = boardSections([task(701, 'done')], [integrating]);
     expect(isActiveEpic(integrating)).toBe(true);
@@ -413,9 +414,5 @@ describe('cardTitle', () => {
 
   it('takes the first non-empty line and trims it', () => {
     expect(cardTitle('\n  Fix the flaky test  \nmore detail')).toBe('Fix the flaky test');
-  });
-
-  it('passes a plain one-line prompt through', () => {
-    expect(cardTitle('Add compact conversation formatter')).toBe('Add compact conversation formatter');
   });
 });

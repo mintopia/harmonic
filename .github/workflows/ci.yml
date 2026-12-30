@@ -1,13 +1,18 @@
 name: CI
 
-# Typecheck + tests on every branch push and PR, except main (release.yml
-# calls this workflow for main so the matrix runs once per push there, not
-# twice). Tag pushes are intentionally excluded (the `branches-ignore` filter
-# never matches a tag) — releases run their own gated checks in release.yml.
+# Feature branches are tested through their PR; main through release.yml's workflow_call.
+# website/ is not ignored because CI checks its OpenAPI snapshot.
 on:
   push:
-    branches-ignore: [main]
+    branches: [develop, 'epic/**']
+    paths-ignore: &prose
+      - 'docs/**'
+      - 'openspec/**'
+      - '.claude/**'
+      - '.notes/**'
+      - '*.md'
   pull_request:
+    paths-ignore: *prose
   workflow_call:
 
 permissions:
@@ -43,9 +48,6 @@ jobs:
 
       - run: npm run lint
 
-      # Fails if line coverage drops below the floor in vitest.config.ts.
-      - run: npm run test:coverage
-
       # The committed OpenAPI snapshot (website/src/openapi.json, issue #74)
       # must match the live zod route schemas: regenerate it and fail if it
       # drifted. The docs deploy regenerates it anyway, so the live site is
@@ -57,6 +59,61 @@ jobs:
 
       - name: Verify packed tarball boots with --omit=dev
         run: scripts/verify-pack-install.sh
+
+  test:
+    name: test (${{ matrix.node }}, ${{ matrix.shard }}/5)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
+        shard: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - run: npm ci
+
+      - if: matrix.node != 22
+        run: npm test -- --shard=${{ matrix.shard }}/5
+
+      # One shard cannot reach the coverage floor alone; the coverage job checks it on the merged report.
+      - if: matrix.node == 22
+        run: npm run test:coverage -- --shard=${{ matrix.shard }}/5 --reporter=default --reporter=blob --coverage.thresholds.lines=0
+
+      - if: matrix.node == 22
+        uses: actions/upload-artifact@v7
+        with:
+          name: vitest-blob-${{ matrix.shard }}
+          path: .vitest-reports/
+          include-hidden-files: true
+          retention-days: 1
+
+  coverage:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci --ignore-scripts
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: vitest-blob-*
+          path: .vitest-reports
+          merge-multiple: true
+
+      # Fails if line coverage drops below the floor in vitest.config.ts.
+      - run: npm run test:coverage -- --merge-reports
 
   kind:
     runs-on: ubuntu-latest

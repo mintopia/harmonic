@@ -70,6 +70,7 @@ const epicIntegrateStateSchema = z
   .object({
     inFlight: z.boolean(),
     held: z.string().nullable().meta({ example: 'already escalated for this member state; awaiting operator or a state change' }),
+    resolving: z.string().nullable().meta({ example: 'Conflict resolution in progress: an agent is merging develop into epic/5. Integration waits until it finishes.' }),
     phase: z
       .object({ phase: z.enum(['verifying', 'merging']), sinceMs: z.number().int() })
       .nullable()
@@ -77,29 +78,35 @@ const epicIntegrateStateSchema = z
   })
   .meta({ id: 'EpicIntegrateState' });
 
+const repoField = {
+  repo: z.string().optional().meta({ description: "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.", example: 'services/api' }),
+};
+
 const mergeStepSchema = z
   .discriminatedUnion('step', [
-    z.object({ step: z.literal('started'), baseBranch: z.string(), taskBranch: z.string() }),
-    z.object({ step: z.literal('conflict'), paths: z.array(z.string()) }),
-    z.object({ step: z.literal('resolve-turn'), turn: z.number().int(), unmergedCount: z.number().int() }),
-    z.object({ step: z.literal('post-check-skipped'), mergeOid: z.string() }),
-    z.object({ step: z.literal('post-check-passed'), mergeOid: z.string() }),
-    z.object({ step: z.literal('reverted'), mergeOid: z.string(), revertOid: z.string() }),
-    z.object({ step: z.literal('merged'), mergeOid: z.string() }),
-    z.object({ step: z.literal('checkout-synced'), mergeOid: z.string(), mergedPaths: z.array(z.string()), keptPaths: z.array(z.string()), error: z.string().optional() }),
-    z.object({ step: z.literal('retired'), branch: z.string(), baseBranch: z.string() }),
-    z.object({ step: z.literal('completed-in-place'), baseBranch: z.string(), leftBranch: z.string().optional() }),
-    z.object({ step: z.literal('reconciled'), fromBase: z.string(), toBase: z.string(), mergeOid: z.string() }),
-    z.object({ step: z.literal('rebuilding'), fromBase: z.string(), toBase: z.string(), paths: z.array(z.string()) }),
-    z.object({ step: z.literal('escalated'), reason: z.enum(['conflict', 'post-merge-red', 'write-failed', 'target-advanced']), message: z.string() }),
+    z.object({ step: z.literal('started'), baseBranch: z.string(), taskBranch: z.string(), ...repoField }),
+    z.object({ step: z.literal('conflict'), paths: z.array(z.string()), ...repoField }),
+    z.object({ step: z.literal('resolve-turn'), turn: z.number().int(), unmergedCount: z.number().int(), ...repoField }),
+    z.object({ step: z.literal('post-check-skipped'), mergeOid: z.string(), ...repoField }),
+    z.object({ step: z.literal('post-check-passed'), mergeOid: z.string(), ...repoField }),
+    z.object({ step: z.literal('reverted'), mergeOid: z.string(), revertOid: z.string(), ...repoField }),
+    z.object({ step: z.literal('merged'), mergeOid: z.string(), ...repoField }),
+    z.object({ step: z.literal('checkout-synced'), mergeOid: z.string(), mergedPaths: z.array(z.string()), keptPaths: z.array(z.string()), error: z.string().optional(), ...repoField }),
+    z.object({ step: z.literal('retired'), branch: z.string(), baseBranch: z.string(), ...repoField }),
+    z.object({ step: z.literal('completed-in-place'), baseBranch: z.string(), leftBranch: z.string().optional(), ...repoField }),
+    z.object({ step: z.literal('reconciled'), fromBase: z.string(), toBase: z.string(), mergeOid: z.string(), ...repoField }),
+    z.object({ step: z.literal('rebuilding'), fromBase: z.string(), toBase: z.string(), paths: z.array(z.string()), ...repoField }),
+    z.object({ step: z.literal('escalated'), reason: z.enum(['conflict', 'post-merge-red', 'write-failed', 'target-advanced']), message: z.string(), ...repoField }),
   ])
   .meta({ id: 'MergeStepEvent' });
 
 const epicTimelineStepSchema = z
   .discriminatedUnion('step', [
     ...mergeStepSchema.options,
-    z.object({ step: z.literal('branch-created'), branch: z.string(), fromBranch: z.string(), oid: z.string() }),
-    z.object({ step: z.literal('branch-create-failed'), branch: z.string(), fromBranch: z.string(), error: z.string() }),
+    z.object({ step: z.literal('branch-created'), branch: z.string(), fromBranch: z.string(), oid: z.string(), ...repoField }),
+    z.object({ step: z.literal('branch-create-failed'), branch: z.string(), fromBranch: z.string(), error: z.string(), ...repoField }),
+    z.object({ step: z.literal('branch-published'), branch: z.string(), remote: z.string(), oid: z.string(), ...repoField }),
+    z.object({ step: z.literal('branch-unpublished'), branch: z.string(), remote: z.string(), ...repoField }),
     z.object({ step: z.literal('export-built'), disposition: z.string(), name: z.string(), bytes: z.number().int(), partial: z.boolean() }),
     z.object({ step: z.literal('export-delivered'), destination: z.enum(['directory', 's3']), file: z.string(), retry: z.number().int() }),
     z.object({ step: z.literal('export-failed'), destination: z.enum(['directory', 's3']), error: z.string(), retry: z.number().int(), nextRetryAt: z.string().nullable() }),

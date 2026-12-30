@@ -1,3 +1,6 @@
+import { AcpTurnFailedError } from '../acp/driver.js';
+import { join } from 'node:path';
+import { HOME_REPO_PATH } from '../db/schema.js';
 import { Git } from './git.js';
 import { adapterFor, adapterVersion } from './harness/registry.js';
 import { collectUsage, toolCallName } from './usage.js';
@@ -47,6 +50,11 @@ export class VerificationCoordinator {
       toolCalls.set(name, (toolCalls.get(name) ?? 0) + 1);
     };
     await this.deps.attempts.update(run.id, { priceTable: JSON.stringify(pricesForHarness(harness)) });
+    let harnessSessionId = req.continueSessionId ?? null;
+    const recordUsage = async (acpUsage: Record<string, unknown> | undefined): Promise<void> => {
+      const usage = collectUsage({ harnessId, harness, cwd, sessionId: harnessSessionId, ...(acpUsage ? { promptResult: { usage: acpUsage } } : {}), prices: pricesForHarness(harness) });
+      if (usage) await this.deps.attempts.updateWithFrozenCost(run.id, { usage: JSON.stringify(usage) });
+    };
     try {
       const result = await runTimedCriticDrive(this.deps.criticDrive, {
         harness,
@@ -58,6 +66,7 @@ export class VerificationCoordinator {
         onUpdate,
         ...(req.continueSessionId ? { continueSessionId: req.continueSessionId } : {}),
         onSessionCreated: async (sessionId, initialize) => {
+          harnessSessionId = sessionId;
           const session = await this.deps.sessionStore.recordDispatch({
             harness: harnessId,
             harnessSessionId: sessionId,
@@ -72,10 +81,15 @@ export class VerificationCoordinator {
           await this.deps.attempts.update(run.id, { sessionId, sessionRowId: session.id });
         },
       }, (ms) => this.deps.attempts.addAgentDuration(run.id, ms));
-      if (await Git.currentBranch(cwd) !== branch) throw new Error(`Epic resolve agent left '${branch}'`);
-      const usage = collectUsage({ harnessId, harness, cwd, sessionId: result.sessionId ?? null, ...(result.usage ? { promptResult: { usage: result.usage } } : {}), prices: pricesForHarness(harness) });
-      if (usage) await this.deps.attempts.updateWithFrozenCost(run.id, { usage: JSON.stringify(usage) });
+      for (const { path } of task.repos ?? [{ path: HOME_REPO_PATH }]) {
+        if (await Git.currentBranch(join(cwd, path)) !== branch) throw new Error(`Epic resolve agent left '${branch}'${path === HOME_REPO_PATH ? '' : ` in Child Repo ${path}`}`);
+      }
+      harnessSessionId = result.sessionId ?? null;
+      await recordUsage(result.usage);
       return result;
+    } catch (err) {
+      if (err instanceof AcpTurnFailedError) await recordUsage(err.result.usage);
+      throw err;
     } finally {
       await this.deps.attempts.replaceToolCalls(run.id, toolCalls);
       this.deps.activeRuns.deleteToolCallTotals(run.id);

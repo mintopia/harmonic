@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { aggregateCategory, questionId, toJevQuestions } from '../scripts/jev-gate/aggregate.js';
+import { aggregateCategory, toJevQuestions } from '../scripts/jev-gate/aggregate.js';
 import { ALL_CATEGORIES, type CategoryRubric, type RubricQuestion, type Rubrics } from '../scripts/jev-gate/types.js';
 
 const q = (instructions: string): RubricQuestion => ({ type: 'score', instructions, criteria: ['worst', 'best'] });
@@ -13,12 +13,6 @@ const meanRubric: CategoryRubric = {
   aggregate: 'mean',
   questions: { a: q('question a'), b: q('question b') },
 };
-
-describe('questionId', () => {
-  it('joins category and sub id with a dot', () => {
-    expect(questionId('security', 'injection')).toBe('security.injection');
-  });
-});
 
 describe('toJevQuestions', () => {
   it('flattens every category to cat.sub ids', () => {

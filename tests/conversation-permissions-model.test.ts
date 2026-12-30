@@ -4,7 +4,6 @@ import {
   chooseAlwaysAllowOptionId,
   permissionOptionLabel,
   removePendingForConversation,
-  removePendingPermission,
   resolvePendingPermissionFromEvent,
   type PendingPermissions,
 } from '../web/src/conversation-permissions-model.js';
@@ -35,16 +34,6 @@ describe('addPendingPermission / removePendingPermission', () => {
     expect(pending).toEqual({ 'req-1': { reqId: 'req-1', conversationId: 1, request } });
   });
 
-  it('removes a prompt by reqId', () => {
-    const pending: PendingPermissions = { 'req-1': { reqId: 'req-1', conversationId: 1, request } };
-    expect(removePendingPermission(pending, 'req-1')).toEqual({});
-  });
-
-  it('removing an unknown reqId returns the same reference (no re-render)', () => {
-    const pending: PendingPermissions = {};
-    expect(removePendingPermission(pending, 'nope')).toBe(pending);
-  });
-
   it('can hold more than one pending prompt at once', () => {
     let pending = addPendingPermission({}, { conversationId: 1, reqId: 'req-1', request });
     pending = addPendingPermission(pending, { conversationId: 1, reqId: 'req-2', request });
@@ -68,16 +57,6 @@ describe('removePendingForConversation', () => {
 });
 
 describe('resolvePendingPermissionFromEvent', () => {
-  it('clears a pending prompt on its resolving conversation_event (payload.reqId match)', () => {
-    const pending: PendingPermissions = { 'req-1': { reqId: 'req-1', conversationId: 1, request } };
-    const resolved = evt(9, 'permission_request', {
-      request,
-      outcome: { outcome: 'selected', optionId: 'opt-allow-once' },
-      reqId: 'req-1',
-    });
-    expect(resolvePendingPermissionFromEvent(pending, resolved)).toEqual({});
-  });
-
   it('leaves other pending prompts untouched', () => {
     let pending = addPendingPermission({}, { conversationId: 1, reqId: 'req-1', request });
     pending = addPendingPermission(pending, { conversationId: 1, reqId: 'req-2', request });

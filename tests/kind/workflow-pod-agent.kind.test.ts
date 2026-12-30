@@ -3,13 +3,14 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRepositoryProxy } from '../../src/repository-proxy/server.js';
 import { inBlock, startServer, waitFor, type TestServer } from '../helpers.js';
+import { ensureNamespace } from './namespace.js';
 
 const kubeconfigPath = process.env.HARMONIC_KIND_KUBECONFIG;
-const NAMESPACE = 'harmonic-agents';
+const NAMESPACE = 'harmonic-kind-agent';
 const IMAGE = process.env.HARMONIC_KIND_AGENT_IMAGE ?? 'node:22-bookworm';
 const TOKEN = 'kind-fake-oauth-token';
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
@@ -39,6 +40,7 @@ describe.skipIf(!kubeconfigPath)('an agent step on a real kind cluster', () => {
   };
 
   beforeAll(async () => {
+    await ensureNamespace(kubeconfigPath!, NAMESPACE);
     execFileSync('git', ['init', '-q', '--bare', '-b', 'main', upstream]);
     execFileSync('git', ['clone', '-q', upstream, repo]);
     writeFileSync(join(repo, 'base.txt'), 'base');
@@ -107,7 +109,7 @@ describe.skipIf(!kubeconfigPath)('an agent step on a real kind cluster', () => {
     );
     const mirror = readFileSync(mirrorFile());
     expect(mirror.equals(inPod)).toBe(true);
-    const archived = readdirSync(join(root, 'data', 'archive'), { recursive: true, encoding: 'utf8' }).filter((entry) => entry.includes(`${id}-`) && entry.endsWith(join('native', 'pod-session.jsonl')));
+    const archived = readdirSync(join(root, 'data', 'archive'), { recursive: true, encoding: 'utf8' }).filter((entry) => entry.split(sep)[1]?.startsWith(`${id}-`) && entry.endsWith(join('native', 'pod-session.jsonl')));
     expect(archived).toHaveLength(1);
     expect(readFileSync(join(root, 'data', 'archive', archived[0]!)).equals(inPod)).toBe(true);
     const usage = (await server.api('GET', `/api/tasks/${id}/usage`)).body as { models: Record<string, unknown> };

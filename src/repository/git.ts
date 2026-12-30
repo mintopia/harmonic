@@ -10,16 +10,10 @@ const defaultGit: CliRunner = async (args, cwd) => {
   return stdout;
 };
 
-/** The generic Code Repository for hosts with no hosting API: opening a PR just pushes the branch to `origin`. */
 export function gitRepository(repoRoot: string, run: CliRunner = defaultGit): RepositoryAdapter {
   return {
     kind: 'git',
-
-    async openPR({ branch }) {
-      if (branch.startsWith('-')) throw new Error(`Invalid branch name: ${branch}`);
-      await run(['push', 'origin', '--', branch], repoRoot);
-      return null;
-    },
+    pullRequests: null,
 
     async verify() {
       try {

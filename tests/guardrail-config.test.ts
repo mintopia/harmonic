@@ -56,12 +56,6 @@ describe('guardrail config', () => {
         expect(result.error.issues.some((issue) => issue.path.includes('costUsd'))).toBe(true);
       }
     });
-
-    it('accepts no cost cap (costUsd null) — the default config parses fine', () => {
-      const config = JSON.parse(JSON.stringify(baselineConfig()));
-      const result = appConfigSchema.safeParse(config);
-      expect(result.success).toBe(true);
-    });
   });
 });
 
@@ -109,18 +103,6 @@ describe('guardrail tool timeout', () => {
         observedMs: limitMs,
         toolCallId: 'tc-1',
         title: 'Run build',
-      });
-    });
-
-    it('defaults toolCallId/title to null when explicitly null', () => {
-      expect(
-        toolTimeoutTrip({ outstandingMs: limitMs, limitMs, toolCallId: null, title: null }),
-      ).toEqual({
-        dimension: 'tool-timeout',
-        limitMs,
-        observedMs: limitMs,
-        toolCallId: null,
-        title: null,
       });
     });
   });

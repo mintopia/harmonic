@@ -1,9 +1,10 @@
-import type { TaskExecution } from '../db/schema.js';
+import type { TaskExecution, TaskRepo } from '../db/schema.js';
 import { DomainError } from '../domain/errors.js';
 import type { RepositoryPassService } from '../repository-proxy/pass-service.js';
 import type { ExecutionTargetService } from './execution-targets.js';
 import { Git } from './git.js';
 import type { PodApiFactory } from './kubernetes-pods.js';
+import { podRepos } from './pod-repos.js';
 import { PodSession } from './pod-session.js';
 
 export interface PodRequest {
@@ -15,6 +16,7 @@ export interface PodRequest {
 export interface PodOpenerSubject {
   id?: number;
   workingDir: string;
+  repos?: TaskRepo[] | null;
 }
 
 export interface PodOpener<S> {
@@ -32,17 +34,6 @@ export interface PodOpenerDeps<S extends PodOpenerSubject> {
 
 export const ticketBranch = (taskId: number): string => `harmonic/task-${taskId}`;
 
-const withoutCredentials = (url: string): string => {
-  try {
-    const parsed = new URL(url);
-    parsed.username = '';
-    parsed.password = '';
-    return parsed.toString();
-  } catch {
-    return url;
-  }
-};
-
 export function createPodOpener<S extends PodOpenerSubject>(deps: PodOpenerDeps<S>): PodOpener<S> {
   return {
     async open(task, request) {
@@ -53,7 +44,7 @@ export function createPodOpener<S extends PodOpenerSubject>(deps: PodOpenerDeps<
       const origin = await Git.originUrl(task.workingDir);
       if (origin === null) throw new DomainError('invalid_state', `Execution Target '${target.name}' needs a Code Repository, and ${task.workingDir} has no origin remote`);
       const session = new PodSession(
-        { taskId, target, image: request.image ?? target.defaultImage, source: request.source, codeRepository: withoutCredentials(origin), baseBranch: await deps.baseBranchFor(task), branch: ticketBranch(taskId), credentials },
+        { taskId, target, image: request.image ?? target.defaultImage, source: request.source, ...(await podRepos(task, origin, await deps.baseBranchFor(task))), branch: ticketBranch(taskId), credentials },
         { api: deps.apiFactory(access), passes: deps.passes, onExecution: (execution) => deps.setExecution(task, execution), ...(deps.workdir === undefined ? {} : { workdir: deps.workdir }) },
       );
       await session.start();

@@ -1,5 +1,7 @@
+import { existsSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import type { AppConfig } from '../config.js';
-import { type AttemptRow, type EpicAttemptRow, type EpicRow, type TaskRow, type WorkspaceRow } from '../db/schema.js';
+import { HOME_REPO_PATH, type AttemptRow, type EpicAttemptRow, type EpicRow, type TaskRepo, type TaskRow, type WorkspaceRow } from '../db/schema.js';
 import { AttemptStore } from '../domain/attempts.js';
 import type { TaskService, TaskWithDeps } from '../domain/tasks.js';
 import { deriveLeafEpics, type DerivedEpic } from '../domain/epic-derivation.js';
@@ -23,13 +25,17 @@ import {
   type EpicRefreshResolveTarget,
 } from '../execution/epic-coordinator.js';
 import type { MemberMergeState } from '../domain/epic-integrate-decision.js';
-import { isMergeStep } from '../domain/epic-merge-events.js';
+import { currentIntegration, isMergeStep, mergeOidByRepo, type EpicBranchStep } from '../domain/epic-merge-events.js';
 import { epicVerifyFacts, type EpicVerifyFacts } from '../domain/epic-verify-facts.js';
 import { resolveEpicWorkflow } from '../domain/workflow-assignment.js';
 import { EpicWorktreePool } from '../execution/epic-worktree-pool.js';
+import { epicChildRepos } from '../execution/epic-repos.js';
+import { syncPublishedEpic } from '../execution/epic-publication.js';
 import { Git } from '../execution/git.js';
+import { forEachYielding } from '../reliability/yield.js';
 import type { CommandSpawn } from '../verification/command-verifier.js';
-import type { MergePolicyOutcome, PostMergeCheckResult } from '../execution/merge-policy.js';
+import type { EpicIntegrationOutcome } from '../execution/merge-coordinator.js';
+import type { PostMergeCheckResult } from '../execution/merge-policy.js';
 import { logger } from '../logger.js';
 import type { EpicIntegrationSync } from './poller.js';
 import { closeIntegratedEpic, recordAndCloseIntegratedEpic } from './epic-close.js';
@@ -61,8 +67,9 @@ export type MergeEpicIntegration = (input: {
   epicRef: TrackerRef;
   defaultBranch: string;
   integrationBranch: string;
+  spannedRepos: TaskRepo[] | null;
   runPostMergeCheck: (mergeOid: string, baseDir: string) => Promise<PostMergeCheckResult>;
-}) => Promise<MergePolicyOutcome>;
+}) => Promise<EpicIntegrationOutcome>;
 export type { EpicBaseGate, EpicIntegrateOutcome };
 
 export interface EpicService {
@@ -117,6 +124,8 @@ export interface TrackerEpicServiceOptions {
 
 export class TrackerEpicService implements EpicService {
   private readonly entries = new Map<number, WorkspaceEpicEntry>();
+  /** Outlives {@link entries}: a corrective turn keeps running when a settings change restarts its Workspace. */
+  private readonly refreshes = new Map<number, EpicRefresh>();
 
   private readonly resolveAdapter: (repoRoot: string, featureIndex?: FeatureIndex, workspace?: WorkspaceTrackerSettings) => Promise<TrackerAdapter>;
   private readonly onError: (message: string) => void;
@@ -145,7 +154,7 @@ export class TrackerEpicService implements EpicService {
     this.onError = options.onError ?? logger.error;
     this.integration = options.integration;
     this.operations = options.operations ?? new EpicOperations();
-    this.dispatchRefreshResolution = options.dispatchRefreshResolution ?? (async () => ({ status: 'dispatched' }));
+    this.dispatchRefreshResolution = options.dispatchRefreshResolution ?? (async () => ({ status: 'escalated', reason: 'no refresh resolver is configured' }));
     this.epicMergeEvents = options.epicMergeEvents;
     this.epicAttempts = options.epicAttempts;
     this.worktreesDir = options.worktreesDir;
@@ -159,23 +168,24 @@ export class TrackerEpicService implements EpicService {
     const epics = new EpicLifecycle(this.tasks, workspace.workingDir, this.fireAndForget, Git, this.onError);
     epics.attachWorkspace(workspace.id);
     epics.attachOperations(this.operations);
-    epics.attachIntegrationBranchRetired(async ({ epicRef, branch, baseBranch }) => {
+    epics.attachIntegrationBranchRetired(async ({ epicRef, ...retired }) => {
       if (!this.epicMergeEvents) return;
-      await this.epicMergeEvents.append(workspace.id, epicRef, { step: 'retired', branch, baseBranch });
+      await this.epicMergeEvents.append(workspace.id, epicRef, { step: 'retired', ...retired });
       this.onEpicMergeStep?.({ workspaceId: workspace.id, epicRef });
     });
-    epics.attachIntegrationBranchEvent(async (step) => {
+    const recordBranchStep = async (step: EpicBranchStep): Promise<void> => {
       if (!this.epicMergeEvents) return;
       const epicRef = parseIntegrationBranch(step.branch);
       if (epicRef === null) return;
       if (step.step === 'branch-create-failed') {
         const rows = await this.epicMergeEvents.list(workspace.id, epicRef);
-        const last = rows.at(-1)?.step;
+        const last = rows.map((row) => row.step).findLast((earlier) => (earlier.step === 'branch-create-failed' || earlier.step === 'branch-created') && earlier.repo === step.repo);
         if (last?.step === 'branch-create-failed' && last.branch === step.branch && last.error === step.error) return;
       }
       await this.epicMergeEvents.append(workspace.id, epicRef, step);
       this.onEpicMergeStep?.({ workspaceId: workspace.id, epicRef });
-    });
+    };
+    epics.attachIntegrationBranchEvent(recordBranchStep);
     const entry: WorkspaceEpicEntry = { epics };
     if (this.integration !== 'lifecycle-only') {
       const { getConfig, prompts, mergeEpicIntegration, commandSpawn, workflows } = this.integration;
@@ -196,7 +206,7 @@ export class TrackerEpicService implements EpicService {
         secrets: workflows.secrets,
         workflowRefs: { get: (workspaceId, epicRef) => this.tasks.epicWorkflowRef(workspaceId, epicRef), set: (workspaceId, epicRef, ref) => this.tasks.setEpicWorkflowRef(workspaceId, epicRef, ref) },
         tracker: {
-          close: async (epicRef, comment) => closeIntegratedEpic(await adapter(), epicRef, comment),
+          close: async (epicRef, comment) => closeIntegratedEpic(await adapter(), workspace.workingDir, epicRef, comment),
           comment: async (epicRef, body) => {
             const tracker = await adapter();
             if (!tracker.comment) return false;
@@ -211,6 +221,7 @@ export class TrackerEpicService implements EpicService {
       const epicIntegrate = new EpicCoordinator({
         repoDir: workspace.workingDir,
         runWorkflow: (input) => workflowRunner.run(input),
+        syncPublished: (epicRef) => syncPublishedEpic(workspace.workingDir, epicRef, recordBranchStep),
         retire: async (epicRef) => {
           await worktrees.release(workspace.workingDir, epicRef);
           await epics.retireIntegrationBranch(epicRef);
@@ -221,6 +232,7 @@ export class TrackerEpicService implements EpicService {
         recordIntegration: (input) => this.recordEpicIntegration(workspace, input),
         onIntegrated: ({ epicRef }) => this.onEpicIntegrated?.({ workspaceId: workspace.id, epicRef }),
         epicState: (epicRef) => this.tasks.epicState(workspace.id, epicRef),
+        resolvingRefresh: (epicRef) => this.refreshes.get(workspace.id)?.resolving(epicRef) ?? null,
         onCompletedInPlace: ({ epicRef, baseBranch, leftBranch }) => {
           if (!this.epicMergeEvents) return;
           const events = this.epicMergeEvents;
@@ -233,30 +245,58 @@ export class TrackerEpicService implements EpicService {
       entry.epicIntegrate = epicIntegrate;
       epics.attachIntegrateTrigger(epicIntegrate);
     }
-    const noteRefreshBehind = (ref: TrackerRef, reason: string): void => {
-      if (entry.epicIntegrate) entry.epicIntegrate.recordRefreshBehind(ref, reason);
-      else logger.debug(`epic ${ref} integration refresh behind develop (retrying): ${reason}`);
-    };
-    const refresh = new EpicRefresh({
-      dispatchResolve: (target, detail) => this.dispatchRefreshResolution({ ...target, workspaceId: workspace.id }, detail, (ref, reason) => refresh.escalateTurn(ref, reason), () => refresh.completeTurn(target)),
-      escalate: noteRefreshBehind,
-    });
-    epics.attachRefreshTrigger(refresh);
+    epics.attachRefreshTrigger(this.refreshFor(workspace.id));
     this.entries.set(workspace.id, entry);
     return epics;
+  }
+
+  private refreshFor(workspaceId: number): EpicRefresh {
+    const existing = this.refreshes.get(workspaceId);
+    if (existing) return existing;
+    const integrate = (): EpicCoordinator | undefined => this.entries.get(workspaceId)?.epicIntegrate;
+    const refresh: EpicRefresh = new EpicRefresh({
+      dispatchResolve: (target, detail) => this.dispatchRefreshResolution({ ...target, workspaceId }, detail, (_ref, reason) => refresh.escalateTurn(target, reason), () => refresh.completeTurn(target)),
+      escalate: (ref, reason) => {
+        const coordinator = integrate();
+        if (coordinator) coordinator.recordRefreshBehind(ref, reason);
+        else logger.debug(`epic ${ref} integration refresh behind develop (retrying): ${reason}`);
+      },
+      isIntegrating: (ref) => (integrate()?.activePhase(ref) ?? null) !== null,
+      onResolvingChanged: (epicRef) => this.onEpicMergeStep?.({ workspaceId, epicRef }),
+    });
+    this.refreshes.set(workspaceId, refresh);
+    return refresh;
   }
 
   private escalateEpicIntegration(epicRef: TrackerRef, reason: string): void {
     this.onError(`epic ${epicRef} whole-Epic integrate escalated: ${reason}`);
   }
 
-  private recordEpicIntegration(workspace: WorkspaceRow, { epicRef, mergeCommit, memberRefs }: { epicRef: TrackerRef; mergeCommit: string | null; memberRefs: TrackerRef[] }): Promise<void> {
+  private async recordEpicIntegration(workspace: WorkspaceRow, { epicRef, mergeCommit, memberRefs }: { epicRef: TrackerRef; mergeCommit: string | null; memberRefs: TrackerRef[] }): Promise<void> {
+    const merged = await this.recordInterruptedPublishes(workspace, epicRef);
     return recordAndCloseIntegratedEpic({
       epicRef,
-      settle: () => this.tasks.markEpicIntegrated(workspace.id, epicRef, { mergeCommit, memberRefs }),
+      repoDir: workspace.workingDir,
+      settle: () => this.tasks.markEpicIntegrated(workspace.id, epicRef, { mergeCommit: mergeCommit ?? merged.get(HOME_REPO_PATH) ?? null, memberRefs }),
       resolveAdapter: () => this.resolveAdapter(workspace.workingDir, (slug) => this.tasks.mdFeatureIndex(workspace.id, slug), workspaceTrackerSettings(workspace)),
       onError: this.onError,
     });
+  }
+
+  /** A crash between a publish and its event leaves only Git knowing the merge commit, and only until the Epic branch is deleted. */
+  private async recordInterruptedPublishes(workspace: WorkspaceRow, epicRef: TrackerRef): Promise<Map<string, string>> {
+    const merged = mergeOidByRepo((await this.epicMergeEvents?.list(workspace.id, epicRef)) ?? [], HOME_REPO_PATH);
+    const branch = integrationBranchName(epicRef);
+    if (!(await Git.branchExists(workspace.workingDir, branch))) return merged;
+    const home = { path: HOME_REPO_PATH, dir: workspace.workingDir, baseBranch: await Git.symbolicBranch(workspace.workingDir) };
+    await forEachYielding([home, ...(await epicChildRepos(workspace.workingDir, epicRef))], async ({ path, dir, baseBranch }) => {
+      if (baseBranch === null || merged.has(path)) return;
+      const mergeOid = await Git.taskMergeCommit(dir, baseBranch, branch);
+      if (mergeOid === null) return;
+      merged.set(path, mergeOid);
+      await this.epicMergeEvents?.append(workspace.id, epicRef, { step: 'merged', mergeOid, ...(path === HOME_REPO_PATH ? {} : { repo: path }) });
+    });
+    return merged;
   }
 
   stopWorkspace(workspaceId: number): void { this.entries.delete(workspaceId); }
@@ -296,9 +336,12 @@ export class TrackerEpicService implements EpicService {
   }
 
   async refreshAfterDefaultBranchAdvance(workingDir: string, defaultBranch: string): Promise<void> {
-    const workspace = (await this.getWorkspaces()).find((candidate) => candidate.workingDir === workingDir);
-    const entry = workspace && this.entries.get(workspace.id);
-    if (entry) await entry.epics.refreshAfterDefaultBranchAdvance(defaultBranch);
+    // A Child Repo that is also its own Workspace advances both Workspaces' Epics.
+    const affected = (await this.getWorkspaces()).filter((candidate) => candidate.workingDir === workingDir || workingDir.startsWith(candidate.workingDir + sep));
+    for (const workspace of affected) {
+      const homeBase = workspace.workingDir === workingDir ? defaultBranch : await Git.symbolicBranch(workspace.workingDir);
+      if (homeBase !== null) await this.entries.get(workspace.id)?.epics.refreshAfterDefaultBranchAdvance(homeBase);
+    }
   }
 
   async listEpics(workspaceId: number): Promise<Epic[]> {
@@ -329,13 +372,18 @@ export class TrackerEpicService implements EpicService {
     const row = (await this.tasks.listStoredEpics(workspaceId)).find((candidate) => candidate.trackerRef === epicRef);
     return await orFallback(
       async () => {
-        if (row?.state === 'integrated') return row.mergeCommit ? await Git.diffMergeCommit(workspace.workingDir, row.mergeCommit) : '';
+        if (row?.state === 'integrated') return await this.integratedDiff(workspace, epicRef, row.mergeCommit);
         const base = await orFallback(
           () => resolveRepositoryDefaultBranch(workspace.workingDir),
           { op: 'epicService.epicDiff.defaultBranch', level: 'warn', context: { workspaceId, repoDir: workspace.workingDir } },
           null,
         );
-        return base === null ? '' : await Git.diffUnified(workspace.workingDir, base, integrationBranchName(epicRef));
+        const branch = integrationBranchName(epicRef);
+        const diffs = base === null ? [] : [await Git.diffUnified(workspace.workingDir, base, branch)];
+        for (const { path, dir, baseBranch } of await epicChildRepos(workspace.workingDir, epicRef)) {
+          if (baseBranch !== null) diffs.push(await Git.diffUnified(dir, baseBranch, branch, path));
+        }
+        return joinDiffs(diffs);
       },
       {
         op: 'epicService.epicDiff',
@@ -351,6 +399,16 @@ export class TrackerEpicService implements EpicService {
       },
       '',
     );
+  }
+
+  private async integratedDiff(workspace: WorkspaceRow, epicRef: TrackerRef, homeMergeOid: string | null): Promise<string> {
+    const diffs = homeMergeOid === null ? [] : [await Git.diffMergeCommit(workspace.workingDir, homeMergeOid)];
+    const merged = mergeOidByRepo((await this.epicMergeEvents?.list(workspace.id, epicRef)) ?? [], HOME_REPO_PATH);
+    await forEachYielding(merged, async ([path, mergeOid]) => {
+      const dir = join(workspace.workingDir, path);
+      if (path !== HOME_REPO_PATH && existsSync(join(dir, '.git'))) diffs.push(await Git.diffMergeCommit(dir, mergeOid, path));
+    });
+    return joinDiffs(diffs);
   }
 
   private async epicData(workspaceId: number) {
@@ -394,13 +452,11 @@ export class TrackerEpicService implements EpicService {
     const timelineEvents: EpicTimelineEvent[] = this.epicMergeEvents
       ? (await this.epicMergeEvents.list(workspaceId, epicRef)).map(({ seq, ts, step }) => ({ seq, at: ts, step }))
       : [];
-    const lastStartedIndex = timelineEvents.map((event) => event.step.step).lastIndexOf('started');
-    const currentIntegration = lastStartedIndex === -1 ? timelineEvents : timelineEvents.slice(lastStartedIndex);
-    const mergeSteps = currentIntegration.map((event) => event.step).filter(isMergeStep);
+    const mergeSteps = currentIntegration(timelineEvents).map((event) => event.step).filter(isMergeStep);
     const { configured, status: ranStatus, labels } = await this.verifyFacts(workspaceId, epicRef);
     const inFlight = integrate?.isInFlight(epicRef) ?? false;
     const status = ranStatus ?? (inFlight ? 'pending' : null);
-    return { integration: { branch, ...integration }, verification: { status, configured, stages: configured ? [{ label: 'Epic workflow', status, verifiers: labels }] : [] }, integrate: { inFlight, held: await this.escalationHold(workspaceId, epicRef), phase: integrate?.activePhase(epicRef) ?? null }, mergeSteps, timelineEvents };
+    return { integration: { branch, ...integration }, verification: { status, configured, stages: configured ? [{ label: 'Epic workflow', status, verifiers: labels }] : [] }, integrate: { inFlight, held: await this.escalationHold(workspaceId, epicRef), phase: integrate?.activePhase(epicRef) ?? null, resolving: this.refreshes.get(workspaceId)?.resolving(epicRef) ?? null }, mergeSteps, timelineEvents };
   }
   private async epicBaseBranch(workspaceId: number): Promise<string | null> { const workspace = (await this.getWorkspaces()).find((candidate) => candidate.id === workspaceId); return workspace ? resolveRepositoryDefaultBranch(workspace.workingDir).catch(() => null) : null; }
   private async verifyFacts(workspaceId: number, epicRef: TrackerRef): Promise<EpicVerifyFacts> {
@@ -423,6 +479,8 @@ export class TrackerEpicService implements EpicService {
     }
   }
 }
+
+const joinDiffs = (diffs: readonly string[]): string => diffs.filter((diff) => diff !== '').join('\n');
 
 function historicalEpicTicket(epic: DerivedEpic): Ticket {
   return { ref: epic.ref, title: epic.title, state: 'closed', labels: [], parent: null, blockedBy: [], body: '', createdAt: '', closedAt: null, assignees: [], blocking: [], isMap: false, url: '' };

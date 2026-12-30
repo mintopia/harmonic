@@ -24,6 +24,7 @@ import {
   workflowStepRuns,
   type AttemptRow,
   type WorkflowStepRunRow,
+  HOME_REPO_PATH,
 } from '../../db/schema.js';
 import { eq } from 'drizzle-orm';
 import { safeSegment } from '../../archive/task-archive.js';
@@ -38,13 +39,14 @@ import type { ApiTaskListItem } from '../dto.js';
 import { escalationCauseSchema, taskClassifierSchema, taskRoutingSchema } from '../../domain/task-routing.js';
 import { attemptTimelineResponseSchema, errorResponse, idParamsSchema, costSchema, attemptUsageSchema, okResponseSchema } from '../schemas.js';
 import { listResponse, paginate, paginationQuerySchema } from '../pagination.js';
-import { diffFilesResponseSchema } from './diff.js';
+import { attemptDiffFilesResponseSchema, repoDiffsSchema } from './diff.js';
 import { deleteTaskKeepingArchive, operatorReasonSchema, recordOperatorActionBestEffort, recordOperatorActionsBestEffort, requestActor } from '../operator-inputs.js';
 import { WorkflowStepRunStore } from '../../domain/workflow-step-runs.js';
 import { resolveTaskWorkflow, resolveWorkflow } from '../../domain/workflow-assignment.js';
 import { resolveVarSources, validateVarOverrides, varOverridesSchema, varValueSchema, workspaceVarsFor } from '../../domain/workflow-vars.js';
 import { parseWorkflowRef } from '../../execution/workflow-engine.js';
 import { pinnedWorkflow, workflowStepsResponse, workflowStepsResponseSchema } from '../workflow-steps-response.js';
+import { attemptRepoDiffFiles, attemptRepoStats, type RepoDiffFile } from '../../execution/repo-diffs.js';
 import { attemptDiffFiles, attemptDiffStat } from '../../execution/worktree-diff.js';
 
 const workflowVarsResponseSchema = z.object({
@@ -167,7 +169,6 @@ const taskWithDepsSchema = z
     id: z.number().meta({ example: 4821 }),
     prompt: z.string().meta({ example: 'Add rate limiting to POST /api/tasks' }),
     workspaceId: z.number().meta({ example: 1 }),
-    /** One of config.ts's HARNESS_IDS; stored as plain text. */
     harness: z.string().meta({ example: 'claude' }),
     model: z.string().meta({ example: 'sonnet-5' }),
     workingDir: z.string().meta({ example: '/home/dev/harmonic' }),
@@ -280,6 +281,7 @@ const taskSchema = taskWithDepsSchema
     /** The latest Attempt's `git diff --numstat` (additions⇥deletions⇥path per line),
      * snapshotted at merging; null before then or in direct mode. */
     stat: z.string().nullable().meta({ example: '96\t0\tsrc/server/rate-limit.ts' }),
+    repoDiffs: repoDiffsSchema,
     /** The running Attempt's `startedAt`; null unless the Task is running (issue #100). */
     runStartedAt: z.number().nullable().meta({ example: 1784032020000 }),
     /** Total tool-call count of the running attempt; null unless the Task is running. */
@@ -354,6 +356,7 @@ const attemptSchema = z
     verifiedHeadOid: z.string().nullable().meta({ example: '0f758cd2200565e7605902a86c2827c65ad25ce0' }),
     /** The PR/MR the open-PR Merge Fate opened for this Attempt; null when none was opened (other fates, or a Code Repository that opens none). */
     pullRequestUrl: z.string().nullable().meta({ example: 'https://github.com/mintopia/harmonic/pull/812' }),
+    pullRequests: z.array(z.object({ repo: z.string().meta({ example: 'services/api' }), url: z.string().meta({ example: 'https://github.com/mintopia/harmonic/pull/812' }) })).describe("Every PR/MR open for this Attempt, one per changed repo; `repo` is '.' for the Home Repo."),
     usage: attemptUsageSchema.nullable(),
     /** Total tool calls this Attempt's session made. */
     toolCalls: z.number().meta({ example: 63 }),
@@ -429,6 +432,7 @@ const diffResponseSchema = z.object({
   stat: z.string().nullable().meta({
     example: '96\t0\tsrc/server/rate-limit.ts\n5\t3\tsrc/server/app.ts',
   }),
+  repos: repoDiffsSchema,
 });
 
 const filterEmpty = (value: string | readonly unknown[] | undefined): boolean =>
@@ -816,7 +820,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
         body: steerInputSchema,
         response: {
           200: okResponseSchema.describe("The message was injected into the running turn or queued at the next boundary of the task's active Attempt, continued its last Attempt's resumable session in a fresh Attempt, resumed a paused task and delivered the message, or relaunched a stranded working task."),
-          409: errorResponse('The task is in a state that cannot be steered (draft, ready, done, or cancelled).'),
+          409: errorResponse('The task is in a state that cannot be steered (draft, ready, done, or cancelled), or it is escalated and another direct-mode Task holds a repository it needs.'),
         },
       },
     },
@@ -922,7 +926,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
         params: idParamsSchema,
         response: {
           200: taskSchema.describe('The task, now done and merged.'),
-          409: errorResponse('The task is not escalated, has no candidate to accept (the branch has no commits ahead of its base), or the merging failed (the detail says why); it stays escalated.'),
+          409: errorResponse('The task is not escalated, has no candidate to accept (the branch has no commits ahead of its base), needs a repository another direct-mode Task holds, or the merging failed (the detail says why); it stays escalated.'),
         },
       },
     },
@@ -946,7 +950,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
         response: {
           200: taskSchema.describe('The task, back in the Attempt loop.'),
           400: errorResponse('Session re-use was requested without `startNow` or with a changed Harness, or only one of `harness`/`model` was sent.'),
-          409: errorResponse('The task is not escalated.'),
+          409: errorResponse('The task is not escalated, or `startNow` was sent while another direct-mode Task holds a repository it needs; it stays escalated.'),
         },
       },
     },
@@ -1046,9 +1050,12 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
     {
       schema: {
         tags: ['Attempts'],
-        description: 'Start an attempt for a ready task.',
+        description: 'Start an attempt for a ready task. A direct-mode Task waits its turn: while another Task holds its Working Directory, or a Child Repo they share, it stays `ready` and the request is refused.',
         params: idParamsSchema,
-        response: { 201: attemptSchema.describe('The attempt that just started.') },
+        response: {
+          201: attemptSchema.describe('The attempt that just started.'),
+          409: errorResponse('The task is not ready, or another direct-mode Task (named in the message) holds a repository it needs.'),
+        },
       },
     },
     async (req, reply) => {
@@ -1180,7 +1187,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
     }
     if (log.status !== 'available' && !adapter.exportTranscript) {
       const owner = await archiveOwner(run);
-      const archived = owner ? await ctx.archive.archivedTranscript(owner, run.number, 'implementation', nativePath) : null;
+      const archived = owner ? await ctx.archive.archivedTranscript(owner, run.number, 'implementation', nativePath, session.harness) : null;
       if (archived) {
         log = await readTranscriptLog({ harness: session.harness, path: archived, ...range });
         fromArchive = log.status === 'available';
@@ -1424,15 +1431,17 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
       schema: {
         tags: ['Attempts'],
         description:
-          'Branch and diffstat for the review inbox (worktree-mode attempts only; other fields are null).',
+          'Branch and diffstat for the review inbox (worktree-mode attempts only; other fields are null). `repos` holds one diffstat per repo when the Task spans Child Repos.',
         params: idParamsSchema,
-        response: { 200: diffResponseSchema.describe('The attempt\'s branch and its diffstat against the base; nulls outside worktree mode.') },
+        response: { 200: diffResponseSchema.describe('The attempt\'s branch and its diffstat against the base; nulls outside worktree mode, except `repos`.') },
       },
     },
     async (req) => {
       const run = await ctx.attempts.get(req.params.id);
-      if (!isTaskAttempt(run) || !run.branch || !run.baseBranch) return { branch: null, baseBranch: null, stat: null };
+      if (!isTaskAttempt(run)) return { branch: null, baseBranch: null, stat: null, repos: null };
       const task = await ctx.tasks.get(run.taskId);
+      const repos = await attemptRepoStats(task, run);
+      if (!run.branch || !run.baseBranch) return { branch: null, baseBranch: null, stat: null, repos };
       const stat = await orFallback(
         () => attemptDiffStat(task.workingDir, run),
         {
@@ -1443,7 +1452,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
         },
         null,
       );
-      return { branch: run.branch, baseBranch: run.baseBranch, stat };
+      return { branch: run.branch, baseBranch: run.baseBranch, stat, repos };
     },
   );
 
@@ -1453,10 +1462,10 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
       schema: {
         tags: ['Attempts'],
         description:
-          'Per-file unified-diff hunks for the review pane (worktree-mode attempts only). Empty `files` outside worktree mode or when the branch/worktree is gone.',
+          'Per-file unified-diff hunks for the review pane, each with the repo that owns it. Covers worktree-mode attempts and Tasks that span Child Repos; otherwise, or when the branch/worktree is gone, `files` is empty.',
         params: idParamsSchema,
         querystring: paginationQuerySchema,
-        response: { 200: diffFilesResponseSchema.describe("The attempt's changed files with parsed +/- hunks; empty outside worktree mode.") },
+        response: { 200: attemptDiffFilesResponseSchema.describe("The attempt's changed files with parsed +/- hunks.") },
       },
     },
     async (req) => {
@@ -1465,14 +1474,14 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
       const task = await ctx.tasks.get(run.taskId);
       const { limit, offset } = req.query;
       const files = await orFallback(
-        () => attemptDiffFiles(task.workingDir, run),
+        async () => (await attemptRepoDiffFiles(task, run)) ?? (await attemptDiffFiles(task.workingDir, run)).map((file) => ({ ...file, repo: HOME_REPO_PATH })),
         {
           op: 'attempts.diffFiles',
           level: 'warn',
           notFoundIf: worktreeGone,
           context: { attemptId: run.id, taskId: run.taskId, workingDir: task.workingDir, branch: run.branch ?? undefined },
         },
-        [] as Awaited<ReturnType<typeof attemptDiffFiles>>,
+        [] as RepoDiffFile[],
       );
       const { items, total } = paginate(files, { limit, offset });
       return { files: items, total };

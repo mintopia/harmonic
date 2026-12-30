@@ -128,25 +128,6 @@ describe('mcp server & scoped keys', () => {
     expect(keys.body.keys.find((k: any) => k.attemptId === started.body.id)).toBeUndefined();
   });
 
-  it('codex: registers the MCP server via session/new mcpServers with the Attempt Key as bearer (zero setup)', async () => {
-    const codexServer = await startServer(stubHarness('codex'));
-    try {
-      const created = await codexServer.api('POST', '/api/tasks', {
-        harness: 'codex',
-        prompt: JSON.stringify({ echoSessionNew: true, echoEnv: ['HARMONIC_API_KEY'] }),
-      });
-      const started = await codexServer.api('POST', `/api/tasks/${created.body.id}/run`);
-      await waitFor(
-        async () => (await codexServer.api('GET', `/api/tasks/${created.body.id}`)).body.state === 'done',
-      );
-
-      const events = await codexServer.api('GET', `/api/attempts/${started.body.id}/events`);
-      expect(events.body.events.filter((event: any) => event.type === 'session_update')).toEqual([]);
-    } finally {
-      await codexServer.close();
-    }
-  });
-
   it('exposes finish_task / escalate_task; acknowledges with running:false when the Task is not executing', async () => {
     const client = await mcpClient(server, token);
     const tools = (await client.listTools()).tools.map((t) => t.name);

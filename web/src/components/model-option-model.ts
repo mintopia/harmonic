@@ -1,3 +1,5 @@
+import { harnessLabel } from '../../../src/domain/harness.js';
+import { isSubagentOnly, subagentOnlyReason } from '../../../src/domain/model-catalog.js';
 import type { AppConfig, ModelOption, ModelOptionOverlayEntry } from '../types';
 import { defaultHarnessId, withMissingGlobals } from './verification-override-model';
 
@@ -21,11 +23,12 @@ export function validateModelOption(draft: ModelOption, taken: readonly string[]
   else if (!MODEL_OPTION_ID_PATTERN.test(id)) errors.id = 'Codes are lowercase letters, digits and hyphens, starting with a letter or digit.';
   else if (clash !== -1) errors.id = `Code '${id}' is already used by Model Option ${clash + 1}. Codes must be unique.`;
   const harness = config.harnesses[draft.harness];
-  if (!harness) errors.harness = `Harness '${draft.harness}' is not configured. Configure it in Settings › Integrations, or pick a different Harness.`;
+  if (!harness) errors.harness = `Harness '${harnessLabel(draft.harness)}' is not configured. Configure it in Settings › Integrations, or pick a different Harness.`;
   const model = draft.model.trim();
   if (model === '') errors.model = 'Model is required.';
+  else if (harness && isSubagentOnly(harness, model)) errors.model = subagentOnlyReason(draft.harness, model);
   else if (harness && harness.models.length > 0 && !harness.models.some((m) => m.id === model)) {
-    errors.model = `Model '${model}' is not in the ${draft.harness} model catalog. A Model Option must name a Model the Harness offers.`;
+    errors.model = `Model '${model}' is not in the ${harnessLabel(draft.harness)} model catalog. A Model Option must name a Model the Harness offers.`;
   }
   if (draft.description.trim() === '') errors.description = 'Describe when it fits; the classifier reads this to choose.';
   return errors;

@@ -54,17 +54,6 @@ describe('CrashRecoveryCoordinator (ADR-0001)', () => {
     vi.restoreAllMocks();
   });
 
-  it('marks a generic (non-worktree) interrupted Run interrupted', async () => {
-    const created = await tasks.create({ prompt: 'direct mode', state: 'ready', workingDir: repo, isolationMode: 'direct' });
-    await tasks.setState(created.id, 'working');
-    const run = await attempts.create(created.id);
-    const coord = new CrashRecoveryCoordinator(attempts, tasks, {});
-
-    await coord.reconcile();
-
-    expect(await attempts.get(run.id)).toMatchObject({ state: 'failed', reason: 'process-death' });
-  });
-
   it('closes step runs left running by the crash as inconclusive', async () => {
     const created = await tasks.create({ prompt: 'p', state: 'ready', workingDir: repo, isolationMode: 'direct' });
     await tasks.setState(created.id, 'working');

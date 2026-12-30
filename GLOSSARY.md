@@ -16,6 +16,18 @@ at least one, and the last cannot be deleted. Deleting one is guarded (no
 in-flight work) and cascades to its Tasks, Attempts, and Conversations.
 _Avoid_: project, repo, context
 
+**Home Repo**:
+A **Workspace** whose directory is a git repository with other independent git
+repositories checked out inside it. It has one board and one Resolved Tracker,
+its own; its Tasks can change its **Child Repos**.
+_Avoid_: meta-repo, agent repo, monorepo, parent repo
+
+**Child Repo**:
+A git repository checked out inside a **Home Repo**, with its own history,
+remote and base branch. It is not a submodule, and the Home Repo does not track
+its files.
+_Avoid_: submodule, nested repo, sub-repo, project
+
 **Scope**:
 Whether a view is bound to one Workspace or to the whole instance. Two values:
 **Workspace scope** (the default — every page reads only the active Workspace)
@@ -179,7 +191,7 @@ repo's `origin` remote (github.com, gitlab.com, otherwise a host that answers
 Forgejo's version endpoint or GitLab's web manifest); git is never detected and needs an explicit
 override. Overridable per Workspace. Independent of the Resolved Tracker: a Jira
 Workspace still has a Code Repository, and a Forgejo Workspace usually has the
-same host for both.
+same host for both. In a **Home Repo**, each **Child Repo** has its own.
 _Avoid_: code host, git provider, remote
 
 **Configured Tracker**:
@@ -477,6 +489,10 @@ it. Its mere existence is the Epic's only persisted execution state. It is cut
 when the first worktree-mode Member becomes ready, so an Epic whose Members are
 all direct-mode never has one; Harmonic never switches the base checkout's
 branch.
+When a Member runs in Kubernetes it is also published to `origin`, in every
+repo, and deleted there on retirement unless it holds unmerged commits.
+In a **Home Repo** it is cut in every switched-on **Child Repo** too, each off
+the branch checked out there.
 _Avoid_: feature branch, epic branch
 
 **Refresh**:
@@ -484,7 +500,9 @@ Keeping an Integration branch fresh: whenever the default branch advances,
 merge it **into** each live Integration branch (merge, never rebase — Member
 worktrees fork off it and a rebase would rewrite history under them), under
 the same merge mutex as every other merge. A refresh conflict gets one
-bounded agent merge-resolution turn; a refresh that cannot complete is
+bounded agent merge-resolution turn, and whole-Epic integration waits while
+that turn runs in the Home Repo or any Child Repo; a refresh that cannot
+complete is
 **recorded quietly and retried on the next trigger, never raised as an
 operator hold** (ADR-0001). "Rebase" is not used anywhere in the model.
 _Avoid_: sync, catch-up merge
@@ -543,7 +561,8 @@ _Avoid_: integration task, epic run
 
 **Whole-Epic integrate**:
 Merging the Integration branch into the default branch — a merge commit under
-the mutex, the post-merge check on the merged default tip (the one **detached**
+the mutex (in a **Home Repo**, one in every changed repo, or in none), the
+post-merge check on the merged default tip (the one **detached**
 check left in the system, ADR-0028), revert-and-escalate on red (ADR-0001) —
 then retiring the branch. Runs only when the integrate gate is open and Epic
 Pre-Merge Verification passes; a cheap ancestor check first keeps it idempotent
@@ -659,7 +678,7 @@ satisfies dependent Tickets.
 
 **Merge**:
 The Ticket-level step after a passing verdict, one policy on every path
-(ADR-0001): under an in-process mutex per Workspace repository, an ordinary merge commit of the ticket
+(ADR-0001): under an in-process mutex per repository, an ordinary merge commit of the ticket
 branch — onto the Integration branch for an Epic Member, onto develop
 otherwise — then the deterministic verify commands once on the merged base
 tip. Green releases the mutex; red discards the merge and escalates. A
@@ -670,7 +689,9 @@ no one's commit is overwritten (ADR-0040). A verdict attaches to the Attempt,
 never to a SHA. When the merged branch is checked out in the base checkout,
 Harmonic brings its files forward path by path. It never switches that
 checkout's branch, overwrites the operator's uncommitted work, or lets a dirty
-checkout block the merge (ADR-0039).
+checkout block the merge (ADR-0039). A Task spanning several repos publishes
+only once every changed repo's merge is built, holding their mutexes in one
+fixed order. A rerun skips repos already merged (ADR-0060).
 _Avoid_: accept, merge gate, land (banned)
 
 ### Pause and Resume
@@ -726,12 +747,13 @@ _Avoid_: warm timer, cache TTL, warm clock
 
 **Harness**:
 An agent CLI that Harmonic drives to execute Attempts — Claude (Claude Code),
-Codex, Copilot, or OpenCode — exclusively over ACP. A **closed set of four**:
+Codex, Copilot, OpenCode, or Antigravity — exclusively over ACP. A **closed set of five**:
 each needs a code Adapter, so operators tune a Harness's config (command, args,
 env, its Model catalog) but cannot add a Harness. Each Harness owns a **Model
 catalog** and a single **`cacheWarmSeconds`** — the warm-window estimate that
-seeds a Session's derived warm-until. OpenCode runs unattended via its
-`--auto` spawn flag (it has no full-access ACP mode to flip into), and is a
+seeds a Session's derived warm-until. OpenCode and Antigravity have no
+full-access ACP mode, so each is given full access when it is spawned for an
+unattended Attempt; their Conversations still ask. OpenCode is a
 multi-**Provider** router whose catalog can be discovered at runtime (see
 Harness Capability). (ADR-0025.)
 _Avoid_: agent (ambiguous), backend, provider (a Provider is what a routing
@@ -759,12 +781,16 @@ _Avoid_: feature, plugin, extension
 
 **Model**:
 A first-class entry in a Harness's **Model catalog** —
-`{ id, price, contextWindow }` — the unit a Task, Conversation, or Subagent
+`{ id, price, contextWindow, subagentOnly }` — the unit a Task, Conversation, or Subagent
 pins. Owned by its Harness, so the same id may carry a *different* price under a
 different Harness (Copilot). The catalog is **open**: a custom id is a valid
 entry with no price / context window, so its Cost is flagged *incomplete*, never
 a fake zero. Selecting a different Harness **resets** the Model to that Harness's
-default rather than carrying a stale value. Cache warmth is a Harness property
+default rather than carrying a stale value. An entry may be **Subagent only**:
+priced so that Cost stays complete, but never offered as a choice, because the
+Harness runs it only for its own Subagents. Where a Harness treats reasoning
+effort as part of the model id (Antigravity), each effort is its own Model.
+Cache warmth is a Harness property
 (`cacheWarmSeconds`), not the Model's. (ADR-0022.)
 _Avoid_: model string, model name (a Model is a catalog entry, not a bare id)
 
@@ -813,8 +839,8 @@ enabled — the one-click **automation gate** that stops *new* pickups. It does
 orthogonal control (an operator may leave running Tasks alone while switching
 automation off, or freeze everything mid-flight without disabling automation).
 It also honours the Work Context
-House Rule as a pick predicate: it will not start an Attempt into a Work
-Context already occupied by a working Ticket.
+House Rule: it will not start an Attempt into a Work Context another Ticket
+already holds.
 _Avoid_: daemon, worker pool
 
 **Guardrail**:
@@ -837,8 +863,12 @@ The (Working Directory + branch) an automatic execution occupies — in *direct*
 mode the shared directory on its live branch, in *worktree* mode the Task's own
 worktree and branch. The unit of the **House Rule**: at most **one automatic
 execution per Work Context** may be working at once, so unverified work is
-never stacked on top of. Enforced by the Auto-Runner as a pick predicate
-(ADR-0001) — a scheduler predicate, never a lease.
+never stacked on top of. In *direct* mode it covers every repo the Ticket can
+change: two direct-mode Tickets take turns when one's Working Directory is the
+other's, or is a usable, switched-on **Child Repo** of it (ADR-0060). A
+*working* or *paused* Ticket holds it. The rule applies to every start, by the
+Auto-Runner or by hand; a Ticket that has to wait stays *ready* and names the
+holder. Checked when a Ticket starts (ADR-0001), never a lease.
 _Avoid_: workspace (that is the board container), sandbox
 
 **Verification**:
@@ -937,8 +967,8 @@ _Avoid_: root process (fine inside Process-Tree internals; the UI term is Agent)
 **Subagent**:
 A nested agent a Harness spawns within an Attempt or Conversation — itself a
 token-spending session with its own model and Usage. Discovered from the
-Harness's native logs; its Usage rolls up into the parent's. Claude and
-Copilot spawn them; Codex does not.
+Harness's native logs; its Usage rolls up into the parent's. Claude,
+Codex, Copilot and Antigravity spawn them.
 _Avoid_: helper, child task
 
 **Process Tree**:
@@ -951,7 +981,8 @@ _Avoid_: call graph
 **Harness Adapter**:
 The per-Harness code module behind which all harness-specific knowledge
 lives: spawn tweaks (quirk workarounds), the model pin — spawn-time env
-(Claude, Codex) or ACP `session/set_model` after `session/new` (Copilot) —
+(Claude, Codex) or ACP `session/set_model` after `session/new` (Copilot,
+OpenCode, Antigravity) —
 and the Usage Collector. Keyed by Harness; operator config holds only
 what is genuinely operator-tunable. Carries an **optional** `capabilities`
 extension point (see Harness Capability) that a Harness declares only if it
@@ -961,8 +992,8 @@ _Avoid_: plugin, driver
 **Usage Collector**:
 The per-Harness mechanism that parses the Harness's native session logs into
 Usage and the Process Tree — a per-model token breakdown across the parent and
-every Subagent session. Claude and Codex read jsonl transcripts; Copilot and
-OpenCode read their SQLite session stores. Each Harness has exactly one. ACP result metadata and OTel
+every Subagent session. Claude, Codex and Antigravity read jsonl transcripts;
+Copilot and OpenCode read their SQLite session stores. Each Harness has exactly one. ACP result metadata and OTel
 are no longer the source (see ADR 0009).
 _Avoid_: log parser (it is more than one log)
 

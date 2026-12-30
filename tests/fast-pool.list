@@ -16,8 +16,6 @@ tests/api-request.test.ts
 tests/async-db.test.ts
 tests/attempt-chat-model.test.ts
 tests/attempt-duration.test.ts
-tests/attempt-failure.test.ts
-tests/attempt-guardrail-snapshot.test.ts
 tests/attempt-log-firehose.test.ts
 tests/attempt-log-stream-model.test.ts
 tests/attempt-prompt.test.ts
@@ -39,7 +37,6 @@ tests/conversation-steering-model.test.ts
 tests/conversation-telemetry-model.test.ts
 tests/conversation-transcript-model.test.ts
 tests/cost-chart.test.ts
-tests/critic-prompt.test.ts
 tests/critic-schema.test.ts
 tests/db-migration.test.ts
 tests/directory-picker-model.test.ts
@@ -63,17 +60,16 @@ tests/graph-view.test.ts
 tests/guardrail-budget.test.ts
 tests/guardrail-config.test.ts
 tests/guardrail-signals.test.ts
+tests/harness-glyph.test.ts
 tests/heatmap-model.test.ts
 tests/id-format.test.ts
 tests/inherit-field-model.test.ts
-tests/jev-gate-policy.test.ts
 tests/lifecycle-timeline-model.test.ts
 tests/markdown.test.ts
 tests/md-feature-index.test.ts
 tests/merge-progress-model.test.ts
 tests/mirror-coordinator.test.ts
 tests/mirror.test.ts
-tests/model-filter.test.ts
 tests/no-console-in-src.test.ts
 tests/onboarding-model.test.ts
 tests/opencode-transcript.test.ts
@@ -135,7 +131,6 @@ tests/ui-primitives.test.ts
 tests/unified-diff.test.ts
 tests/verification-override-model.test.ts
 tests/waitfor-timeout.test.ts
-tests/work-context-key.test.ts
 tests/work-ordering.test.ts
 tests/workspace-delete.test.ts
 tests/workspace-model.test.ts

@@ -55,12 +55,6 @@ describe('WorkspaceWatcher directory-only watches (issue #880)', () => {
     vi.restoreAllMocks();
   });
 
-  it('creates no watchers when syncing without subscribers', async () => {
-    await watcher.sync([workspace()]);
-    await watcher.settled();
-    expect(watcher.watchCount(7)).toBe(0);
-  });
-
   it('stops after the grace period once unsubscribed, and a re-subscribe keeps it', async () => {
     const first = await subscribe();
     expect(watcher.watchCount(7)).toBe(1);

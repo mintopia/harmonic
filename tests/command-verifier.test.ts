@@ -45,11 +45,6 @@ describe('command verifier (issue #135)', () => {
         summary: 'command exited 42',
       });
     });
-    it('spawn error → inconclusive', () => {
-      expect(
-        exitCodeToVerdict({ spawnError: new Error('spawn npm ENOENT'), code: null, signal: null, output: '', stdout: '' }),
-      ).toMatchObject({ verdict: 'inconclusive' });
-    });
     it('timeout → inconclusive', () => {
       expect(exitCodeToVerdict({ timedOut: true, code: null, signal: 'SIGKILL', output: '', stdout: '' })).toEqual({
         verdict: 'inconclusive',

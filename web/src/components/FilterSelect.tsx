@@ -15,6 +15,7 @@ export function FilterSelect({
   selected,
   onChange,
   capitalize,
+  optionLabel = (value) => value,
 }: {
   /** Singular filter name for the multi-count summary, e.g. `State`. */
   label: string;
@@ -24,6 +25,7 @@ export function FilterSelect({
   selected: string[];
   onChange: (next: string[]) => void;
   capitalize?: boolean;
+  optionLabel?: (value: string) => string;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -48,7 +50,7 @@ export function FilterSelect({
     onChange(selected.includes(value) ? selected.filter((v) => v !== value) : [...selected, value]);
 
   const summary =
-    selected.length === 0 ? allLabel : selected.length === 1 ? selected[0]! : `${label} · ${selected.length}`;
+    selected.length === 0 ? allLabel : selected.length === 1 ? optionLabel(selected[0]!) : `${label} · ${selected.length}`;
 
   return (
     <div ref={ref} className="relative">
@@ -81,7 +83,7 @@ export function FilterSelect({
                 onClick={() => toggle(o)}
               >
                 <Icon name="check" className={`size-3.5 text-accent ${on ? '' : 'opacity-0'}`} />
-                {o}
+                {optionLabel(o)}
               </button>
             );
           })}

@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
-import { AcpConnection, AcpConnectionClosedError } from './connection.js';
+import { AcpConnection, AcpConnectionClosedError, AcpRequestError } from './connection.js';
+import { SecretMask } from './secret-mask.js';
 import { startOperation } from '../telemetry/operations.js';
 
 /**
@@ -21,6 +22,40 @@ export class AcpHandshakeTimeoutError extends Error {
     super(`ACP handshake did not complete within ${timeoutMs}ms`);
     this.name = 'AcpHandshakeTimeoutError';
   }
+}
+
+/** The harness refused to open a Session because nobody is logged in to it. */
+export class AcpLoginRequiredError extends Error {
+  constructor(help: string) {
+    super(help);
+    this.name = 'AcpLoginRequiredError';
+  }
+}
+
+/** The harness ended the turn normally, but its last message was a report that the turn had failed. */
+export class AcpTurnFailedError extends Error {
+  constructor(message: string, public readonly result: PromptResult) {
+    super(message);
+    this.name = 'AcpTurnFailedError';
+  }
+}
+
+export interface LastTurnMessage {
+  harnessMessageId: string | null;
+  text: string;
+}
+
+/** Returns the reason a turn failed when its last message is the harness's own error report, else null. */
+export type FindTurnError = (turn: { sessionId: string; lastMessage: LastTurnMessage }) => Promise<string | null>;
+
+const ACP_AUTH_REQUIRED = -32000;
+
+/** How one harness process logs in over ACP. */
+export interface AcpLogin {
+  /** The key to log in with, already in the harness's environment under the name `methodId` reads; absent to use the harness's own stored login. */
+  apiKey?: { methodId: string; value: string } | undefined;
+  /** Tells the operator how to log in; shown when the harness reports that no login exists. */
+  help: string;
 }
 
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 120_000;
@@ -152,6 +187,7 @@ export class AcpDriver {
    */
   private loading = false;
   private lastActivityAt = 0;
+  private lastMessage: LastTurnMessage | null = null;
   private readonly outstandingTools = new Set<string>();
   private completionGraceMs: number | null = null;
 
@@ -162,14 +198,18 @@ export class AcpDriver {
     private readonly promptInactivityTimeoutMs?: number,
     /** Bound for the whole handshake/load sequence, ms; 0 disables it. */
     private readonly handshakeTimeoutMs: number = DEFAULT_HANDSHAKE_TIMEOUT_MS,
+    /** ACP login for a harness that needs one; its key is masked in everything the harness sends. */
+    private readonly login?: AcpLogin,
+    private readonly findTurnError?: FindTurnError,
   ) {
     this.connection = new AcpConnection(child.stdin!, child.stdout!, {
       onSessionUpdate: (params) => {
         this.observeActivity(params.update);
+        this.observeMessage(params.update);
         handlers.onSessionUpdate(params.update, this.loading);
       },
       onRequest: handlers.onRequest,
-    });
+    }, new SecretMask(login?.apiKey ? [login.apiKey.value] : []));
     this.exited = new Promise<never>((_, reject) => {
       child.on('error', (err) => reject(new Error(`harness spawn failed: ${err.message}`)));
       child.on('exit', (code, signal) =>
@@ -192,6 +232,21 @@ export class AcpDriver {
     )) as AcpInitializeResult;
     onInitialize?.(result);
     return result;
+  }
+
+  /** Logs in with the chosen key, then sends the request that opens a Session. */
+  private async openSession(method: 'session/new' | 'session/load', params: unknown): Promise<unknown> {
+    if (this.login?.apiKey) {
+      await this.race(this.connection.request('authenticate', { methodId: this.login.apiKey.methodId }));
+    }
+    try {
+      return await this.race(this.connection.request(method, params));
+    } catch (err) {
+      if (this.login && err instanceof AcpRequestError && err.code === ACP_AUTH_REQUIRED && /authentication required/i.test(err.detail)) {
+        throw new AcpLoginRequiredError(this.login.help);
+      }
+      throw err;
+    }
   }
 
   private withHandshakeTimeout<T>(work: () => Promise<T>): Promise<T> {
@@ -227,9 +282,7 @@ export class AcpDriver {
     try {
       const sessionId = await operation.run(() => this.withHandshakeTimeout(async () => {
         await this.initialize(opts.onInitialize, opts.clientCapabilities);
-        const session = (await this.race(
-          this.connection.request('session/new', { cwd: opts.cwd, mcpServers: opts.mcpServers ?? [] }),
-        )) as { sessionId: string; modes?: { availableModes?: { id: string }[]; currentModeId?: string } };
+        const session = (await this.openSession('session/new', { cwd: opts.cwd, mcpServers: opts.mcpServers ?? [] })) as { sessionId: string; modes?: { availableModes?: { id: string }[]; currentModeId?: string } };
         this.sessionId = session.sessionId;
         this.availableModes = AcpDriver.modeIdsOf(session.modes);
         this.currentModeId = session.modes?.currentModeId ?? null;
@@ -296,14 +349,12 @@ export class AcpDriver {
     this.loading = true;
     let loaded: { modes?: { availableModes?: { id: string }[]; currentModeId?: string } };
     try {
-      loaded = (await this.race(
-        this.connection.request('session/load', {
-          sessionId: opts.sessionId,
-          cwd: opts.cwd,
-          mcpServers: opts.mcpServers ?? [],
-          ...(needsRoots ? { additionalDirectories: opts.additionalDirectories } : {}),
-        }),
-      )) as { modes?: { availableModes?: { id: string }[] } };
+      loaded = (await this.openSession('session/load', {
+        sessionId: opts.sessionId,
+        cwd: opts.cwd,
+        mcpServers: opts.mcpServers ?? [],
+        ...(needsRoots ? { additionalDirectories: opts.additionalDirectories } : {}),
+      })) as { modes?: { availableModes?: { id: string }[] } };
     } finally {
       this.loading = false;
     }
@@ -352,8 +403,18 @@ export class AcpDriver {
       this.outstandingTools.delete(id);
   }
 
+  private observeMessage(update: { sessionUpdate: string; [key: string]: unknown }): void {
+    if (update.sessionUpdate !== 'agent_message_chunk') return;
+    const content = update.content as { type?: unknown; text?: unknown } | undefined;
+    if (content?.type !== 'text' || typeof content.text !== 'string') return;
+    const harnessMessageId = typeof update.messageId === 'string' ? update.messageId : null;
+    const previous = this.lastMessage?.harnessMessageId === harnessMessageId ? this.lastMessage.text : '';
+    this.lastMessage = { harnessMessageId, text: previous + content.text };
+  }
+
   /**
-   * One prompt turn on the current session; rejects if the harness dies first.
+   * One prompt turn on the current session; rejects if the harness dies first,
+   * and with {@link AcpTurnFailedError} if its last message reports a failure.
    * When an inactivity bound is configured it also rejects with
    * {@link AcpPromptTimeoutError} — after cancelling the in-flight turn — if the
    * harness falls silent (no `session/update`, no outstanding tool call) for
@@ -361,9 +422,14 @@ export class AcpDriver {
    * instead of blocking forever.
    */
   async prompt(prompt: unknown): Promise<PromptResult> {
+    this.lastMessage = null;
     const request = this.connection.request('session/prompt', { sessionId: this.sessionId, prompt });
-    if (!this.promptInactivityTimeoutMs) return this.race(request);
-    return this.race(this.withInactivityTimeout(request, this.promptInactivityTimeoutMs));
+    const result: PromptResult = await this.race(
+      this.promptInactivityTimeoutMs ? this.withInactivityTimeout(request, this.promptInactivityTimeoutMs) : request,
+    );
+    const reason = this.lastMessage && (await this.findTurnError?.({ sessionId: this.sessionId, lastMessage: this.lastMessage }));
+    if (reason) throw new AcpTurnFailedError(reason, result);
+    return result;
   }
 
   private withInactivityTimeout<T>(request: Promise<T>, timeoutMs: number): Promise<T> {

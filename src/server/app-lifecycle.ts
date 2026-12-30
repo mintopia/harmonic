@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+import { childRepoPaths } from '../execution/task-worktree.js';
 import type { Scheduler } from '../scheduler/scheduler.js';
 import type { Runner } from '../execution/runner.js';
 import type { AutoRunner } from '../execution/auto-runner.js';
@@ -18,6 +20,14 @@ import { forEachYielding } from '../reliability/yield.js';
 import { logger } from '../logger.js';
 import { errorMessage, type BackgroundWork } from '../error-handling.js';
 import { startOperation } from '../telemetry/operations.js';
+
+async function inEveryRepo(homeDir: string, sweep: (dir: string) => Promise<string[]>): Promise<string[]> {
+  const removed = await sweep(homeDir);
+  await forEachYielding(await childRepoPaths(homeDir), async (path) => {
+    removed.push(...(await sweep(join(homeDir, path))));
+  });
+  return removed;
+}
 
 const SHUTDOWN_DRAIN_MS = 5_000;
 
@@ -94,7 +104,7 @@ export function registerStartup(app: App, deps: {
     await forEachYielding(workspaceList, async (workspace) => {
       const operation = startOperation({ type: 'worktree.merge-sweep', attributes: { 'workspace.id': workspace.id } });
       try {
-        const removed = await operation.run(() => sweepStaleMergeWorktrees(workspace.workingDir));
+        const removed = await operation.run(() => inEveryRepo(workspace.workingDir, (dir) => sweepStaleMergeWorktrees(dir)));
         operation.update({ 'worktree.merge_sweep.removed': removed.length });
         operation.end();
         for (const path of removed) {
@@ -114,7 +124,7 @@ export function registerStartup(app: App, deps: {
     await forEachYielding(workspaceList, async (workspace) => {
       const operation = startOperation({ type: 'worktree.epic-refresh-sweep', attributes: { 'workspace.id': workspace.id } });
       try {
-        const removed = await operation.run(() => sweepOrphanedEpicRefreshWorktrees(workspace.workingDir, deps.worktreesDir));
+        const removed = await operation.run(() => inEveryRepo(workspace.workingDir, (dir) => sweepOrphanedEpicRefreshWorktrees(dir, deps.worktreesDir)));
         operation.update({ 'worktree.epic_refresh_sweep.removed': removed.length });
         operation.end();
         for (const path of removed) {

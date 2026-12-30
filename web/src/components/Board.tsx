@@ -21,7 +21,8 @@ import { EpicIntegrationBar } from './EpicIntegrationBar';
 import { useAppContext } from '../app-context';
 import { SessionWarmthChip } from './SessionWarmthChip';
 import { ResumeDialog } from './ResumeDialog';
-import { formatModelLabel, providerLabel } from './TaskIdentity';
+import { formatModelLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import {
   blockerBadge,
   blockerCountPip,
@@ -161,7 +162,7 @@ function PauseResumeButton({ task }: { task: Task }) {
 function WhoLine({ harness, model, routedBy, classifier }: { harness: string; model: string; routedBy?: string; classifier?: NonNullable<Task['classifier']> }) {
   return (
     <span className="min-w-0 truncate text-small text-muted">
-      {providerLabel(harness)} · {formatModelLabel(model)}
+      {harnessLabel(harness)} · {formatModelLabel(model)}
       {routedBy && (
         <span className="ml-1.5 rounded-full bg-tool-tint px-[7px] py-px text-[10px] font-semibold text-tool">
           <span className="sr-only">Routed by </span>

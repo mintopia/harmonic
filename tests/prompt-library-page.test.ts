@@ -161,6 +161,17 @@ describe('Prompt Library page', () => {
     expect(changes).toBe(0);
   });
 
+  it('offers the code Harmonic reads when an engine fragment is edited, and says so', async () => {
+    const host = await mountLibrary([...LIB, prompt('childRepos', { bundled: true, category: 'fragment' })]);
+    await click([...host.querySelectorAll('label')].find((l) => l.textContent?.includes('Include engine fragments'))?.querySelector('input'));
+    await click(host.querySelector('[data-prompt="childRepos"] button'));
+    await type(host.querySelector('#prompt-text') as HTMLTextAreaElement, 'My repos: {repos}');
+    await click(footerSave(host));
+    const name = host.ownerDocument.querySelector('#prompt-fork-code') as HTMLInputElement;
+    expect(name.value).toBe('childRepos-edited');
+    expect(host.ownerDocument.body.textContent).toContain('Harmonic sends it in place of childRepos while its code is childRepos-edited');
+  });
+
   it('keeps the edit and the typed code when the server refuses a bundled save', async () => {
     const host = await mountLibrary();
     vi.spyOn(api, 'createPrompt').mockRejectedValue(new ApiError(400, 'Include cycle: my-implement → team-style → my-implement', 'validation'));
@@ -363,12 +374,6 @@ describe('Prompt Library page', () => {
     expect(blocks[1]?.querySelector('textarea, input')).toBeNull();
     expect(blocks[2]?.textContent).toContain('verdict contract');
     expect(api.assemblePrompt).toHaveBeenCalledWith('critic', '');
-  });
-
-  it('shows the assembled view for a bundled prompt', async () => {
-    const host = await mountLibrary();
-    await click(host.querySelector('[data-prompt="implement"] button'));
-    expect((host.querySelector('[data-testid="step-sends"] textarea') as HTMLTextAreaElement).value).toContain('Implement');
   });
 
   it('switches the assembled view between the editable structure and the read-only filled preview', async () => {

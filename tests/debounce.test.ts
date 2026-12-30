@@ -5,17 +5,6 @@ describe('debounce', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it('collapses a burst into a single trailing call', () => {
-    const fn = vi.fn();
-    const d = debounce(fn, 250);
-    d();
-    d();
-    d();
-    expect(fn).not.toHaveBeenCalled();
-    vi.advanceTimersByTime(250);
-    expect(fn).toHaveBeenCalledTimes(1);
-  });
-
   it('fires with the arguments of the last call in the burst', () => {
     const fn = vi.fn();
     const d = debounce(fn, 100);

@@ -104,6 +104,8 @@ const workspace = {
   exportIncludeStates: null,
   configuredTracker: null,
   codeRepository: null,
+  disabledChildRepos: null,
+  childCodeRepositories: null,
   triageLabels: null,
   archiveRetentionDays: null,
   archiveRetentionMaxTotalMB: null,
@@ -161,6 +163,7 @@ export const task = {
     ' src/db/schema.ts                 | 22 ++++++',
     ' web/src/openapi.json             | 14 ------',
   ].join('\n'),
+  repoDiffs: null,
   runStartedAt: null,
   toolCount: null,
   attemptId: null,
@@ -174,9 +177,9 @@ export const task = {
 } satisfies Task;
 
 export const runs = [
-  { id: 501, pullRequestUrl: null, taskId: 172, number: 1, state: 'failed', reason: 'pnpm test failed — 2 assertions in guardrail-defaults.test.ts.', stopReason: null, sessionId: '01H9ABC1', prompt: null, branch: 'harmonic/task-172', baseBranch: 'develop', usage: null, cost: null, toolCalls: 52, startedAt: T0 + min(3), finishedAt: T0 + min(18) },
-  { id: 502, pullRequestUrl: null, taskId: 172, number: 2, state: 'failed', reason: 'Critic blocked — defaults leaked into per-task overrides.', stopReason: null, sessionId: '01H9ABC2', prompt: null, branch: 'harmonic/task-172', baseBranch: 'develop', usage: null, cost: null, toolCalls: 53, startedAt: T0 + min(20), finishedAt: T0 + min(29) },
-  { id: 503, pullRequestUrl: 'https://github.com/acme/harmonic-core/pull/214', taskId: 172, number: 3, state: 'completed', reason: null, stopReason: null, sessionId: '01H9…4RT2', prompt: '/implement\n\nTicket #172: Guardrail defaults must not leak into per-task overrides.\n\nGuardrail defaults are being copied into each task\'s override record at creation, so a later change to the workspace default never reaches tasks that inherited it. Keep the override null when the operator did not set one; resolve against the live default at read time.\n\n## Feedback from the previous attempt\n\nThe critic blocked: defaults still leaked into per-task overrides. Store null, resolve at read.', branch: 'harmonic/task-172', baseBranch: 'develop', usage: usage3, cost: cost3, toolCalls: 63, startedAt: T0 + min(31), finishedAt: T0 + min(90) },
+  { id: 501, pullRequestUrl: null, pullRequests: [], taskId: 172, number: 1, state: 'failed', reason: 'pnpm test failed — 2 assertions in guardrail-defaults.test.ts.', stopReason: null, sessionId: '01H9ABC1', prompt: null, branch: 'harmonic/task-172', baseBranch: 'develop', usage: null, cost: null, toolCalls: 52, startedAt: T0 + min(3), finishedAt: T0 + min(18) },
+  { id: 502, pullRequestUrl: null, pullRequests: [], taskId: 172, number: 2, state: 'failed', reason: 'Critic blocked — defaults leaked into per-task overrides.', stopReason: null, sessionId: '01H9ABC2', prompt: null, branch: 'harmonic/task-172', baseBranch: 'develop', usage: null, cost: null, toolCalls: 53, startedAt: T0 + min(20), finishedAt: T0 + min(29) },
+  { id: 503, pullRequestUrl: 'https://github.com/acme/harmonic-core/pull/214', pullRequests: [{ repo: '.', url: 'https://github.com/acme/harmonic-core/pull/214' }], taskId: 172, number: 3, state: 'completed', reason: null, stopReason: null, sessionId: '01H9…4RT2', prompt: '/implement\n\nTicket #172: Guardrail defaults must not leak into per-task overrides.\n\nGuardrail defaults are being copied into each task\'s override record at creation, so a later change to the workspace default never reaches tasks that inherited it. Keep the override null when the operator did not set one; resolve against the live default at read time.\n\n## Feedback from the previous attempt\n\nThe critic blocked: defaults still leaked into per-task overrides. Store null, resolve at read.', branch: 'harmonic/task-172', baseBranch: 'develop', usage: usage3, cost: cost3, toolCalls: 63, startedAt: T0 + min(31), finishedAt: T0 + min(90) },
 ] satisfies AttemptSummary[];
 
 let stepRunSeq = 5000;
@@ -346,7 +349,7 @@ export const boardEpic = {
   ready: ['431'],
   integration: { branch: 'epic/421', exists: true, tip: 'a1b2c3d' },
   verification: { status: 'pending', configured: true },
-  integrate: { inFlight: false, held: null },
+  integrate: { inFlight: false, held: null, resolving: null },
   mergeSteps: [],
   timelineEvents: [],
   dependsOn: [],
@@ -392,7 +395,7 @@ const boardTask = (id: number, state: Task['state'], extra: Partial<Task> = {}):
   mapTitle: 'Parallel Epic — board band demo',
   trackerLabel: null,
   branch: `harmonic/task-${id}`,
-  stat: null,
+  stat: null, repoDiffs: null,
   runStartedAt: state === 'working' ? Date.now() - min(9) - 33_000 : null,
   toolCount: null,
   attemptId: null,
@@ -467,7 +470,7 @@ export const doneEpic = {
   ready: [],
   integration: { branch: 'epic/422', exists: true, tip: 'd4e5f6a' },
   verification: { status: 'pending', configured: true },
-  integrate: { inFlight: true, held: null },
+  integrate: { inFlight: true, held: null, resolving: null },
   mergeSteps: [],
   timelineEvents: [],
   dependsOn: [],
@@ -493,7 +496,7 @@ export const epic = {
   ready: ['142'],
   integration: { branch: 'epic/166', exists: true, tip: 'a1b2c3d' },
   verification: { status: 'pass', configured: true },
-  integrate: { inFlight: false, held: 'Whole-Epic verification failed on the last attempt — a command check regressed.' },
+  integrate: { inFlight: false, held: 'Whole-Epic verification failed on the last attempt — a command check regressed.', resolving: null },
   mergeSteps: [],
   timelineEvents: [],
   dependsOn: [],
@@ -565,7 +568,7 @@ export const epicChildren: Task[] = [
     humanOnly: false,
     isEpic: false,
     cost: { totalUsd: 12.4, byModel: { 'opus-4.8': 12.4 }, incomplete: false }, origin: 'mirrored', trackerRef: '140', issueWorkflow: 'implement',
-    wayfinderType: null, mapRef: '166', url: null, mapTitle: null, trackerLabel: null, branch: 'harmonic/task-501', stat: null, runStartedAt: null, toolCount: null,
+    wayfinderType: null, mapRef: '166', url: null, mapTitle: null, trackerLabel: null, branch: 'harmonic/task-501', stat: null, repoDiffs: null, runStartedAt: null, toolCount: null,
     attemptId: null, currentStep: null, contextTokens: null, contextWindow: null, verifiedRef: 'aa11bb2', hasCandidate: true, wallClockDeadline: null, skipReason: null, targetWait: null, routing: null, classifier: null, modelOptionOverrides: [],
   },
   {
@@ -580,7 +583,7 @@ export const epicChildren: Task[] = [
     humanOnly: false,
     isEpic: false,
     cost: { totalUsd: 4.62, byModel: { 'sonnet-4.5': 4.62 }, incomplete: false }, origin: 'mirrored', trackerRef: '141', issueWorkflow: 'implement',
-    wayfinderType: null, mapRef: '166', url: null, mapTitle: null, trackerLabel: null, branch: 'harmonic/task-502', stat: null, runStartedAt: null, toolCount: null,
+    wayfinderType: null, mapRef: '166', url: null, mapTitle: null, trackerLabel: null, branch: 'harmonic/task-502', stat: null, repoDiffs: null, runStartedAt: null, toolCount: null,
     attemptId: null, currentStep: null, contextTokens: null, contextWindow: null, verifiedRef: 'bb22cc3', hasCandidate: true, wallClockDeadline: null, skipReason: null, targetWait: null, routing: null, classifier: null, modelOptionOverrides: [],
   },
   {
@@ -595,7 +598,7 @@ export const epicChildren: Task[] = [
     humanOnly: false,
     isEpic: false,
     cost: { totalUsd: 18.9, byModel: { 'gpt-5.1': 18.9 }, incomplete: false }, origin: 'mirrored', trackerRef: '142', issueWorkflow: 'implement',
-    wayfinderType: null, mapRef: '166', url: null, mapTitle: null, trackerLabel: null, branch: 'harmonic/task-503', stat: null, runStartedAt: E0 + emin(210), toolCount: 44,
+    wayfinderType: null, mapRef: '166', url: null, mapTitle: null, trackerLabel: null, branch: 'harmonic/task-503', stat: null, repoDiffs: null, runStartedAt: E0 + emin(210), toolCount: 44,
     attemptId: 9001, currentStep: { stepId: 'implement', action: 'agent', kind: 'agent' }, contextTokens: 120_000, contextWindow: 400_000, verifiedRef: null, hasCandidate: false, wallClockDeadline: null, skipReason: null, targetWait: null, routing: null, classifier: null, modelOptionOverrides: [],
   },
   {
@@ -611,7 +614,7 @@ export const epicChildren: Task[] = [
     humanOnly: false,
     isEpic: false,
     cost: { totalUsd: 6.26, byModel: { 'opus-4.8': 6.26 }, incomplete: false }, origin: 'mirrored', trackerRef: 'PROJ-143', issueWorkflow: 'implement',
-    wayfinderType: null, mapRef: '166', url: 'https://example.atlassian.net/browse/PROJ-143', mapTitle: null, trackerLabel: 'Jira', branch: 'harmonic/task-504', stat: null, runStartedAt: null, toolCount: null,
+    wayfinderType: null, mapRef: '166', url: 'https://example.atlassian.net/browse/PROJ-143', mapTitle: null, trackerLabel: 'Jira', branch: 'harmonic/task-504', stat: null, repoDiffs: null, runStartedAt: null, toolCount: null,
     attemptId: null, currentStep: null, contextTokens: null, contextWindow: null, verifiedRef: 'cc33dd4', hasCandidate: true, wallClockDeadline: null, skipReason: null, targetWait: null, routing: null, classifier: null, modelOptionOverrides: [],
   },
 ];
@@ -704,10 +707,19 @@ export const epicIntegrated: Epic = {
   state: 'integrated',
   members: epic.members.map((m) => ({ ...m, state: 'done', escalated: false, mergeStatus: 'completed', ready: false })),
   ready: [],
-  integrate: { inFlight: false, held: null },
+  integrate: { inFlight: false, held: null, resolving: null },
   timelineEvents: [
     { seq: 1, at: E0 + emin(200), step: { step: 'export-built', disposition: 'done', name: 'epic-166-integrated-2026-09-30T11-42-07Z.tar.gz', bytes: 9_293_798, partial: false } },
     { seq: 2, at: E0 + emin(200) + 2_000, step: { step: 'export-delivered', destination: 'directory', file: '/srv/harmonic-exports/epic-166.tar.gz', retry: 0 } },
     { seq: 3, at: E0 + emin(205), step: { step: 'export-failed', destination: 's3', error: 'AccessDenied: s3:PutObject', retry: 1, nextRetryAt: new Date(E0 + emin(235)).toISOString() } },
   ],
+};
+
+export const epicResolving: Epic = {
+  ...epic,
+  integrate: {
+    inFlight: false,
+    held: null,
+    resolving: 'Conflict resolution in progress: an agent is merging develop into epic/166. Integration waits until it finishes.',
+  },
 };

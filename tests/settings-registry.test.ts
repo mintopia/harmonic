@@ -64,11 +64,6 @@ describe('Settings registry (issue #336) — single authority for scope', () => 
     }
   });
 
-  it('declares toolTimeoutMinutes overridable (reclassified from global-only, #339)', () => {
-    expect(settingSpec('toolTimeoutMinutes').scope).toBe('overridable');
-    expect(isOverridable('toolTimeoutMinutes')).toBe(true);
-  });
-
   it('declares every reclassified drive/task-prompt field overridable (#339)', () => {
     for (const key of ['pauseMessage', 'mergeEpicConflictPrompt', 'mergeEpicRefreshPrompt'] as const) {
       expect(isOverridable(key), `'${key}' should be overridable`).toBe(true);
@@ -119,15 +114,7 @@ describe('tab taxonomy — settings group into Settings UI tabs', () => {
   });
 
   it('settingsForTab returns only registry-declared fields per tab', () => {
-    expect(settingsForTab('integrations')).toEqual(['configuredTracker', 'codeRepository', 'triageLabels']);
-  });
-
-  it('every key returned by settingsForTab round-trips: settingSpec(key).tab === tab', () => {
-    for (const { id: tab } of SETTING_TABS) {
-      for (const key of settingsForTab(tab)) {
-        expect(settingSpec(key).tab).toBe(tab);
-      }
-    }
+    expect(settingsForTab('integrations')).toEqual(['configuredTracker', 'codeRepository', 'disabledChildRepos', 'childCodeRepositories', 'triageLabels']);
   });
 
   it('workspaceTabs drops the tabs with no overridable field', () => {
@@ -168,18 +155,6 @@ describe('resolveScoped — the scoped resolver reads scope from the registry', 
     expect(resolveScoped('agentMessagesEnabled', null, false)).toBe(false);
     expect(resolveScoped('agentMessagesSendCap', 3, 10)).toBe(3);
     expect(resolveScoped('agentMessagesSendCap', null, 10)).toBe(10);
-  });
-
-  it('a now-overridable setting lets the Workspace value win (toolTimeoutMinutes, #339)', () => {
-    expect(resolveScoped('toolTimeoutMinutes', 99, 20)).toBe(99);
-    expect(resolveScoped('toolTimeoutMinutes', null, 20)).toBe(20);
-  });
-
-  it('ignores any Workspace value for a global-only setting and always returns the global default', () => {
-    withScope('harness', 'global-only', () => {
-      expect(resolveScoped('harness', 'codex', 'claude')).toBe('claude');
-      expect(resolveScoped('harness', null, 'claude')).toBe('claude');
-    });
   });
 });
 

@@ -152,13 +152,6 @@ describe('notification recording', () => {
       expect(notified.filter((n) => n.event === 'task.escalated')).toHaveLength(1);
     });
 
-    it('operator-cancel reports no Task failure', async () => {
-      const { task, run } = await workingTask();
-      await tasks.cancel(task.id);
-      await settle.settle(await tasks.get(task.id), run, 'operator-cancel', { runState: 'failed', taskAction: 'ready', reason: 'cancelled' });
-      expect(failed).toHaveLength(0);
-    });
-
     it('a second racing settle reports nothing further', async () => {
       const { task, run } = await workingTask();
       const projection = { runState: 'failed', taskAction: 'ready', reason: 'boom' } as const;
@@ -189,17 +182,6 @@ describe('notification recording', () => {
         title: `Task ${task.id} merged`,
         detail: 'Fix the flaky test',
       });
-    });
-
-    it('operator force-complete records no merge Notification', async () => {
-      const notifier = new Notifier(channels, () => {}, async (input) => {
-        mergeRecorded.push(input);
-      });
-      const { task } = await workingTask();
-      const done = await tasks.complete(task.id);
-      await notifier.notify('task.done', done);
-      expect(merged).toHaveLength(0);
-      expect(mergeRecorded).toHaveLength(0);
     });
   });
 

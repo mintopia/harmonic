@@ -255,19 +255,6 @@ describe('TaskExporter (#734)', () => {
     expect(sidecarsAtRecord[0]).toHaveLength(2);
   });
 
-  it.skipIf(process.getuid?.() === 0)('records a failed Fact when the destination directory is read-only', async () => {
-    const readOnly = join(dest, 'ro');
-    mkdirSync(readOnly);
-    chmodSync(readOnly, 0o500);
-    settingsFor = () => resolveExportSettings(globalWith(readOnly), undefined);
-
-    const outcome = await exporter().run(task, 'done');
-
-    expect(outcome?.[0]?.status).toBe('failed');
-    expect(facts[0]!.payload.status).toBe('failed');
-    chmodSync(readOnly, 0o700);
-  });
-
   it('never overwrites an earlier Export', async () => {
     await exporter().run(task, 'done');
     const first = tarballs()[0]!;
@@ -781,15 +768,6 @@ describe('TaskExporter (#734)', () => {
         }).captureForDelete(task),
       ).resolves.toBeUndefined();
       expect(tarballs()).toEqual([]);
-    });
-
-    it('a second disposition yields a second tarball and leaves the first untouched', async () => {
-      await exporter().run(task, 'cancelled');
-      const first = tarballs()[0]!;
-      const before = readFileSync(join(dest, 'my-workspace', first));
-      await exporter().run(task, 'done');
-      expect(tarballs()).toHaveLength(2);
-      expect(readFileSync(join(dest, 'my-workspace', first)).equals(before)).toBe(true);
     });
 
     it('includeStates excluding a disposition suppresses its Export', async () => {

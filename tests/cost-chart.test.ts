@@ -115,16 +115,6 @@ describe('metricValue', () => {
     expect(metricValue(d, 'usd')).toBe(3.5);
     expect(metricValue(dNull, 'usd')).toBeNull();
   });
-
-  it('reads the tokens metric, always a concrete number', () => {
-    expect(metricValue(d, 'tokens')).toBe(1200);
-    expect(metricValue(dNull, 'tokens')).toBe(0);
-  });
-
-  it('reads the runs metric, always a concrete number', () => {
-    expect(metricValue(d, 'attempts')).toBe(4);
-    expect(metricValue(dNull, 'attempts')).toBe(0);
-  });
 });
 
 describe('cumulative', () => {

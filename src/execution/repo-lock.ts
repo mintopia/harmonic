@@ -53,3 +53,11 @@ export const withRepoLock = keyedRepoMutex();
  * {@link withRepoLock}.
  */
 export const withBaseCheckoutLock = keyedRepoMutex();
+
+/** The one order for holding several repos' locks, so two callers sharing repos cannot deadlock. */
+export function inLockOrder(dirs: readonly string[]): string[] {
+  return dirs
+    .map((dir) => ({ dir, key: repoKey(dir) }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    .map(({ dir }) => dir);
+}

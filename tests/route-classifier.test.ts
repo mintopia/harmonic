@@ -348,6 +348,6 @@ describe('Harness classifier backend (real ACP Harness)', () => {
       denyPermissions: true,
     });
     expect(result.permissionRequests).toHaveLength(1);
-    expect(result.output).toContain('permission:{"outcome":"selected","optionId":"reject"}');
+    expect(result.output).toContain('permission:{"outcome":{"outcome":"selected","optionId":"reject"}}');
   }, 20_000);
 });

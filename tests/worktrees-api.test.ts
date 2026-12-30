@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Git } from '../src/execution/git.js';
 import { worktreeId } from '../src/domain/worktree-inventory.js';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { startServer, waitFor, connectFirehose, type TestServer } from './helpers.js';
 
 describe('worktree inventory API (issue #482)', () => {
@@ -28,6 +32,7 @@ describe('worktree inventory API (issue #482)', () => {
       sizeBytes: 4,
       dirty: false,
       changeCount: 0,
+      unsavedClones: [],
       state: 'Active',
     }]);
 
@@ -52,6 +57,7 @@ describe('worktree inventory API (issue #482)', () => {
       sizeBytes: null,
       dirty: false,
       changeCount: 0,
+      unsavedClones: [],
       state: 'Active' as const,
     };
     const second = { ...first, workspaceId: 2, path: `${server.dataDir}/worktrees/task-2`, branch: 'harmonic/task-2', subject: { kind: 'task' as const, taskId: 2, title: 'Second' } };
@@ -77,9 +83,11 @@ describe('worktree inventory API (issue #482)', () => {
         sizeBytes: null,
         dirty: true,
         changeCount: 2,
+        unsavedClones: [],
         state: 'Dirty',
       },
     ]);
+    vi.spyOn(Git, 'assertRemovable').mockResolvedValue();
     const remove = vi.spyOn(Git, 'removeWorktreeAndDeleteBranch').mockResolvedValue(true);
 
     const response = await server.api('POST', `/api/worktrees/${worktreeId({ workspaceId: 1, path: `${server.dataDir}/worktrees/task-42` })}/cleanup`);
@@ -90,6 +98,7 @@ describe('worktree inventory API (issue #482)', () => {
       `${server.dataDir}/worktrees/task-42`,
       'harmonic/task-42',
       expect.any(Function),
+      { discardClones: false },
     );
   });
 
@@ -105,6 +114,7 @@ describe('worktree inventory API (issue #482)', () => {
         sizeBytes: null,
         dirty: true,
         changeCount: 2,
+        unsavedClones: [],
         state: 'Dirty',
       },
     ]);
@@ -112,7 +122,7 @@ describe('worktree inventory API (issue #482)', () => {
 
     const response = await server.api('GET', `/api/worktrees/${worktreeId({ workspaceId: 1, path })}/dirty-files`);
 
-    expect(response).toMatchObject({ status: 200, body: { files: ['src/changed.ts', 'untracked.txt'] } });
+    expect(response).toMatchObject({ status: 200, body: { files: ['src/changed.ts', 'untracked.txt'], clones: [] } });
     expect(Git.dirtyFiles).toHaveBeenCalledWith(path);
   });
 
@@ -127,9 +137,11 @@ describe('worktree inventory API (issue #482)', () => {
         sizeBytes: null,
         dirty: null,
         changeCount: null,
+        unsavedClones: [],
         state: 'Unreadable',
       },
     ]);
+    vi.spyOn(Git, 'assertRemovable').mockResolvedValue();
     const remove = vi.spyOn(Git, 'removeWorktreeAndDeleteBranch').mockResolvedValue(true);
 
     const response = await server.api('POST', `/api/worktrees/${worktreeId({ workspaceId: 1, path: '/outside/task-42' })}/cleanup`);
@@ -150,9 +162,11 @@ describe('worktree inventory API (issue #482)', () => {
         sizeBytes: null,
         dirty: null,
         changeCount: null,
+        unsavedClones: [],
         state: 'Stale',
       },
     ]);
+    vi.spyOn(Git, 'assertRemovable').mockResolvedValue();
     vi.spyOn(Git, 'removeWorktreeAndDeleteBranch').mockResolvedValue(false);
 
     const response = await server.api('POST', `/api/worktrees/${worktreeId({ workspaceId: 1, path })}/cleanup`);
@@ -172,14 +186,53 @@ describe('worktree inventory API (issue #482)', () => {
         sizeBytes: null,
         dirty: null,
         changeCount: null,
+        unsavedClones: [],
         state: 'Orphan',
       },
     ]);
+    vi.spyOn(Git, 'assertRemovable').mockResolvedValue();
     const remove = vi.spyOn(Git, 'removeWorktreeAndDeleteBranch').mockResolvedValue(true);
 
     const response = await server.api('POST', `/api/worktrees/${worktreeId({ workspaceId: 1, path })}/cleanup`);
 
     expect(response).toMatchObject({ status: 200, body: { removed: true } });
     expect(remove).toHaveBeenCalledOnce();
+  });
+
+  it('shows a kept clone, refuses a plain cleanup, and removes it only when told to discard clones', async () => {
+    server = await startServer();
+    const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const commit = (dir: string, file: string) => {
+      writeFileSync(join(dir, file), file);
+      git(dir, 'add', '-f', file);
+      git(dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-q', '-m', file);
+    };
+    const repo = mkdtempSync(join(tmpdir(), 'harmonic-kept-repo-'));
+    try {
+      git(repo, 'init', '-q', '-b', 'main');
+      writeFileSync(join(repo, '.gitignore'), 'lib/\n');
+      git(repo, 'add', '.gitignore');
+      commit(repo, 'README.md');
+      const workspace = await server.api('POST', '/api/workspaces', { name: 'Kept', workingDir: repo });
+      const worktree = join(server.dataDir, 'worktrees', 'task-900');
+      git(repo, 'worktree', 'add', '-q', '-b', 'harmonic/task-900', worktree);
+      execFileSync('git', ['clone', '-q', `file://${repo}`, join(worktree, 'lib')], { stdio: 'ignore' });
+      commit(join(worktree, 'lib'), 'work.txt');
+      const clones = [{ path: 'lib', reason: '1 unpushed commit' }];
+
+      const listed = await server.api('GET', `/api/worktrees?workspaceId=${workspace.body.id}`);
+      expect(listed.body.worktrees).toEqual([expect.objectContaining({ path: worktree, dirty: false, unsavedClones: clones })]);
+      const id = listed.body.worktrees[0].id;
+      expect((await server.api('GET', `/api/worktrees/${id}/dirty-files`)).body).toEqual({ files: [], clones });
+
+      const refused = await server.api('POST', `/api/worktrees/${id}/cleanup`);
+      expect(refused).toMatchObject({ status: 409, body: { error: { code: 'conflict', message: expect.stringContaining('lib (1 unpushed commit)') } } });
+      expect(existsSync(join(worktree, 'lib', 'work.txt'))).toBe(true);
+
+      expect(await server.api('POST', `/api/worktrees/${id}/cleanup?discardClones=true`)).toMatchObject({ status: 200, body: { removed: true } });
+      expect(existsSync(worktree)).toBe(false);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 });

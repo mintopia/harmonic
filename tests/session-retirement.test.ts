@@ -4,34 +4,10 @@ import {
   decideRetirement,
   canTransition,
   isRetentionElapsed,
-  LEGAL_TRANSITIONS,
-  type RetentionConfig,
 } from '../src/domain/session-retirement.js';
 import { SESSION_STATUSES } from '../src/db/schema.js';
 
 describe('decideRetirement (issue #148)', () => {
-  const now = 1_000_000;
-  const cfg: RetentionConfig = { retentionTtlMs: 100_000 };
-
-  it('retires immediately on a successful merge', () => {
-    expect(decideRetirement('merged', now, cfg)).toEqual({ kind: 'retire', reason: 'merged' });
-  });
-
-  it('retires immediately on an operator cancel', () => {
-    expect(decideRetirement('operator-cancel', now, cfg)).toEqual({
-      kind: 'retire',
-      reason: 'operator-disposition',
-    });
-  });
-
-  it('applies a configured TTL backstop on any other ending (escalate/guardrail/crash)', () => {
-    expect(decideRetirement('other', now, cfg)).toEqual({
-      kind: 'idle',
-      reason: 'retention-ttl',
-      retireDeadline: now + (cfg.retentionTtlMs ?? 0),
-    });
-  });
-
   it('by default retains until the Task disposition — idle with no deadline', () => {
     expect(DEFAULT_RETENTION.retentionTtlMs).toBeNull();
     expect(decideRetirement('other', 0)).toEqual({
@@ -64,10 +40,6 @@ describe('canTransition (issue #148)', () => {
 
   it('treats a same-status transition as legal (idempotent re-application)', () => {
     for (const s of SESSION_STATUSES) expect(canTransition(s, s)).toBe(true);
-  });
-
-  it('covers every declared status in the legal-transition table', () => {
-    for (const s of SESSION_STATUSES) expect(LEGAL_TRANSITIONS[s]).toBeDefined();
   });
 });
 

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { WorkspaceProvisioner, type WorkspaceProvisionerDeps } from '../src/execution/workspace-provisioner.js';
 import { Git } from '../src/execution/git.js';
+import { WorktreeKeptError } from '../src/execution/unsaved-clones.js';
 import type { AttemptRow, TaskRow } from '../src/db/schema.js';
 
 vi.mock('../src/execution/code-index.js', () => ({ dropIndexForPath: vi.fn(async () => {}) }));
@@ -41,6 +42,7 @@ function setup(over: Partial<WorkspaceProvisionerDeps> = {}, session: { worktree
     taskEvents: { appendEvent: vi.fn(async (_id: number, p: Record<string, unknown>) => void taskEvents.push(p)) },
     ...over,
   } as unknown as WorkspaceProvisionerDeps;
+  vi.spyOn(Git, 'assertRemovable').mockResolvedValue();
   const removeWorktree = vi.spyOn(Git, 'removeWorktree').mockImplementation(async () => {
     calls.push('removeWorktree');
   });
@@ -186,6 +188,17 @@ describe('WorkspaceProvisioner.cleanupClosed without an Attempt', () => {
       { event: 'worktree-remove-failed', worktree: 'task-5', error: 'locked' },
       { event: 'branch-delete-failed', branch: 'harmonic/task-5', error: 'unmerged' },
     ]);
+  });
+});
+
+describe('WorkspaceProvisioner.cleanupClosed with an unsaved clone in the worktree', () => {
+  it('records why the worktree and its branch were kept', async () => {
+    const t = setup({}, { worktreePath: tmp, worktreeRepoDir: '/repo' });
+    t.removeWorktree.mockRejectedValue(new WorktreeKeptError(tmp, [{ path: 'vendor/lib', reason: '1 unpushed commit' }]));
+    t.checkedOutAt.mockResolvedValue(tmp);
+    await t.p.cleanupClosed(task, attemptRun());
+    expect(t.attemptEvents).toEqual([{ event: 'worktree-kept', worktree: basename(tmp), reason: 'vendor/lib (1 unpushed commit)' }]);
+    expect(t.deleteBranch).not.toHaveBeenCalled();
   });
 });
 

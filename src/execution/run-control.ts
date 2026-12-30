@@ -265,6 +265,7 @@ export class RunControl {
     if (this.deps.activeRuns.hasTask(taskId)) return false;
     const task = await this.deps.taskService.get(taskId);
     if (task.state !== 'escalated') return false;
+    await this.deps.taskService.workContexts.assertFree(task);
     const src = await this.deps.sessionContinuation.resolveContinuationSource(task);
     const eligible = src ? this.deps.sessionContinuation.resumeEligibilityFor(task, src.session).eligible : false;
     this.deps.activeRuns.setPendingOperatorSeed(taskId, text);

@@ -1,8 +1,8 @@
 import type { TicketTimelineEvent } from './types.js';
 import { exportFactRows } from './task-export-model.js';
 import { formatModelLabel } from './components/TaskIdentity.js';
-import { harnessLabel } from './task-detail-model.js';
-import { mergeStepRow, type MergeStepEvent } from './merge-progress-model.js';
+import { harnessLabel } from '../../src/domain/harness.js';
+import { isRepoPostCheckSkipped, mergeStepRow, repoDetail, type MergeStepEvent } from './merge-progress-model.js';
 import { epicLabel, issueRef, taskKey, taskLabel } from './id-format.js';
 
 export type LifecycleTimelineTone = 'neutral' | 'running' | 'passed' | 'failed' | 'awaiting' | 'muted' | 'sent' | 'received';
@@ -131,7 +131,8 @@ function lifecycleRow(payload: Record<string, unknown> | null): RowCore {
       const step = payload?.step as MergeStepEvent | undefined;
       if (!step) return { label: 'Merge step', detail: null, tone: 'neutral', tag: 'MERGE' };
       const row = mergeStepRow(step, 0);
-      return { label: row.label, detail: row.detail ?? row.log, tone: row.tone, tag: 'MERGE' };
+      const detail = row.detail ?? row.log;
+      return { label: row.label, detail: repoDetail(text(payload?.repo), detail), tone: row.tone, tag: 'MERGE' };
     }
     case 'rebase-conflict':
       return { label: 'Rebase hit a conflict', detail: text(payload?.baseBranch), tone: 'failed', tag: null };
@@ -221,7 +222,7 @@ function lifecycleRow(payload: Record<string, unknown> | null): RowCore {
         payload?.fromExistingBranch === true
           ? `Checked out ${branch ?? 'branch'} into worktree ${worktree ?? ''}`
           : `Created worktree ${worktree ?? ''} on ${branch ?? 'branch'}${baseBranch ? ` from ${baseBranch}` : ''}`;
-      return { label, detail: null, tone: 'neutral', tag: 'GIT' };
+      return { label, detail: text(payload?.repo), tone: 'neutral', tag: 'GIT' };
     }
     case 'worktree-create-failed': {
       const worktree = text(payload?.worktree);
@@ -251,6 +252,8 @@ function lifecycleRow(payload: Record<string, unknown> | null): RowCore {
       return { label: "Couldn't commit leftover work", detail: text(payload?.error), tone: 'failed', tag: 'GIT' };
     case 'worktree-retained':
       return { label: `Kept worktree ${text(payload?.worktree) ?? ''} for the warm session`, detail: null, tone: 'neutral', tag: 'GIT' };
+    case 'worktree-kept':
+      return { label: `Kept worktree ${text(payload?.worktree) ?? ''}: a clone inside holds unsaved work`, detail: text(payload?.reason), tone: 'neutral', tag: 'GIT' };
     case 'worktree-removed':
       return { label: `Removed worktree ${text(payload?.worktree) ?? ''}`, detail: null, tone: 'neutral', tag: 'GIT' };
     case 'worktree-remove-failed':
@@ -258,14 +261,14 @@ function lifecycleRow(payload: Record<string, unknown> | null): RowCore {
     case 'branch-deleted': {
       const branch = text(payload?.branch);
       const containedIn = text(payload?.containedIn);
-      return { label: `Deleted branch ${branch ?? ''}${containedIn ? ` (already merged into ${containedIn})` : ''}`, detail: null, tone: 'neutral', tag: 'GIT' };
+      return { label: `Deleted branch ${branch ?? ''}${containedIn ? ` (already merged into ${containedIn})` : ''}`, detail: text(payload?.repo), tone: 'neutral', tag: 'GIT' };
     }
     case 'workflow-classified':
       return { label: `Workflow classifier chose ${text(payload?.workflow) ?? 'a workflow'}`, detail: text(payload?.reason), tone: 'neutral', tag: null };
     case 'workflow-classifier-abstained':
       return { label: 'Workflow classifier abstained; the default workflow applies', detail: text(payload?.reason), tone: 'neutral', tag: null };
     case 'branch-delete-failed':
-      return { label: `Branch ${text(payload?.branch) ?? ''} could not be deleted`, detail: text(payload?.error), tone: 'failed', tag: 'GIT' };
+      return { label: `Branch ${text(payload?.branch) ?? ''} could not be deleted${text(payload?.repo) ? ` in ${text(payload?.repo)}` : ''}`, detail: text(payload?.error), tone: 'failed', tag: 'GIT' };
     default:
       return { label: event ? humanizeEvent(event) : 'Lifecycle event', detail: null, tone: 'neutral', tag: null };
   }
@@ -314,13 +317,13 @@ function agentMessageRow(data: Record<string, unknown> | null): Omit<LifecycleTi
   };
 }
 
-/** A merge sub-step whose terminal outcome the high-level `merged`/`escalated`
- * lifecycle event already renders (and which also fires from non-merge paths):
- * drop the granular twin so the timeline shows the outcome once. */
+/** The high-level `merged`/`escalated` event already shows a single-repo merge's outcome, but not which repo of several it was. */
 function isRedundantMergeStep(event: TicketTimelineEvent): boolean {
   if (event.kind !== 'lifecycle') return false;
-  const payload = (event.data as { payload?: { event?: string; step?: { step?: string } } } | null)?.payload;
-  return payload?.event === 'merge-step' && (payload.step?.step === 'merged' || payload.step?.step === 'escalated');
+  const payload = (event.data as { payload?: { event?: string; repo?: string; step?: { step?: string } } } | null)?.payload;
+  if (payload?.event !== 'merge-step') return false;
+  if (payload.repo !== undefined) return isRepoPostCheckSkipped({ step: payload.step?.step ?? '', repo: payload.repo });
+  return payload.step?.step === 'merged' || payload.step?.step === 'escalated';
 }
 
 /** Convert the bounded server projection into compact, chronological audit rows. */

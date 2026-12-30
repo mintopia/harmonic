@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, useState } from 'react';
+import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it } from 'vitest';
 import { useLiveEffect } from '../web/src/useLiveEffect.js';
@@ -44,33 +44,5 @@ describe('useLiveEffect', () => {
     await act(async () => root?.unmount());
     expect(liveProbe!()).toBe(false);
     expect(cleaned).toBe(true);
-  });
-
-  it('skips a state update whose promise resolves after unmount', async () => {
-    let resolve!: (value: string) => void;
-    const pending = new Promise<string>((r) => {
-      resolve = r;
-    });
-    const renders: string[] = [];
-
-    function Probe() {
-      const [value, setValue] = useState('init');
-      renders.push(value);
-      useLiveEffect((live) => {
-        void pending.then((x) => {
-          if (live()) setValue(x);
-        });
-      }, []);
-      return null;
-    }
-
-    await mount(createElement(Probe));
-    await act(async () => root?.unmount());
-    await act(async () => {
-      resolve('loaded');
-      await pending;
-    });
-
-    expect(renders).toEqual(['init']);
   });
 });

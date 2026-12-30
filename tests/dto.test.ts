@@ -45,8 +45,10 @@ const attemptRow = (over: Partial<TaskAttemptRow> = {}): TaskAttemptRow => ({
   diffBaseOid: null,
   diffHeadOid: null,
   stat: null,
+  repoDiffs: null,
   verifiedHeadOid: null,
   pullRequestUrl: null,
+  pullRequests: null,
   startOid: null,
   usage: null,
   cost: null,
@@ -99,6 +101,7 @@ const taskRow = (over: Partial<TaskRow> = {}): TaskRow => ({
   modelOptionOverrides: null,
   trackerTitle: null,
   archiveId: null,
+  repos: null,
   trackerBody: null,
   trackerUrl: null,
   trackerCreatedAt: null,
@@ -319,6 +322,13 @@ describe('attemptToApiSummary', () => {
     expect(attemptToApiSummary(attemptRow(), 0).pullRequestUrl).toBeNull();
   });
 
+  it('exposes pullRequests: the column, else the older single URL as the Home Repo, else none', () => {
+    const many = [{ repo: '.', url: 'https://github.com/o/r/pull/9' }, { repo: 'services/api', url: 'https://github.com/o/api/pull/3' }];
+    expect(attemptToApiSummary(attemptRow({ pullRequests: many, pullRequestUrl: many[0]!.url }), 0).pullRequests).toEqual(many);
+    expect(attemptToApiSummary(attemptRow({ pullRequestUrl: 'https://github.com/o/r/pull/9' }), 0).pullRequests).toEqual([{ repo: '.', url: 'https://github.com/o/r/pull/9' }]);
+    expect(attemptToApiSummary(attemptRow(), 0).pullRequests).toEqual([]);
+  });
+
   it.each<{ name: string; state: TaskAttemptRow['state']; expected: string }>([
     { name: 'collapses passed -> completed', state: 'passed', expected: 'completed' },
     { name: 'collapses escalated -> failed', state: 'escalated', expected: 'failed' },
@@ -487,13 +497,6 @@ describe('epicToListRow', () => {
     });
     expect(row).not.toHaveProperty('id');
     expect(Object.prototype.hasOwnProperty.call(row, 'prompt')).toBe(false);
-  });
-
-  it('gives no two Epic rows the same id', () => {
-    const rows = [epicToListRow(ticket({ ref: trackerRef(1) }), 1), epicToListRow(ticket({ ref: trackerRef(2) }), 1)];
-    const ids = rows.map((r) => (r as { id?: number }).id).filter((id) => id !== undefined);
-    expect(new Set(ids).size).toBe(ids.length);
-    expect(ids).toEqual([]);
   });
 
   it('validates against epicListRowSchema, which rejects a row carrying id', () => {

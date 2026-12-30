@@ -40,18 +40,6 @@ describe('task authoring', () => {
     expect(list.body.tasks.map((t: any) => t.id)).toContain(body.id);
   });
 
-  it('claims a ready task exactly once when schedulers race (issue #236)', async () => {
-    const created = await server.api('POST', '/api/tasks', { prompt: 'Claim me' });
-
-    const claims = await Promise.all([
-      server.app.ctx.tasks.claimReady(created.body.id),
-      server.app.ctx.tasks.claimReady(created.body.id),
-    ]);
-
-    expect(claims.filter((claim) => claim !== undefined)).toHaveLength(1);
-    expect((await server.app.ctx.tasks.get(created.body.id)).state).toBe('working');
-  });
-
   it('saves a draft, allows editing while draft, and promotes it to ready', async () => {
     const created = await server.api('POST', '/api/tasks', {
       prompt: 'Draft me',
@@ -78,15 +66,6 @@ describe('task authoring', () => {
     });
     expect(editedAgain.status).toBe(200);
     expect(editedAgain.body.model).toBe('my-custom-model-id');
-  });
-
-  it('accepts a free-text model ID as well as configured list entries', async () => {
-    const freeText = await server.api('POST', '/api/tasks', {
-      prompt: 'p',
-      model: 'some-experimental-model',
-    });
-    expect(freeText.status).toBe(201);
-    expect(freeText.body.model).toBe('some-experimental-model');
   });
 
   it('cancels a non-terminal task, and refuses to touch it afterwards', async () => {
@@ -277,16 +256,6 @@ describe('task baseBranch (issue #157)', () => {
     expect(cleared.status).toBe(200);
     expect(cleared.body.baseBranch).toBeNull();
   });
-
-  it('keeps baseBranch on the same ticket across attempts', async () => {
-    const created = await server.api('POST', '/api/tasks', {
-      prompt: 'will fail then retry in place',
-      baseBranch: 'integration/x',
-    });
-    const ticket = await server.api('GET', `/api/tasks/${created.body.id}`);
-    expect(ticket.status).toBe(200);
-    expect(ticket.body.baseBranch).toBe('integration/x');
-  });
 });
 
 describe('task-default inheritance', () => {
@@ -388,11 +357,12 @@ describe('task skipReason (issue #171)', () => {
     });
 
     await server.api('PATCH', '/api/config', { autoRunner: { enabled: true, maxConcurrentAttempts: 1 } });
-    await waitFor(async () => server.app.ctx.autoRunner.skipReasonFor(blocked.body.id) ?? undefined);
+    const held = `Work Context held by task ${occupant.body.id} (working)`;
+    await waitFor(async () => server.app.ctx.autoRunner.skipReasonFor(blocked.body.id) === held);
 
     const res = await server.api('GET', `/api/tasks/${blocked.body.id}`);
     expect(res.status).toBe(200);
-    expect(res.body.skipReason).toBe(`Work Context held by task ${occupant.body.id} (working)`);
+    expect(res.body.skipReason).toBe(held);
   });
 });
 

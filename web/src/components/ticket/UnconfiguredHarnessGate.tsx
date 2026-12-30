@@ -4,7 +4,7 @@ import { useAsyncResource } from '../../useAsyncResource';
 import { btnGhost, btnPrimary, codeChip, field, labelType, panelTitle } from '../../ui';
 import { taskLabel } from '../../id-format.js';
 import { Modal } from '../Modal';
-import { providerLabel } from '../TaskIdentity';
+import { harnessLabel } from '../../../../src/domain/harness.js';
 
 export function UnconfiguredHarnessMessage({ label, harness }: { label: string | null; harness: string }) {
   const code = `${codeChip} bg-surface text-ink`;
@@ -62,7 +62,7 @@ function SetHarnessDialog({ taskId, onClose, onDone }: { taskId: number; onClose
         >
           {names.map((n) => (
             <option key={n} value={n}>
-              {providerLabel(n)}
+              {harnessLabel(n)}
             </option>
           ))}
         </select>

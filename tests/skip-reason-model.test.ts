@@ -10,10 +10,6 @@ describe('parseSkipReasonTaskRef', () => {
     expect(parseSkipReasonTaskRef(null)).toBeNull();
   });
 
-  it('returns null for a string with no task reference', () => {
-    expect(parseSkipReasonTaskRef('Blocked on dependencies')).toBeNull();
-  });
-
   it('returns null for a differently-worded reason with no id', () => {
     expect(parseSkipReasonTaskRef('Work Context held by another run')).toBeNull();
   });

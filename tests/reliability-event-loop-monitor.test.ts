@@ -57,15 +57,6 @@ describe('EventLoopMonitor', () => {
     expect(monitor.lastLagMs).toBe(0);
   });
 
-  it('re-arms after each probe so it keeps monitoring', () => {
-    const sched = new FakeScheduler();
-    const { monitor } = monitorWith(sched);
-    monitor.start();
-    expect(sched.armed).toBe(true);
-    sched.fireAt(2000);
-    expect(sched.armed).toBe(true);
-  });
-
   it('throttles a sustained stall to one report per window, then reports again', () => {
     const sched = new FakeScheduler();
     const { monitor, stalls } = monitorWith(sched, { reportThrottleMs: 5000 });

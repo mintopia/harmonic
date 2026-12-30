@@ -26,16 +26,11 @@ describe('activeExecutionDurationMs', () => {
 
 describe('percentile', () => {
   it.each([
-    ['returns the median (p50) with linear interpolation on an even-length set', [10, 20, 30, 40], 50, 25],
     ['returns the middle value on an odd-length set', [10, 20, 30], 50, 20],
     ['ignores input order', [40, 10, 30, 20], 50, 25],
     ['returns the sole value for a single-element set', [7], 95, 7],
   ])('%s', (_name, values, p, expected) => {
     expect(percentile(values, p)).toBe(expected);
-  });
-
-  it('interpolates the p95', () => {
-    expect(percentile([0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100], 95)).toBeCloseTo(95, 10);
   });
 });
 

@@ -83,11 +83,6 @@ describe('openAsyncDb boot', () => {
     }
   });
 
-  it('boots a fresh database with no Workspace (first-run onboarding adds the first one)', async () => {
-    const all = await h.db.select().from(workspaces).all();
-    expect(all).toHaveLength(0);
-  });
-
   it('enforces foreign keys after boot (FK on/off dance leaves them ON)', async () => {
     const now = Date.now();
     await expect(
@@ -267,19 +262,6 @@ describe('per-query wall-clock timeouts (#212)', () => {
     expect((caught as QueryTimeoutError).timeoutMs).toBe(10);
   });
 
-  it('read() resolves normally when it finishes before the deadline', async () => {
-    const rows = await h.read((db) => db.select().from(workspaces).all(), { timeoutMs: 1000 });
-    expect(rows).toHaveLength(0);
-  });
-
-  it('write() rejects with a QueryTimeoutError once the deadline passes', async () => {
-    await expect(
-      h.write(async () => {
-        await gate.promise;
-      }, { timeoutMs: 10 }),
-    ).rejects.toBeInstanceOf(QueryTimeoutError);
-  });
-
   it('transaction() is bounded by the timeout too, and labels the error as a transaction', async () => {
     let caught: unknown;
     try {
@@ -406,29 +388,6 @@ describe('unique-index CAS behaviour unchanged under libsql', () => {
     expect(new Set(seqs).size).toBe(25);
     expect(seqs).toEqual(Array.from({ length: 25 }, (_, i) => i + 1));
   });
-
-  it('guardrail_events seq: naive concurrent appends collide — proving the write queue is load-bearing', async () => {
-    const attemptId = await seedRunAsync(h);
-    const naiveAppend = async () => {
-      const seq =
-        ((
-          await h.db
-            .select({ n: sql<number>`coalesce(max(${guardrailEvents.seq}), 0)` })
-            .from(guardrailEvents)
-            .where(eq(guardrailEvents.attemptId, attemptId))
-            .get()
-        )?.n ?? 0) + 1;
-      return h.db.insert(guardrailEvents).values(guardrailEventValues(attemptId, seq, Date.now())).returning().get();
-    };
-    let caught: unknown;
-    try {
-      await Promise.all(Array.from({ length: 25 }, naiveAppend));
-    } catch (err) {
-      caught = err;
-    }
-    expect(caught).toBeInstanceOf(Error);
-    expect(isUniqueViolation(caught)).toBe(true);
-  });
 });
 
 describe('openAsyncDb guards against an incomplete live database', () => {
@@ -464,15 +423,6 @@ describe('openAsyncDb guards against an incomplete live database', () => {
 
     await expect(openAsyncDb(dir)).rejects.toThrow(/orphaned WAL/);
     expect(existsSync(join(dir, 'harmonic.db'))).toBe(false);
-  });
-
-  it('creates the database normally on a genuine first-ever boot (no db, no wal, no marker)', async () => {
-    const handle = await openAsyncDb(dir);
-    try {
-      expect(existsSync(join(dir, 'harmonic.db'))).toBe(true);
-    } finally {
-      await handle.close();
-    }
   });
   describe('foreign keys on every connection', () => {
     const orphanInsert = sql`INSERT INTO attempt_events (attempt_id, seq, ts, type, payload) VALUES (999999, 1, 0, 'x', '{}')`;

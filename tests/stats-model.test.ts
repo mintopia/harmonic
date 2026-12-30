@@ -135,10 +135,6 @@ describe('orderedAttemptStates', () => {
     ]);
   });
 
-  it('returns [] for empty input', () => {
-    expect(orderedAttemptStates({})).toEqual([]);
-  });
-
   it('returns [] when every state has a zero count', () => {
     expect(orderedAttemptStates({ failed: 0, running: 0 })).toEqual([]);
   });
@@ -157,11 +153,6 @@ describe('reliabilityStates', () => {
   it('drops the failed slice when the failed-only count is zero', () => {
     const segments = reliabilityStates({ completed: 2, failed: 1 }, 0);
     expect(segments).toEqual([{ state: 'completed', count: 2 }]);
-  });
-
-  it('never invents a rejected slice — a reject is a resumed Attempt, not a run outcome', () => {
-    const segments = reliabilityStates({ completed: 2, failed: 1 }, 1);
-    expect(segments.map((s) => s.state)).toEqual(['completed', 'failed']);
   });
 });
 

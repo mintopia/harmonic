@@ -62,6 +62,9 @@ to validate early.
 
 ## Consequences
 
+- Amended 2026-12-30: `push` now covers only `develop` and `epic/**`, and both
+  triggers ignore prose-only changes. Feature branches are tested through their
+  PR. The points below about `main` still hold.
 - `ci.yml`'s `push` trigger changed to `branches-ignore: [main]` (was
   `branches: ['**']`): `main` pushes are exercised once, by `release.yml`
   calling `ci.yml` via `workflow_call`, rather than twice (once by `ci.yml`'s

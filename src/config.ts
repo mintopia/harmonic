@@ -5,17 +5,16 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { z } from 'zod';
+import { HARNESS_IDS } from './domain/harness.js';
 import { isModelPriced, pricesForHarness } from './domain/pricing.js';
 import { unconfiguredHarnessReason } from './domain/route.js';
+import { modelChoiceRefusal } from './domain/model-catalog.js';
 import { routingLabelIssueMessage, routingLabelIssues, workflowLabelIssues } from './domain/setting-override.js';
 
 export const excludedDirectorySchema = z.string().min(1).refine(
   (path) => path === path.split('/').filter(Boolean).join('/') && !path.includes('\\') && !path.split('/').includes('.') && !path.split('/').includes('..'),
   'excluded directory must be a canonical relative path within the workspace',
 );
-
-export const HARNESS_IDS = ['claude', 'codex', 'copilot', 'opencode'] as const;
-export type HarnessId = (typeof HARNESS_IDS)[number];
 
 export const ISOLATION_MODES = ['direct', 'worktree'] as const;
 export type IsolationMode = (typeof ISOLATION_MODES)[number];
@@ -35,6 +34,8 @@ export const modelCatalogEntrySchema = z.object({
   id: z.string().min(1).meta({ example: 'sonnet-5' }),
   price: modelPriceSchema.optional(),
   contextWindow: z.number().int().positive().optional().meta({ example: 200000 }),
+  /** Priced for Cost but never selectable: the Harness runs it only for its own Subagents (ADR-0061). */
+  subagentOnly: z.boolean().optional().meta({ example: false }),
 });
 
 export const harnessConfigSchema = z.object({
@@ -189,16 +190,34 @@ export function criticModelMessage(critic: { name: string; model: string; harnes
   return `critic${critic.name ? ` "${critic.name}"` : ''} model '${critic.model}' is not in the ${critic.harness} harness's model list`;
 }
 
-/** Every Critic in `verify` whose Model is missing from its Harness's non-empty catalog. */
 export function criticModelIssues(
   verify: Pick<AppConfig, 'verify'>['verify'],
   harnesses: AppConfig['harnesses'],
 ): Array<{ path: (string | number)[]; message: string }> {
   return verify.epic.preMerge.critics.flatMap((critic, index) => {
+    const path = ['verify', 'epic', 'preMerge', 'critics', index, 'model'];
+    const refusal = modelChoiceRefusal(harnesses, critic.harness, critic.model);
+    if (refusal) return [{ path, message: refusal }];
     const models = harnesses[critic.harness]?.models ?? [];
     if (models.length === 0 || models.some((m) => m.id === critic.model)) return [];
-    return [{ path: ['verify', 'epic', 'preMerge', 'critics', index, 'model'], message: criticModelMessage(critic) }];
+    return [{ path, message: criticModelMessage(critic) }];
   });
+}
+
+export function saveTimeModelChoiceIssues(config: AppConfig): Array<{ path: (string | number)[]; message: string }> {
+  const { harnesses, chat, classifier } = config;
+  const choices: Array<{ path: (string | number)[]; harness: string; model: string | null }> = [
+    ...Object.entries(harnesses).map(([id, { defaultModel }]) => ({ path: ['harnesses', id, 'defaultModel'], harness: id, model: defaultModel })),
+    { path: ['chat', 'model'], ...chat },
+    ...config.routingLabels.map(({ harness, model }, index) => ({ path: ['routingLabels', index, 'model'], harness, model })),
+    ...config.modelOptions.map(({ harness, model }, index) => ({ path: ['modelOptions', index, 'model'], harness, model })),
+    { path: ['classifier', 'model'], harness: classifier.harness ?? config.defaults.harness, model: classifier.model },
+  ];
+  const refused = choices.flatMap(({ path, harness, model }) => {
+    const message = model === null ? null : modelChoiceRefusal(harnesses, harness, model);
+    return message ? [{ path, message }] : [];
+  });
+  return [...refused, ...criticModelIssues(config.verify, harnesses)];
 }
 
 export const EXPORT_STATES = ['done', 'cancelled', 'deleted'] as const;
@@ -233,7 +252,7 @@ export const redactPatternsSchema = z.array(redactPatternSchema);
 export const routingLabelSchema = z.object({
   label: z.string().trim().min(1).meta({ example: 'reasoning' }),
   harness: z.enum(HARNESS_IDS).meta({ example: 'claude' }),
-  /** Empty means the Harness's default model; ids are not validated against the catalog. */
+  /** Empty means the Harness's default model. */
   model: z.string().meta({ example: 'claude-opus-5-5' }),
 });
 export type RoutingLabel = z.infer<typeof routingLabelSchema>;
@@ -281,12 +300,22 @@ export const modelOptionOverlayEntrySchema = overlayEntrySchema('modelOption', m
 export type ModelOptionOverlayEntry = z.infer<typeof modelOptionOverlayEntrySchema>;
 export const modelOptionOverrideSchema = z.array(modelOptionOverlayEntrySchema);
 
-/** Messages for a Model Option whose Harness is unconfigured or whose Model its Harness does not list. */
-export function modelOptionIssues(
-  options: readonly ModelOption[],
-  harnesses: AppConfig['harnesses'],
-): Array<{ index: number; field: 'harness' | 'model'; message: string }> {
-  return options.flatMap((option, index): Array<{ index: number; field: 'harness' | 'model'; message: string }> => {
+interface ModelOptionIssue {
+  index: number;
+  field: 'harness' | 'model';
+  message: string;
+}
+
+export function modelOptionIssues(options: readonly ModelOption[], harnesses: AppConfig['harnesses']): ModelOptionIssue[] {
+  const refused = options.flatMap((option, index): ModelOptionIssue[] => {
+    const message = modelChoiceRefusal(harnesses, option.harness, option.model);
+    return message ? [{ index, field: 'model', message }] : [];
+  });
+  return [...unlistedModelOptionIssues(options, harnesses), ...refused];
+}
+
+function unlistedModelOptionIssues(options: readonly ModelOption[], harnesses: AppConfig['harnesses']): ModelOptionIssue[] {
+  return options.flatMap((option, index): ModelOptionIssue[] => {
     const harness = (harnesses as Record<string, HarnessConfig | undefined>)[option.harness];
     if (!harness) return [{ index, field: 'harness' as const, message: unconfiguredHarnessReason(option.harness, null) }];
     if (harness.models.length > 0 && !harness.models.some((m) => m.id === option.model)) {
@@ -377,7 +406,7 @@ export const appConfigSchema = z.object({
   verify: z.object({
     epic: z.object({ preMerge: epicVerificationStageSchema, resolvePrompt: z.string().min(1), resolveSuffix: z.string().min(1).meta({ example: 'Work in the checked-out integration branch `{branch}`.' }) }),
   }),
-  /** `postMergeCheck` runs the verification commands on the merged base tip; the off-switch for slow suites. `conflictPrompt`/`epicConflictPrompt` open a conflict-resolution turn (`{turn}`, `{taskBranch}`, `{baseBranch}`, `{paths}`, `${{ prompts.conflictResolution }}`). */
+  /** `postMergeCheck` runs the verification commands on the merged base tip; the off-switch for slow suites. `conflictPrompt`/`epicConflictPrompt` open a conflict-resolution turn (`{turn}`, `{taskBranch}`, `{baseBranch}`, `{baseDir}`, `{repoDir}`, `{paths}`, `${{ prompts.conflictResolution }}`). */
   merge: z.object({
     postMergeCheck: z.boolean(),
     conflictPrompt: z.string().min(1).meta({ example: '## Merge conflict resolution (turn {turn})\n{paths}' }),
@@ -461,7 +490,7 @@ export const appConfigSchema = z.object({
     if (seenOptionIds.has(option.id)) ctx.addIssue({ code: 'custom', path: ['modelOptions', index, 'id'], message: `model option code '${option.id}' is already used` });
     seenOptionIds.add(option.id);
   });
-  for (const issue of modelOptionIssues(config.modelOptions, config.harnesses)) {
+  for (const issue of unlistedModelOptionIssues(config.modelOptions, config.harnesses)) {
     ctx.addIssue({ code: 'custom', path: ['modelOptions', issue.index, issue.field], message: issue.message });
   }
   const unpriced = unpricedModelsForCostCap(config.guardrails.budget, config);

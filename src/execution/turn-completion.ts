@@ -1,6 +1,6 @@
 import { Git } from './git.js';
 import { observedModelMismatch, type AttemptUsage } from './usage.js';
-import { AcpDriver, AcpPromptTimeoutError, type PromptResult } from '../acp/driver.js';
+import { AcpDriver, AcpPromptTimeoutError, AcpTurnFailedError, type PromptResult } from '../acp/driver.js';
 import { AcpConnectionClosedError } from '../acp/connection.js';
 import type { ActiveRun } from './active-runs.js';
 import type { GuardrailSupervisor } from './guardrail-supervisor.js';
@@ -30,13 +30,13 @@ export class TurnCompletion {
     record: RunEventRecorder;
     /** Runs once, immediately before the turn's first prompt goes to the Harness. */
     onFirstPrompt?: (() => Promise<void>) | undefined;
-  }): Promise<{ result: PromptResult; connectionGone: boolean; escalating: string | null; operatorSeedDelivered: boolean; promptSent: boolean }> {
+  }): Promise<{ result: PromptResult; connectionGone: boolean; failure: AcpTurnFailedError | null; escalating: string | null; operatorSeedDelivered: boolean; promptSent: boolean }> {
     const { driver, active, guardrails, listeners, record } = input;
     let escalating: string | null = null;
     // A pause requested before this turn's first prompt: bail before promptText — including
     // input.operatorSeed — ever reaches the harness. The caller must put the seed back rather
     // than treat it as delivered (ADR-0005 §6).
-    if (active.pauseRequested) return { result: {}, connectionGone: false, escalating: null, operatorSeedDelivered: false, promptSent: false };
+    if (active.pauseRequested) return { result: {}, connectionGone: false, failure: null, escalating: null, operatorSeedDelivered: false, promptSent: false };
     const timedPromptTurn = (text: string, lifecycle?: PromptLifecycle) => this.deps.attempts.measureAgentTurn(
       active.attemptId, () => promptTurn(driver, text, record, listeners.archive, lifecycle),
     );
@@ -46,7 +46,15 @@ export class TurnCompletion {
     await input.onFirstPrompt?.();
     const first = await timedPromptTurn(input.promptText);
     connectionGone ||= first.connectionGone;
+    let failure = first.failure;
     let result: PromptResult = first.result ?? {};
+    const promptSteer = async (steer: ActiveRun['steerQueue'][number]): Promise<void> => {
+      deliverSteer(steer, record);
+      const turn = await timedPromptTurn(steer.text);
+      connectionGone ||= turn.connectionGone;
+      failure = turn.failure;
+      if (turn.result) result = turn.result;
+    };
     active.idle = true;
     while (!listeners.stoppedShort && !connectionGone) {
       const boundary = await this.checkBoundary(active, guardrails);
@@ -54,25 +62,19 @@ export class TurnCompletion {
         escalating = boundary.escalating;
         break;
       }
+      if (failure) break;
       const steer = active.steerQueue.shift();
       if (steer === undefined) break;
-      deliverSteer(steer, record);
       active.idle = false;
-      const turn = await timedPromptTurn(steer.text);
-      connectionGone ||= turn.connectionGone;
-      if (turn.result) result = turn.result;
+      await promptSteer(steer);
       active.idle = true;
     }
     active.idle = false;
     active.steerable = false;
-    while (!connectionGone && !active.externallySettled && !escalating && !listeners.stoppedShort && active.steerQueue.length > 0) {
-      const steer = active.steerQueue.shift()!;
-      deliverSteer(steer, record);
-      const turn = await timedPromptTurn(steer.text);
-      connectionGone ||= turn.connectionGone;
-      if (turn.result) result = turn.result;
+    while (!connectionGone && !failure && !active.externallySettled && !escalating && !listeners.stoppedShort && active.steerQueue.length > 0) {
+      await promptSteer(active.steerQueue.shift()!);
     }
-    return { result, connectionGone, escalating, operatorSeedDelivered: input.operatorSeed !== undefined, promptSent: true };
+    return { result, connectionGone, failure, escalating, operatorSeedDelivered: input.operatorSeed !== undefined, promptSent: true };
   }
 
   private async checkBoundary(active: ActiveRun, guardrails: GuardrailSupervisor): Promise<{ stop: boolean; escalating: string | null }> {
@@ -91,7 +93,15 @@ export class TurnCompletion {
         ? (await Git.commitsAhead(workspace.cwd, workspace.baseRev, head)) > 0
         : true
       : false;
-    if (head && (hasOwnCommits || dirty)) await this.deps.attempts.update(run.id, { verifiedHeadOid: head });
+    if (head && (hasOwnCommits || dirty || (await this.childRepoChanged(workspace)))) await this.deps.attempts.update(run.id, { verifiedHeadOid: head });
+  }
+
+  private async childRepoChanged(workspace: Workspace): Promise<boolean> {
+    for (const { dir, baseOid, dirty } of workspace.childRepoStarts ?? []) {
+      if ((await Git.headOid(dir).catch(() => baseOid)) !== baseOid) return true;
+      if (!dirty && (await Git.isDirty(dir).catch(() => false))) return true;
+    }
+    return false;
   }
 }
 
@@ -104,7 +114,7 @@ export async function promptTurn(
   record: (type: 'permission_request' | 'lifecycle', payload: unknown) => void,
   archive?: StepArchiveWriter,
   lifecycle?: PromptLifecycle,
-): Promise<{ result: PromptResult | null; connectionGone: boolean }> {
+): Promise<{ result: PromptResult | null; connectionGone: boolean; failure: AcpTurnFailedError | null }> {
   if (archive) {
     record('lifecycle', { event: 'prompt_sent' });
     const index = archive.appendPrompt(text);
@@ -116,15 +126,16 @@ export async function promptTurn(
     record('lifecycle', lifecycle);
   }
   try {
-    return { result: await driver.prompt([{ type: 'text', text }]), connectionGone: false };
+    return { result: await driver.prompt([{ type: 'text', text }]), connectionGone: false, failure: null };
   } catch (err) {
+    if (err instanceof AcpTurnFailedError) return { result: err.result, connectionGone: false, failure: err };
     if (err instanceof AcpPromptTimeoutError) {
       record('lifecycle', { event: 'turn-timeout', reason: err.message });
-      return { result: null, connectionGone: false };
+      return { result: null, connectionGone: false, failure: null };
     }
     if (err instanceof AcpConnectionClosedError) {
       record('lifecycle', { event: 'turn-eof', reason: err.message });
-      return { result: null, connectionGone: true };
+      return { result: null, connectionGone: true, failure: null };
     }
     throw err;
   }

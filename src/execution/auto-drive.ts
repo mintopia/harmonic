@@ -1,15 +1,17 @@
+import { join } from 'node:path';
 import type { TrackerRef } from '../tracker/adapter.js';
-import type { TaskRow, AttemptRow, WorkspaceRow, StoredEpicKind } from '../db/schema.js';
-import { formatWorkspaceTrackerRef, resolveTrackerAdapter, workspaceTrackerSettings, type TrackerAdapter, type TicketRef, type WorkspaceTrackerSettings } from '../tracker/adapter.js';
+import { HOME_REPO_PATH, type TaskRow, type AttemptRow, type RepoPullRequest, type WorkspaceRow, type StoredEpicKind } from '../db/schema.js';
+import { formatWorkspaceTrackerRef, resolveTrackerAdapter, workspaceTrackerSettings, type TrackerAdapter, type WorkspaceTrackerSettings } from '../tracker/adapter.js';
 import type { FeatureIndex } from '../tracker/local-markdown.js';
 import { resolveRepositoryWithoutSecrets, type RepositoryResolver } from '../repository/resolve.js';
+import { parseWebUrl } from '../repository/adapter.js';
+import { openPullRequests, type PullRequestRepo, type PullRequestsResult } from './pull-requests.js';
 import { driveFields, splitTitleBody, type DriveFields } from './prompt-template.js';
-import { Git } from './git.js';
-import { withBaseCheckoutLock } from './repo-lock.js';
+import { writeToTracker, type TrackerWriteCommit } from './tracker-write.js';
 import { logger } from '../logger.js';
 import { errorMessage } from '../error-handling.js';
 
-type DriveWorkspace = Partial<Pick<WorkspaceRow, 'configuredTracker' | 'codeRepository'>>;
+type DriveWorkspace = Partial<Pick<WorkspaceRow, 'configuredTracker' | 'codeRepository' | 'childCodeRepositories'>>;
 
 const completionComment = (task: TaskRow): string => `Completed and merged by Harmonic (task ${task.id}).`;
 
@@ -24,12 +26,11 @@ export class AutoDrive {
     private readonly getEpicKind?: (workspaceId: number, ref: TrackerRef) => Promise<StoredEpicKind | null>,
     /** Notified on a genuine tracker close (not the no-op paths). `commit` is
      * the base-checkout commit for a file-backed tracker, else `null`. */
-    private readonly onTicketClosed?: (task: TaskRow, commit: { oid: string; paths: string[] } | null) => void,
+    private readonly onTicketClosed?: (task: TaskRow, commit: TrackerWriteCommit | null) => void,
     /** Notified when a close attempt throws. */
     private readonly onTicketCloseFailed?: (task: TaskRow, error: unknown) => void,
     private readonly resolveRepository: RepositoryResolver = resolveRepositoryWithoutSecrets,
-    /** Persists the PR/MR URL the open-PR fate created onto the Attempt that opened it. */
-    private readonly recordPullRequest?: (run: AttemptRow, url: string) => Promise<void>,
+    private readonly recordPullRequests?: (run: AttemptRow, opened: RepoPullRequest[]) => Promise<void>,
   ) {}
 
   /** The auto-driven path: a mirrored Task Harmonic runs unattended. */
@@ -46,24 +47,33 @@ export class AutoDrive {
     return driveFields({ ...task, epicKind: await this.epicKindFor(task) }, this.urlFor);
   }
 
-  /** Opens a PR for the Attempt's branch and records its URL; null when the repo has no Code Repository adapter or the kind opens none. Throws when the forge call fails. */
-  async openPullRequest(task: TaskRow, run: AttemptRow): Promise<string | null> {
-    const workspace = workspaceTrackerSettings(await this.getWorkspace?.(task.workspaceId));
-    const repository = await this.resolveRepository(task.workingDir, workspace);
-    if (!repository) return null;
-    const { title } = splitTitleBody(task.prompt);
-    const pullRequestUrl = await repository.openPR({
+  async openPullRequests(task: TaskRow, run: AttemptRow, repos: readonly PullRequestRepo[]): Promise<PullRequestsResult> {
+    const row = await this.getWorkspace?.(task.workspaceId);
+    const workspace = workspaceTrackerSettings(row);
+    const dirOf = (repo: string): string => join(task.workingDir, repo);
+    const result = await openPullRequests({
+      repos,
       branch: run.branch!,
-      baseBranch: run.baseBranch!,
-      title,
-      body: `Auto-driven by Harmonic for ${task.trackerRef == null ? `Task ${task.id}` : await formatWorkspaceTrackerRef(task.workingDir, workspace, task.trackerRef)}.`,
+      title: splitTitleBody(task.prompt).title,
+      ticketLine: `Auto-driven by Harmonic for ${await this.ticketLink(task, workspace)}.`,
+      dirOf,
+      adapterFor: (repo) =>
+        this.resolveRepository(dirOf(repo), repo === HOME_REPO_PATH ? workspace : { ...workspace, codeRepository: row?.childCodeRepositories?.[repo] ?? null }),
     });
-    if (pullRequestUrl !== null) {
-      await this.recordPullRequest?.(run, pullRequestUrl).catch((err: unknown) => {
-        logger.warn(`[auto-drive] PR opened for task ${task.id} but its URL was not recorded: ${errorMessage(err)}`);
+    if (result.opened.length > 0) {
+      await this.recordPullRequests?.(run, result.opened).catch((err: unknown) => {
+        logger.warn(`[auto-drive] PRs opened for task ${task.id} but not recorded: ${errorMessage(err)}`);
       });
     }
-    return pullRequestUrl;
+    return result;
+  }
+
+  /** A bare `#185` in another repo's PR would point at that repo's own issue, so the ticket is linked by URL when it has one. */
+  private async ticketLink(task: TaskRow, workspace: WorkspaceTrackerSettings): Promise<string> {
+    if (task.trackerRef == null) return `Task ${task.id}`;
+    const ref = await formatWorkspaceTrackerRef(task.workingDir, workspace, task.trackerRef);
+    const url = parseWebUrl(this.urlFor(task) ?? '');
+    return url === null ? ref : `[${ref}](${url})`;
   }
 
   /**
@@ -84,11 +94,7 @@ export class AutoDrive {
     if (!adapter.comment) return false;
     const { title } = splitTitleBody(task.prompt);
     const ref = { ref: task.trackerRef, title, state: 'open' as const };
-    if (adapter.persistsInWorkingTree) {
-      await this.commitLifecycleWrite(task, ref, () => adapter.comment!(ref, body), body);
-    } else {
-      await adapter.comment(ref, body);
-    }
+    await writeToTracker(adapter, { repoDir: task.workingDir, ref: ref.ref, message: body }, () => adapter.comment!(ref, body));
     return true;
   }
 
@@ -106,44 +112,11 @@ export class AutoDrive {
       // Closing an already-closed issue errors on some trackers (`gh issue close`).
       const current = adapter.readState ? await adapter.readState(ref) : (await adapter.readTicket(ref)).state;
       if (current === 'closed') return { ok: true };
-      let commit: { oid: string; paths: string[] } | null = null;
-      if (adapter.persistsInWorkingTree) {
-        commit = await this.commitLifecycleWrite(task, ref, () => adapter.close!(ref, comment), comment);
-      } else {
-        await adapter.close(ref, comment);
-      }
+      const commit = await writeToTracker(adapter, { repoDir: task.workingDir, ref: ref.ref, message: comment }, () => adapter.close!(ref, comment));
       this.onTicketClosed?.(task, commit);
       return { ok: true };
     } catch (error) {
       return { ok: false, error };
     }
-  }
-
-  /**
-   * A file-backed tracker's lifecycle write mutates a ticket file in the base
-   * checkout; commit it onto the base branch under the base-checkout lock (the
-   * same mutex the merge holds), so it never lingers as a dirty working-tree
-   * change that breaks the next merge. The write runs inside the lock so it can
-   * never race a concurrent merge. See ADR-0004.
-   */
-  private async commitLifecycleWrite(
-    task: TaskRow,
-    ref: TicketRef,
-    write: () => Promise<{ changedPaths?: string[] } | void>,
-    message: string,
-  ): Promise<{ oid: string; paths: string[] } | null> {
-    return withBaseCheckoutLock(task.workingDir, async () => {
-      const result = await write();
-      const paths = result?.changedPaths ?? [];
-      if (paths.length === 0) return null;
-      const oid = await Git.commitPaths(task.workingDir, paths, message);
-      if (oid === null) return null;
-      logger.info('tracker: committed lifecycle change to base', {
-        'tracker.ref': ref.ref,
-        'tracker.paths': paths.length,
-        'repo.dir': task.workingDir,
-      });
-      return { oid, paths };
-    });
   }
 }
