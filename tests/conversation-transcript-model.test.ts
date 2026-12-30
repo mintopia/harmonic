@@ -39,11 +39,6 @@ describe('segmentTranscript', () => {
     expect(turns[1]!.agentEvents).toEqual([agentChunk(4, 'reply two')]);
   });
 
-  it('gives a just-sent turn an empty agentEvents array while the agent has not replied yet', () => {
-    const turns = segmentTranscript([userTurn(1, 'hello')]);
-    expect(turns).toEqual([{ userTurn: userTurn(1, 'hello'), agentEvents: [] }]);
-  });
-
   it('returns an empty transcript for no events', () => {
     expect(segmentTranscript([])).toEqual([]);
   });

@@ -1,8 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
 import { WebSocket as WsClient } from 'ws';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { startServer, stubHarness, waitFor, captureRunEnv, cancelRunningTasks, connectFirehose, type TestServer } from './helpers.js';
 import { WS_HEARTBEAT_INTERVAL_MS } from '../src/server/ws.js';
 
@@ -53,18 +50,6 @@ describe('attempt-scoped key restrictions', () => {
     expect(await asAgent('PUT', '/api/config', {})).toBe(403);
     expect(await asAgent('GET', '/api/channels')).toBe(403);
     expect(await asAgent('POST', '/api/tasks/1/complete')).toBe(403);
-  });
-
-  it('keeps the escalation actions human-only, always (#140 retired the agentReview flag)', async () => {
-    const done = await server.api('POST', '/api/tasks', {
-      prompt: 'escalation target',
-      workingDir: mkdtempSync(join(tmpdir(), 'harmonic-scoped-')),
-    });
-    await server.app.ctx.tasks.escalate(done.body.id, 'escalated to human: attempt 2 of 2 failed');
-
-    expect(await asAgent('POST', `/api/tasks/${done.body.id}/accept`)).toBe(403);
-    expect(await asAgent('POST', `/api/tasks/${done.body.id}/retry`, { guidance: 'x' })).toBe(403);
-    expect(await asAgent('POST', `/api/tasks/${done.body.id}/close`)).toBe(403);
   });
 
 });

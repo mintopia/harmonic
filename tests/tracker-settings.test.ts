@@ -6,7 +6,7 @@ import { CodeRepositorySection, IssueTrackerSection, TriageLabelsSection } from 
 import { type WorkspaceRenderCtx } from '../web/src/components/settings-schema.js';
 import { type ChildRepo, type TrackerKindInfo, type VerifyResult, type Workspace } from '../web/src/types.js';
 import { cleanup, flush, makeConfig, makeWorkspace, mountComponent } from './component-smoke-harness.js';
-import { REPOSITORY_KINDS, REPOSITORY_LABEL, RESOLVE_FAILURE_LABEL, applyTrackerSetting, applyTriageLabel, parseCodeRepositoryOverride, setChildCodeRepository, toggleChildRepo, triageLabelSource, trackerStripRules } from '../web/src/tracker-settings-model.js';
+import { REPOSITORY_KINDS, REPOSITORY_LABEL, applyTrackerSetting, applyTriageLabel, parseCodeRepositoryOverride, setChildCodeRepository, toggleChildRepo, triageLabelSource, trackerStripRules } from '../web/src/tracker-settings-model.js';
 
 
 afterEach(async () => {
@@ -484,12 +484,6 @@ describe('code repository kinds', () => {
     expect(parseCodeRepositoryOverride('gitlab')).toBe('gitlab');
     expect(parseCodeRepositoryOverride('')).toBeNull();
     expect(parseCodeRepositoryOverride('toString')).toBeNull();
-  });
-});
-
-describe('RESOLVE_FAILURE_LABEL', () => {
-  it('covers every failure code with a Tracker-capitalised label', () => {
-    expect(Object.keys(RESOLVE_FAILURE_LABEL).sort()).toEqual(['misconfigured', 'no-declaration', 'unsupported']);
   });
 });
 

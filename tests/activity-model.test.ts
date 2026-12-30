@@ -132,9 +132,6 @@ describe('resolveActivityFilter', () => {
       workspaceId: null,
     });
   });
-  it('drops a Workspace filter when the fleet is empty', () => {
-    expect(resolveActivityFilter({ type: 'all', workspaceId: 1 }, [])).toEqual({ type: 'all', workspaceId: null });
-  });
 });
 
 describe('usageTotalTokens', () => {

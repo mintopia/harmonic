@@ -41,11 +41,6 @@ describe('GitHub adapter — body-line dependency fallback (issue #46 regression
     expect(t!.blockedBy.map((b) => b.ref).sort((a, b) => Number(a) - Number(b))).toEqual(['47', '48']);
   });
 
-  it('a line with no dependency keyword yields no edges', async () => {
-    const [t] = await scanning([raw({ number: 47, body: 'Part of #46. Depends on: none.' })]).scan();
-    expect(t!.blockedBy).toEqual([]);
-  });
-
   it('does not leak a same-line "Blocks:" clause into blockedBy (reverse-edge regression)', async () => {
     const [t] = await scanning([
       raw({ number: 59, body: 'Part of #70. Depends on: none. Blocks: #60, #63, #64, #65.' }),

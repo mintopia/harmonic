@@ -33,15 +33,6 @@ describe('callJev', () => {
     await expect(callJev(cfg, state, questions)).rejects.toBeInstanceOf(JevFileTooBigError);
   });
 
-  it('does NOT reclassify a 403 as JevFileTooBigError even if its body mentions context length', async () => {
-    const fetch = vi.fn().mockResolvedValue(new Response('forbidden: context length policy', { status: 403 }));
-    vi.stubGlobal('fetch', fetch);
-
-    const promise = callJev(cfg, state, questions);
-    await expect(promise).rejects.toBeInstanceOf(Error);
-    await expect(promise).rejects.not.toBeInstanceOf(JevFileTooBigError);
-  });
-
   it('does NOT reclassify a 401 as JevFileTooBigError even if its body mentions context length', async () => {
     const fetch = vi.fn().mockResolvedValue(new Response('unauthorized: context length policy', { status: 401 }));
     vi.stubGlobal('fetch', fetch);

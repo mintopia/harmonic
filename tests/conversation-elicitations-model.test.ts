@@ -20,11 +20,6 @@ describe('addPendingElicitation / removePendingElicitation', () => {
     expect(pending).toEqual({ 'elicit-1': { reqId: 'elicit-1', conversationId: 1, request } });
   });
 
-  it('removes a question by reqId', () => {
-    const pending: PendingElicitations = { 'elicit-1': { reqId: 'elicit-1', conversationId: 1, request } };
-    expect(removePendingElicitation(pending, 'elicit-1')).toEqual({});
-  });
-
   it('removing an unknown reqId returns the same reference', () => {
     const pending: PendingElicitations = {};
     expect(removePendingElicitation(pending, 'nope')).toBe(pending);

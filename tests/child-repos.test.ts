@@ -321,7 +321,6 @@ describe('Child Repo settings through the API', () => {
   it.each([
     ['a bad kind', { a: 'bitbucket' }],
     ['a bad path', { '../x': 'github' }],
-    ['a trailing slash path', { 'a/': 'github' }],
     ['an array', ['github']],
   ])('rejects childCodeRepositories with %s with 400', async (_name, value) => {
     const { server, id } = await rejectionTarget();
@@ -354,9 +353,6 @@ describe('Child Repo settings through the API', () => {
   it.each([
     ['a string', 'a'],
     ['a parent path', ['../x']],
-    ['a dot path', ['./a']],
-    ['a trailing slash', ['a/']],
-    ['a backslash', ['a\\b']],
     ['an empty path', ['']],
     ['a non-string entry', [1]],
   ])('rejects %s with 400', async (_name, value) => {

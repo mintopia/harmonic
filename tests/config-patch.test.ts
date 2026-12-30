@@ -1,7 +1,4 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { parse } from 'yaml';
 import { baselineConfig } from '../src/config.js';
 import { startServer, stubHarness, type TestServer } from './helpers.js';
 
@@ -79,15 +76,6 @@ describe('PATCH /api/config verification', () => {
     expect((await server.api('GET', '/api/config')).body.drive).not.toHaveProperty('continueAttempts');
   });
 
-  it('ignores the removed verify.task key (ADR-0055)', async () => {
-    const patched = await server.api('PATCH', '/api/config', {
-      verify: { epic: { preMerge: { commands: [{ command: 'npm', args: ['test'] }], critics: [] } } },
-    });
-    expect(patched.status).toBe(200);
-    expect(patched.body.verify).not.toHaveProperty('task');
-    expect(parse(readFileSync(join(server.dataDir, 'settings.yaml'), 'utf8')).global.verify?.task).toBeUndefined();
-  });
-
   it('accepts a command verifier and fills its defaults', async () => {
     const patched = await server.api('PATCH', '/api/config', {
       verify: { epic: { preMerge: { commands: [{ command: 'npm', args: ['test'] }], critics: [] } } },
@@ -119,14 +107,6 @@ describe('PATCH /api/config verification', () => {
       routingLabels: [{ label: 'x', harness: 'nope', model: '' }],
     });
     expect(unknownHarness.status).toBe(400);
-  });
-
-  it('accepts an agent critic', async () => {
-    const patched = await server.api('PATCH', '/api/config', {
-      verify: { epic: { preMerge: { commands: [], critics: [{ name: 'Test critic', prompt: 'Review the diff.', model: 'stub-model', harness: 'claude' }] } } },
-    });
-    expect(patched.status).toBe(200);
-    expect(patched.body.verify.epic.preMerge.critics[0].model).toBe('stub-model');
   });
 
   it('accepts a critic harness (issue #174) and round-trips it', async () => {

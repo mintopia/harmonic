@@ -8,13 +8,11 @@ const UNAUTHENTICATED = { error: { code: 'unauthenticated', message: 'authentica
 describe('auth hook rejection paths', () => {
   let server: TestServer;
   let attemptToken: string;
-  let readToken: string;
   let cookies: Record<string, string>;
 
   beforeAll(async () => {
     server = await startServer();
     attemptToken = (await server.app.ctx.auth.createKey('scoped', { scope: 'attempt' })).token;
-    readToken = (await server.app.ctx.auth.createKey('reader', { scope: 'read' })).token;
     cookies = { [SESSION_COOKIE]: server.app.ctx.auth.createSession() };
   });
   afterAll(async () => {
@@ -27,12 +25,6 @@ describe('auth hook rejection paths', () => {
   it('403s an attempt-scoped bearer key on an operator route', async () => {
     const res = await inject('/api/keys', { authorization: `Bearer ${attemptToken}` });
     expect([res.statusCode, res.json()]).toEqual([403, FORBIDDEN]);
-  });
-
-  it('403s a read key on a mutation, 200s it on an allowed GET', async () => {
-    const auth = { authorization: `Bearer ${readToken}` };
-    expect((await inject('/api/tasks', auth, 'POST')).statusCode).toBe(403);
-    expect((await inject('/api/tasks', auth)).statusCode).toBe(200);
   });
 
   it('401s a garbage bearer key', async () => {

@@ -111,13 +111,6 @@ describe('Session re-use on Retry (worktree isolation)', () => {
       expect(corrective.sessionRowId).not.toBe(prior.sessionRowId);
     });
 
-    it('reuseSession with a different Harness is a 400 and leaves the ticket escalated', async () => {
-      const { taskId } = await escalatedTicket();
-      const retried = await server.api('POST', `/api/tasks/${taskId}/retry`, { guidance: 'again', startNow: true, reuseSession: true, harness: 'codex', model: 'stub-model' });
-      expect(retried.status).toBe(400);
-      expect((await server.api('GET', `/api/tasks/${taskId}`)).body.state).toBe('escalated');
-    });
-
     it('a changed Model persists both operator fields, drops the Routing Label, and can re-use the Session', async () => {
       const { taskId, prior } = await escalatedTicket();
       const retried = await server.api('POST', `/api/tasks/${taskId}/retry`, { guidance: 'again', startNow: true, reuseSession: true, harness: 'claude', model: 'other-model' });

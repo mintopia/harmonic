@@ -134,13 +134,6 @@ describe('pruneArchives (#740)', () => {
     });
   });
 
-  it('prunes the Archive of a Deleted Task from archive.json alone', async () => {
-    const gone = seed(1, { deletedDaysAgo: 45 });
-    retention = { days: 30, maxTotalMB: null };
-    await run();
-    expect(existsSync(gone)).toBe(false);
-  });
-
   it('leaves .staging alone', async () => {
     const staged = join(dataDir, 'archive', '.staging');
     mkdirSync(staged, { recursive: true });

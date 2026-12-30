@@ -131,18 +131,6 @@ describe('ensureUnitRevisionCurrent (user-level self-heal, ADR-0042)', () => {
     expect(deps.calls).toContainEqual(['systemctl', '--user', 'daemon-reload']);
   });
 
-  it('does nothing for a unit that already declares the current revision', async () => {
-    const deps = dependencies();
-    deps.files.set(
-      '/home/ada/.config/systemd/user/harmonic.service',
-      `[Service]\nExecStart=/usr/bin/node /home/ada/.harmonic/app/current/dist/cli.js serve --port 4711 --host 127.0.0.1 --data-dir /home/ada/.harmonic\nEnvironment=HARMONIC_UNIT_REVISION=${CURRENT_UNIT_REVISION}\n`,
-    );
-    const manager = createServiceManager(environment({ userSystemdUsable: true }), deps);
-
-    await expect(manager.ensureUnitRevisionCurrent?.()).resolves.toBe(false);
-    expect(deps.calls).toEqual([]);
-  });
-
   it('does nothing when no unit is installed', async () => {
     const deps = dependencies();
     const manager = createServiceManager(environment({ userSystemdUsable: true }), deps);

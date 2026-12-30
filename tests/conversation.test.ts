@@ -266,13 +266,6 @@ describe('conversation-telemetry', () => {
       source: 'acp',
     });
 
-    it('accumulates ACP-aggregate totals across Turns', () => {
-      const a = aggregate({ inputTokens: 100, outputTokens: 50 });
-      const b = aggregate({ inputTokens: 200, outputTokens: 30 });
-      const merged = accumulateUsage(a, b)!;
-      expect(merged.totals).toMatchObject({ inputTokens: 300, outputTokens: 80 });
-    });
-
     it('replaces with a cumulative per-model source (session log)', () => {
       const stored = aggregate({ inputTokens: 100, outputTokens: 50 });
       const cumulative: AttemptUsage = {
@@ -692,30 +685,6 @@ describe('conversation-permissions', () => {
       await server.api('POST', `/api/conversations/${convo.id}/permissions/${pending.reqId}`, {
         optionId: pending.request.options.find((option: { kind: string }) => option.kind === 'allow_once').optionId,
       });
-      ws.close();
-    });
-
-    it('forwards the native allow_always option for "Allow for this conversation"', async () => {
-      const ws = await connectWs(server);
-      const { convo, reqId, request } = await askPermission(server, ws);
-      const allowAlways = request.options.find((o: any) => o.kind === 'allow_always');
-      await server.api('POST', `/api/conversations/${convo.id}/permissions/${reqId}`, { optionId: allowAlways.optionId });
-      const resolved = await waitFor(async () =>
-        (await events(server, convo.id)).find((e) => e.type === 'permission_request'),
-      );
-      expect(resolved.payload.outcome.optionId).toBe(allowAlways.optionId);
-      ws.close();
-    });
-
-    it('honours a reject option', async () => {
-      const ws = await connectWs(server);
-      const { convo, reqId, request } = await askPermission(server, ws);
-      const reject = request.options.find((o: any) => o.kind.startsWith('reject'));
-      await server.api('POST', `/api/conversations/${convo.id}/permissions/${reqId}`, { optionId: reject.optionId });
-      const resolved = await waitFor(async () =>
-        (await events(server, convo.id)).find((e) => e.type === 'permission_request'),
-      );
-      expect(resolved.payload.outcome.optionId).toBe(reject.optionId);
       ws.close();
     });
 

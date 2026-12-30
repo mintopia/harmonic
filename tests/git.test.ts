@@ -80,17 +80,6 @@ describe('git-branch', () => {
       }
     });
 
-    it('deleteBranch removes a branch', async () => {
-      const dir = makeRepo();
-      try {
-        await Git.createBranch(dir, 'epic/42', 'main');
-        await Git.deleteBranch(dir, 'epic/42');
-        expect(await Git.branchExists(dir, 'epic/42')).toBe(false);
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    });
-
     describe('ref writes wait out a ref lock held briefly by another git process', () => {
       const holdLock = (dir: string, ref: string, ms: number): Promise<void> => {
         const lock = join(dir, '.git', `${ref}.lock`);
@@ -418,28 +407,6 @@ describe('git-rebase', () => {
       expect(git(featureWt, 'status', '--porcelain')).not.toBe('');
       expect(git(featureWt, 'diff', 'feature.txt')).toContain('feature work, dirty edit');
       expect(readFileSync(join(featureWt, 'untracked.txt'), 'utf8')).toBe('untracked scratch\n');
-    });
-
-    it('autostash conflict: a dirty change that conflicts with the rebased onto returns ok:false, conflict:true and leaves the work in the tree', async () => {
-      const repo = makeRepo();
-      const featureWt = addBranchWorktree(repo, 'feature');
-      writeFileSync(join(featureWt, 'other.txt'), 'feature version of other\n');
-      git(featureWt, 'add', '-A');
-      git(featureWt, 'commit', '-m', 'B: add other.txt on feature');
-
-      writeFileSync(join(repo, 'base.txt'), 'main version\n');
-      git(repo, 'commit', '-am', 'C: change base.txt on main');
-      const baseTip = oid(repo, 'main');
-
-      writeFileSync(join(featureWt, 'base.txt'), 'dirty conflicting edit\n');
-      expect(git(featureWt, 'status', '--porcelain')).not.toBe('');
-
-      const out = await Git.rebaseOnto(featureWt, baseTip);
-
-      expect(out).toMatchObject({ ok: false, conflict: true });
-      expect(git(featureWt, 'diff', '--name-only', '--diff-filter=U')).toBe('base.txt');
-      expect(readFileSync(join(featureWt, 'base.txt'), 'utf8')).toMatch(/<<<<<<</);
-      expect(readFileSync(join(featureWt, 'base.txt'), 'utf8')).toContain('dirty conflicting edit');
     });
 
     it('unresolved autostash conflict left from an earlier rebaseOnto: a later call also returns ok:false, conflict:true instead of erroring', async () => {

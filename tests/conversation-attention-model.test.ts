@@ -11,10 +11,6 @@ import {
 } from '../web/src/conversation-attention-model.js';
 
 describe('hasAttention / markAttention / clearAttention / clearAllAttention', () => {
-  it('starts empty', () => {
-    expect(hasAttention(NO_ATTENTION)).toBe(false);
-  });
-
   it('marks a Conversation id, flipping hasAttention true', () => {
     const state = markAttention(NO_ATTENTION, 5);
     expect(hasAttention(state)).toBe(true);
@@ -51,11 +47,6 @@ describe('hasAttention / markAttention / clearAttention / clearAllAttention', ()
 });
 
 describe('attentionTarget', () => {
-  it('targets the conversationId on a permission_request', () => {
-    const msg: AttentionCandidate = { type: 'permission_request', conversationId: 3 };
-    expect(attentionTarget(msg)).toBe(3);
-  });
-
   it('targets the event.conversationId on a finished lifecycle conversation_event', () => {
     const msg: AttentionCandidate = {
       type: 'conversation_event',

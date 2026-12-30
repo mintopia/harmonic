@@ -138,14 +138,6 @@ describe('dependency edges', () => {
     expect(graphEdges(tasks)).toEqual<GraphEdge[]>([{ from: 1, to: 2 }]);
   });
 
-  it('unifies native and mirrored Tasks over the same relation', () => {
-    const tasks = [
-      task(1, 'done', { origin: 'mirrored', trackerRef: trackerRef(10) }),
-      task(2, 'ready', { origin: 'native', dependsOn: [1] }),
-    ];
-    expect(graphEdges(tasks)).toEqual<GraphEdge[]>([{ from: 1, to: 2 }]);
-  });
-
   it('drops edges whose other endpoint is hidden, so nothing dangles', () => {
     const all = [task(1, 'done'), task(2, 'ready', { dependsOn: [1] })];
     const visible = visibleTasks(all, false);

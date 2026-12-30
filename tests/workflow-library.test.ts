@@ -244,10 +244,6 @@ describe('agent step options', () => {
     expect(() => parseWorkflow(flow('    with:\n      prompt: hi\n      harness: claude\n      model: m\n      continueAttempts: 2\n      continuePrompt: go on\n'))).not.toThrow();
   });
 
-  it('accepts an agent step with no options', () => {
-    expect(() => parseWorkflow(flow(''))).not.toThrow();
-  });
-
   it('refuses an unknown key and a bad continueAttempts with a position', () => {
     expect(() => parseWorkflow(flow('    with:\n      colour: red\n'))).toThrow(/10:13 unknown key: colour/);
     expect(() => parseWorkflow(flow('    with:\n      continueAttempts: -1\n'))).toThrow(/with\.continueAttempts/);

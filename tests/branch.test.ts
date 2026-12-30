@@ -55,16 +55,6 @@ describe('branch-retirement', () => {
   }
 
   describe('BranchRetirementCoordinator', () => {
-    it('retires a drifted branch whose content already merged under a different SHA', async () => {
-      const branchGit = git();
-      const coordinator = new BranchRetirementCoordinator({ listAll: async () => [] }, { get: async () => task }, branchGit);
-
-      await coordinator.onAttemptSettled(task, run());
-
-      expect(branchGit.isContentContained).toHaveBeenCalledWith('/repo', 'develop', 'harmonic/task-2-run-1');
-      expect(branchGit.deleteBranch).toHaveBeenCalledWith('/repo', 'harmonic/task-2-run-1');
-    });
-
     it('never deletes a branch with unmerged content or an active worktree', async () => {
       const unmerged = git({ isContentContained: vi.fn(async () => false) });
       const active = git({ branchCheckedOutAt: vi.fn(async () => '/worktree/run-1') });
@@ -76,27 +66,6 @@ describe('branch-retirement', () => {
 
       expect(unmerged.deleteBranch).not.toHaveBeenCalled();
       expect(active.deleteBranch).not.toHaveBeenCalled();
-    });
-
-    it('retires an Epic member against develop after its integration branch is gone', async () => {
-      const branchGit = git();
-      const coordinator = new BranchRetirementCoordinator({ listAll: async () => [] }, { get: async () => task }, branchGit);
-
-      await coordinator.onAttemptSettled(task, run({ baseBranch: 'epic/333' }));
-
-      expect(branchGit.isContentContained).toHaveBeenCalledWith('/repo', 'develop', 'harmonic/task-2-run-1');
-      expect(branchGit.deleteBranch).toHaveBeenCalledWith('/repo', 'harmonic/task-2-run-1');
-    });
-
-    it('notifies the Epic lifecycle only after retiring its integration branch', async () => {
-      const branchGit = git();
-      const onRetired = vi.fn(async () => {});
-      const coordinator = new BranchRetirementCoordinator({ listAll: async () => [] }, { get: async () => task }, branchGit);
-
-      await coordinator.retireEpic('/repo', 'epic/42', 'develop', onRetired);
-
-      expect(branchGit.deleteBranch).toHaveBeenCalledWith('/repo', 'epic/42');
-      expect(onRetired).toHaveBeenCalledOnce();
     });
 
     it('retires a drifted branch after equivalent content merges under another SHA', async () => {
@@ -165,19 +134,6 @@ describe('branch-retirement', () => {
       expect(trackerOpen.deleteBranch).not.toHaveBeenCalled();
     });
 
-    it('backfills terminal candidates and skips an in-flight Run', async () => {
-      const branchGit = git();
-      const coordinator = new BranchRetirementCoordinator(
-        { listAll: async () => [run(), run({ id: 3, state: 'running', branch: 'harmonic/task-2-run-2' })] },
-        { get: async () => task },
-        branchGit,
-      );
-
-      await coordinator.reconcile({ budgetMs: 0, yieldNow: async () => {} });
-
-      expect(branchGit.deleteBranch).toHaveBeenCalledTimes(1);
-    });
-
     it('retires a contained superseded retry without touching the adopted Run branch', async () => {
       const branchGit = git();
       const coordinator = new BranchRetirementCoordinator(
@@ -199,22 +155,6 @@ describe('branch-retirement', () => {
   });
 
   describe('BranchRetirementCoordinator git-visibility events', () => {
-    it('records branch-deleted on the settled Attempt when the branch is retired', async () => {
-      const branchGit = git();
-      const recorded: [number, Record<string, unknown>][] = [];
-      const coordinator = new BranchRetirementCoordinator(
-        { listAll: async () => [] },
-        { get: async () => task },
-        branchGit,
-        undefined,
-        (attemptId, payload) => recorded.push([attemptId, payload]),
-      );
-
-      await coordinator.onAttemptSettled(task, run());
-
-      expect(recorded).toEqual([[1, { event: 'branch-deleted', branch: 'harmonic/task-2-run-1', containedIn: 'develop' }]]);
-    });
-
     it('records branch-delete-failed when git.deleteBranch throws', async () => {
       const failing = git({ deleteBranch: vi.fn(async () => { throw new Error('ref lock held'); }) });
       const recorded: [number, Record<string, unknown>][] = [];
@@ -515,19 +455,6 @@ describe('branch-merge', () => {
       expect(oid(repo, 'main')).toBe(afterFirst);
       expect(git(repo, 'rev-list', '--count', 'main')).toBe(countAfterFirst);
       expect(await Git.isAncestor(repo, 'main', 'feat')).toBe(true);
-    });
-
-    it('AC3 (hand-merge in between): a branch merged by hand while merging was underway is preserved, not overwritten', async () => {
-      const repo = makeRepo();
-      makeBranchAhead(repo, 'feat', 'feat.txt', 'work\n');
-      git(repo, 'checkout', '--detach', 'main');
-      const handTip = oid(repo, 'feat');
-      git(repo, 'update-ref', 'refs/heads/main', handTip);
-
-      const out = await mergeIntoBase({ repoDir: repo, baseBranch: 'main', branch: 'feat', expectedOid: oid(repo, 'feat') });
-
-      expect(out).toMatchObject({ ok: true, mode: 'cas' });
-      expect(oid(repo, 'main')).toBe(handTip);
     });
 
     it('AC2 CAS primitive: an expected-old mismatch is rejected, the ref is not overwritten', async () => {

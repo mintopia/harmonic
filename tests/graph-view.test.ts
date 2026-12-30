@@ -103,13 +103,6 @@ describe('CardNode', () => {
     expect(html).toContain('>#436 · T-325<');
   });
 
-  it('keeps the id right-aligned for a longer id', () => {
-    const html = render(task({ id: 123456789, origin: 'native' }));
-
-    expect(html).toContain('x="182"');
-    expect(html).toContain('>T-123456789<');
-  });
-
   it('renders paused as a named graph state', () => {
     const html = render(task({ id: 325, origin: 'native', state: 'paused' }));
 

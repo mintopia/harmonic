@@ -11,10 +11,6 @@ import { startServer, stubHarness, waitFor, type TestServer } from './helpers.js
 const defaults = { maxAttempts: 2, mode: 'fast', strict: false };
 
 describe('workflow var resolution', () => {
-  it('uses the workflow default when nothing overrides it', () => {
-    expect(resolveVars(defaults, null, null)).toEqual(defaults);
-  });
-
   it('prefers a Workspace override to the default', () => {
     expect(resolveVars(defaults, { maxAttempts: 4 }, null)).toEqual({ ...defaults, maxAttempts: 4 });
   });

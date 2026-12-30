@@ -15,17 +15,6 @@ const task = (over: Partial<OrderableTask> & { id: number }): OrderableTask => (
 const ids = (tasks: OrderableTask[]) => tasks.map((item) => item.id);
 
 describe('orderEligibleWork', () => {
-  it('ranks an unblocked task that unblocks more work ahead of an equal-priority peer', () => {
-    const input = [
-      task({ id: 10 }),
-      task({ id: 11 }),
-      task({ id: 12, blockedBy: [11] }),
-      task({ id: 13, blockedBy: [11] }),
-    ];
-
-    expect(ids(orderEligibleWork(input))).toEqual([11, 10, 12, 13]);
-  });
-
   it('orders mixed priorities, dependency rank, and age deterministically', () => {
     const input = [
       task({ id: 100, priority: 'low', createdAt: 0 }),

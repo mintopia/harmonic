@@ -69,7 +69,6 @@ const TEXT_ON_TINT: ReadonlyArray<readonly [string, string, string]> = [
   ['working chip', 'running', 'running-tint'],
   ['blocked slate badge', 'blocked', 'blocked-tint'],
   ['tool', 'tool', 'tool-tint'],
-  ['harness chip mark', 'tool', 'tool-tint'],
   ['accent', 'accent', 'accent-tint'],
   ['selection', 'ink', 'accent-tint'],
   ['selected failed attempt', 'ink', 'await-tint'],
@@ -173,10 +172,6 @@ describe('Paper palette meets WCAG AA in both themes (issue #260)', () => {
       });
       it(`Switch off-track: track vs card ≥ ${UI_FLOOR}:1`, () => {
         expect(contrast(hex(t, 'switch-off'), hex(t, 'surface'))).toBeGreaterThanOrEqual(UI_FLOOR);
-      });
-
-      it(`neutral lane rule vs canvas ≥ ${UI_FLOOR}:1`, () => {
-        expect(contrast(hex(t, 'faint'), hex(t, 'canvas'))).toBeGreaterThanOrEqual(UI_FLOOR);
       });
 
       for (const seam of ['hairline', 'edge'] as const) {

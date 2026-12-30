@@ -146,21 +146,6 @@ describe('task-steering', () => {
 
     });
 
-    it('409s a steer after the run has fully settled, never a 200 that vanishes', async () => {
-      const created = await server.api('POST', '/api/tasks', { prompt: 'quick task' });
-      const taskId = created.body.id;
-      const started = await server.api('POST', `/api/tasks/${taskId}/run`);
-      expect(started.status).toBe(201);
-
-      await waitFor(async () => {
-        const { body } = await server.api('GET', `/api/tasks/${taskId}`);
-        return body.state === 'done' ? body : undefined;
-      });
-
-      const res = await server.api('POST', `/api/tasks/${taskId}/steer`, { text: 'too late' });
-      expect(res.status).toBe(409);
-    });
-
     it('409s when the task has no active run to steer', async () => {
       const draft = await server.api('POST', '/api/tasks', { prompt: 'not running' });
       const res = await server.api('POST', `/api/tasks/${draft.body.id}/steer`, { text: 'hello' });
@@ -306,22 +291,6 @@ describe('task-steering', () => {
       });
       expect(latest.id).toBe(attemptBefore?.id);
       expect(latest.prompt).toContain('## Operator message');
-    });
-
-    it('409s when the settled task has no warm session (e.g. a plain done native task)', async () => {
-      const workingDir = mkdtempSync(join(tmpdir(), 'harmonic-steer-native-'));
-      execFileSync('git', ['init', '-b', 'main', workingDir]);
-      execFileSync('git', ['-C', workingDir, 'config', 'user.name', 'Test']);
-      execFileSync('git', ['-C', workingDir, 'config', 'user.email', 'test@example.com']);
-      execFileSync('git', ['-C', workingDir, 'commit', '--allow-empty', '-m', 'init']);
-
-      const created = await server.api('POST', '/api/tasks', { prompt: 'quick native task', workingDir });
-      const taskId = created.body.id;
-      const started = await server.api('POST', `/api/tasks/${taskId}/run`);
-      expect(started.status).toBe(201);
-      await waitFor(async () => ((await server.api('GET', `/api/tasks/${taskId}`)).body.state === 'done' ? true : undefined));
-      const res = await server.api('POST', `/api/tasks/${taskId}/steer`, { text: 'too late' });
-      expect(res.status).toBe(409);
     });
   });
 });

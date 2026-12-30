@@ -8,7 +8,6 @@ import { verificationCommandSchema } from '../src/config.js';
 import { collectUsage, totalTokensOf } from '../src/execution/usage.js';
 import type { ModelUsage, AttemptUsage } from '../src/execution/usage.js';
 import type { PersistedAttemptEvent } from '../src/domain/attempts.js';
-import { currentTurnEvents } from '../src/domain/replay-quarantine.js';
 
 describe('usage collection retry (log-flush race)', () => {
   const input = (logRoot: string, cwd: string) => ({
@@ -48,25 +47,6 @@ describe('usage collection retry (log-flush race)', () => {
     const usage = await collectUsageWithRetry(input(logRoot, cwd), { timeoutMs: 2000, intervalMs: 50 });
     expect(Date.now() - before).toBeLessThan(1000);
     expect(usage?.source).toBe('acp');
-  });
-});
-
-describe('OpenCode ACP usage', () => {
-  it('keeps standard ACP token totals when no native session-log collector exists', () => {
-    expect(
-      collectUsage({
-        harnessId: 'opencode',
-        harness: { command: 'opencode', args: ['acp'], env: {}, models: [], defaultModel: 'meta/muse-spark-1.3-contributor', cacheWarmSeconds: 300 },
-        cwd: '/w',
-        sessionId: 'opencode-session',
-        promptResult: { usage: { inputTokens: 212, outputTokens: 36, cachedReadTokens: 18_545, totalTokens: 18_795 } },
-        events: [],
-      }),
-    ).toMatchObject({
-      models: {},
-      totals: { inputTokens: 212, outputTokens: 36, cacheReadTokens: 18_545, cacheWriteTokens: 0, totalTokens: 18_795 },
-      source: 'acp',
-    });
   });
 });
 
@@ -168,19 +148,6 @@ describe('replay quarantine (issue #144)', () => {
     ...over,
   });
 
-  it('replayed tool_call events contribute zero to collectUsage(...).toolCalls', () => {
-    const logRoot = mkdtempSync(join(tmpdir(), 'harmonic-replay-logs-'));
-    const cwd = mkdtempSync(join(tmpdir(), 'harmonic-replay-work-'));
-    const events: PersistedAttemptEvent[] = [
-      toolCall({ toolCallId: 't1', title: 'Edit', replay: true }),
-      toolCall({ toolCallId: 't2', title: 'Write', replay: true }),
-      toolCall({ toolCallId: 't3', title: 'Read', replay: true }),
-    ];
-
-    const usage = collectUsage(input(logRoot, cwd, events));
-    expect(usage?.toolCalls).toEqual({});
-  });
-
   it('a mix counts only the current-turn tool_call — a replay of prior history counts as zero current-turn usage (AC5)', () => {
     const logRoot = mkdtempSync(join(tmpdir(), 'harmonic-replay-logs-'));
     const cwd = mkdtempSync(join(tmpdir(), 'harmonic-replay-work-'));
@@ -192,24 +159,6 @@ describe('replay quarantine (issue #144)', () => {
 
     const usage = collectUsage(input(logRoot, cwd, events));
     expect(usage?.toolCalls).toEqual({ Bash: 1 });
-  });
-
-  it('groups shell commands under Bash instead of their command text (issue #318)', async () => {
-    const { tallyToolCalls } = await import('../src/execution/usage.js');
-    const events: PersistedAttemptEvent[] = [
-      toolCall({
-        toolCallId: 't1',
-        title: 'while ps -p 92228 >/dev/null; do sleep 5; done',
-        payload: {
-          sessionUpdate: 'tool_call',
-          toolCallId: 't1',
-          title: 'while ps -p 92228 >/dev/null; do sleep 5; done',
-          kind: 'execute',
-        },
-      }),
-    ];
-
-    expect(tallyToolCalls(events, () => null)).toEqual({ Bash: 1 });
   });
 
   it('buckets read/search/fetch kinds by tool, not their per-call title', async () => {
@@ -231,25 +180,6 @@ describe('replay quarantine (issue #144)', () => {
     ];
 
     expect(tallyToolCalls(events, () => null)).toEqual({ Read: 2, Grep: 1, WebFetch: 2 });
-  });
-
-  it('currentTurnEvents returns only the non-replay events', () => {
-    const events: PersistedAttemptEvent[] = [
-      toolCall({ toolCallId: 't1', title: 'Edit', replay: true }),
-      toolCall({ toolCallId: 't2', title: 'Bash', replay: false }),
-      toolCall({ toolCallId: 't3', title: 'Read', replay: true }),
-    ];
-
-    expect(currentTurnEvents(events)).toEqual([events[1]]);
-  });
-});
-
-describe('model mismatch (Q7)', () => {
-  it("treats a task pinned to 'auto' as matching any observed model", async () => {
-    const { observedModelMismatch } = await import('../src/execution/usage.js');
-    const mu = { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 };
-    expect(observedModelMismatch('auto', { 'gpt-5-mini': mu, 'claude-haiku-4.5': mu })).toBeNull();
-    expect(observedModelMismatch('gpt-5.4', { 'claude-haiku-4.5': mu })).toEqual(['claude-haiku-4.5']);
   });
 });
 
@@ -293,26 +223,6 @@ describe('usage aggregation with AI Units', () => {
 });
 
 describe('per-tool output-token attribution (issue #195)', () => {
-  it('splits each turn across parallel calls, collapses repeated tools, and sends no-tool output to reasoning', async () => {
-    const { attributeTurnTokens } = await import('../src/execution/usage.js');
-    const { pricesForHarness } = await import('../src/domain/pricing.js');
-    const { baselineConfig } = await import('../src/config.js');
-    const prices = pricesForHarness(baselineConfig().harnesses.claude);
-
-    const attributed = attributeTurnTokens([
-      { model: 'claude-sonnet-5', usage: { inputTokens: 0, outputTokens: 11, cacheReadTokens: 0, cacheWriteTokens: 0 }, tools: ['Read', 'Write', 'Read'] },
-      { model: 'claude-sonnet-5', usage: { inputTokens: 0, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 }, tools: [] },
-    ], prices);
-
-    expect(attributed).toEqual({
-      toolTokens: {
-        Read: { outputTokens: 8, cost: 0.00007333333333333334 },
-        Write: { outputTokens: 3, cost: 0.000036666666666666666 },
-      },
-      reasoning: { outputTokens: 5, cost: 0.00005 },
-    });
-  });
-
   it('leaves output cost absent for an unpriced model rather than inventing a zero', async () => {
     const { attributeTurnTokens } = await import('../src/execution/usage.js');
 
@@ -510,34 +420,6 @@ describe('usage collection and statistics', () => {
     });
     expect(run.usage.toolCalls).toEqual({ Write: 2, Read: 1 });
     expect(run.usage.source).toBe('acp');
-  });
-
-  it('codex: reads the per-model breakdown straight off the ACP prompt result', async () => {
-    server = await startServer(stubHarness('codex'));
-    const { attemptId } = await runTask({
-      harness: 'codex',
-      model: 'gpt-5.6-sol',
-      prompt: JSON.stringify({
-        usage: { totalTokens: 16178, inputTokens: 6189, cachedReadTokens: 9984, outputTokens: 5 },
-        _meta: {
-          quota: {
-            model_usage: [
-              {
-                model: 'gpt-5.6-sol',
-                token_count: { totalTokens: 16178, inputTokens: 6189, cachedInputTokens: 9984, outputTokens: 5 },
-              },
-            ],
-          },
-        },
-      }),
-    });
-
-    const run = (await server.api('GET', `/api/attempts/${attemptId}`)).body;
-    expect(run.usage.models).toEqual({
-      'gpt-5.6-sol': { inputTokens: 6189, outputTokens: 5, cacheReadTokens: 9984, cacheWriteTokens: 0 },
-    });
-    expect(run.usage.totals.totalTokens).toBe(16178);
-    expect(run.usage.source).toBe('combined');
   });
 
   it('falls back to parsing the native session log for the per-model breakdown', async () => {

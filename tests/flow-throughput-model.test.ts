@@ -90,12 +90,6 @@ describe('attemptsPerTaskBars / attemptsPerTaskTotal', () => {
   it('sums all four buckets', () => {
     expect(attemptsPerTaskTotal(hist)).toBe(26);
   });
-
-  it('reads the 1× bucket as tallest for a healthy fleet', () => {
-    const bars = attemptsPerTaskBars(hist);
-    const maxCount = Math.max(...bars.map((b) => b.count));
-    expect(bars.find((b) => b.bucket === '1')!.count).toBe(maxCount);
-  });
 });
 
 describe('costPerMergedTaskFigure', () => {

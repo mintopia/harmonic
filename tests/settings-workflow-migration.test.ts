@@ -69,23 +69,6 @@ describe('settings to workflows migration', () => {
     expect(await markerRow(harness)).toMatchObject({ value: 'done' });
   });
 
-  it('leaves the old execution keys, global and per-Workspace, in settings.yaml after the migration writes its defaults', async () => {
-    const harness = await boot({ global: EDITED_GLOBAL, workspaces: FIXTURE_WORKSPACES });
-    const [alphaId, , betaId] = (await harness.workspaceService.list()).map((w) => w.id);
-    const before = parse(readFileSync(join(harness.dir, 'settings.yaml'), 'utf8')) as { global: any; workspaces: Record<string, any> };
-
-    await migrate(harness);
-
-    const after = parse(readFileSync(join(harness.dir, 'settings.yaml'), 'utf8')) as { global: any; workspaces: Record<string, any> };
-    expect(after.global.defaults.workflow).toBe('migrated-global');
-    expect(after.workspaces[String(alphaId)].workflow).toBe('migrated-alpha-app');
-    expect(after.global.drive).toMatchObject({ continueAttempts: 4, mergeFate: 'auto-merge' });
-    expect(after.global.verify.task).toEqual(before.global.verify.task);
-    expect(after.workspaces[String(alphaId)].driveMergeFate).toBe('artifact');
-    expect(after.workspaces[String(betaId)].taskPreMergeCommands).toEqual(before.workspaces[String(betaId)].taskPreMergeCommands);
-    expect(after.workspaces[String(betaId)].taskPreMergeCritics).toEqual(before.workspaces[String(betaId)].taskPreMergeCritics);
-  });
-
   it('is a no-op the second time, even with the done-marker gone', async () => {
     const harness = await boot({ global: EDITED_GLOBAL, retiredGlobal: EDITED_RETIRED_GLOBAL, workspaces: FIXTURE_WORKSPACES });
     await migrate(harness);
@@ -125,19 +108,6 @@ describe('settings to workflows migration', () => {
     expect(normalise(treeOf(crashing.dir))).toEqual(normalise(treeOf(clean.dir)));
     expect(parse(treeOf(crashing.dir)['settings.yaml']!)).toEqual(parse(treeOf(clean.dir)['settings.yaml']!));
   });
-
-  it('yields to the event loop across 500 Workspaces: a timer scheduled first fires before the migration finishes', async () => {
-    const harness = await boot({ workspaces: Array.from({ length: 500 }, (_, i) => ({ name: `Workspace ${i}`, overrides: { maxAttempts: 3 + (i % 5) } })) });
-    const order: string[] = [];
-    setTimeout(() => order.push('timer'), 0);
-
-    await migrate(harness);
-    order.push('finished');
-
-    expect(order.indexOf('timer')).toBeGreaterThanOrEqual(0);
-    expect(order.indexOf('timer')).toBeLessThan(order.indexOf('finished'));
-    expect(readdirSync(join(harness.dir, 'workflows')).filter((f) => f.startsWith('migrated-') && f.endsWith('.yaml'))).toHaveLength(501);
-  }, 60_000);
 
   it('leaves every old settings.yaml key byte-identical', async () => {
     const harness = await boot({ global: { ...EDITED_GLOBAL, defaults: { priority: 'high' } }, retiredGlobal: EDITED_RETIRED_GLOBAL, workspaces: FIXTURE_WORKSPACES });

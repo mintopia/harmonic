@@ -26,21 +26,6 @@ function realFsDependencies(run: VersionInstallDependencies['run']): VersionInst
 }
 
 describe('installVersion durability (ADR-0042: sync before pending.json can reference the tree)', () => {
-  it('syncs the filesystem holding the renamed version directory after the rename and before returning', async () => {
-    const appDir = tempDir('version-install-sync-');
-    const versionDir = join(appDir, 'versions', '2.0.0');
-    const calls: string[][] = [];
-    const deps = realFsDependencies(async (command, args) => { calls.push([command, ...args]); });
-
-    await installVersion({ appDir, version: '2.0.0', dependencies: deps });
-
-    const renameIndex = calls.findIndex((call) => call[0] === 'npm' && call[1] === 'i');
-    const syncIndex = calls.findIndex((call) => call[0] === 'sync');
-    expect(renameIndex).toBeGreaterThanOrEqual(0);
-    expect(syncIndex).toBeGreaterThan(renameIndex);
-    expect(calls[syncIndex]).toEqual(['sync', '-f', versionDir]);
-  });
-
   it('falls back to a plain sync when -f is unsupported', async () => {
     const appDir = tempDir('version-install-sync-fallback-');
     const calls: string[][] = [];

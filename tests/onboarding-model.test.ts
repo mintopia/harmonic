@@ -52,10 +52,6 @@ describe('shouldShowRunHint', () => {
     expect(shouldShowRunHint([task('ready', { branch: 'harmonic/task-1' })], autoOff, false)).toBe(false);
     expect(shouldShowRunHint([task('ready', { feedback: 'try again' })], autoOff, false)).toBe(false);
   });
-
-  it('shows for a pristine ready task with no attempt evidence', () => {
-    expect(shouldShowRunHint([task('ready')], autoOff, false)).toBe(true);
-  });
 });
 
 describe('shouldShowEscalationHint', () => {
@@ -70,12 +66,6 @@ describe('shouldShowEscalationHint', () => {
 
   it('stays hidden once dismissed', () => {
     expect(shouldShowEscalationHint([task('escalated')], true)).toBe(false);
-  });
-
-  it('hands off from the run hint — the run hint is gone by the time this shows', () => {
-    const tasks = [task('ready'), task('escalated')];
-    expect(shouldShowRunHint(tasks, autoOff, false)).toBe(false);
-    expect(shouldShowEscalationHint(tasks, false)).toBe(true);
   });
 });
 

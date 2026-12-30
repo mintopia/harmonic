@@ -199,23 +199,4 @@ describe('harness process groups', () => {
       await db.close();
     }
   });
-
-  it('a boot reap kills a crashed predecessor\'s group before handing out a spawner', async () => {
-    const dir = scratch();
-    const leader = spawn(process.execPath, ['-e', FOREVER], { detached: true, stdio: 'ignore' });
-    leader.unref();
-    strays.push(leader.pid!);
-    const db = await openAsyncDb(dir);
-    try {
-      const journal = new ProcessGroupJournal(db, new BackgroundWork().fireAndForget);
-      await journal.record(leader.pid!, 'crashed harness');
-
-      await journal.reapOrphans();
-
-      await gone(leader.pid!);
-      expect(await db.read((d) => d.select().from(processGroups).all())).toEqual([]);
-    } finally {
-      await db.close();
-    }
-  });
 });

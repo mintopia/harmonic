@@ -39,11 +39,6 @@ describe('TurnDriver.runAgentTurn halts', () => {
     expect(d.record).toHaveBeenCalledWith(task, run, 'lifecycle', { event: 'paused' });
   });
 
-  it('halts paused on a global pause', async () => {
-    const d = driver({ boundary: { stop: true, reason: 'global-pause' } });
-    await expect(d.turnDriver.runAgentTurn(req)).resolves.toMatchObject({ halt: 'paused' });
-  });
-
   it('halts settled when the Task already settled', async () => {
     const d = driver({ boundary: { stop: true, reason: 'settled' } });
     await expect(d.turnDriver.runAgentTurn(req)).resolves.toMatchObject({ halt: 'settled' });

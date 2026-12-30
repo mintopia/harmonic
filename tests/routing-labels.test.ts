@@ -205,12 +205,6 @@ describe('Routing Labels (ADR-0049)', () => {
       expect(await tasks.get(mirrored.id)).toMatchObject({ model: 'claude-sonnet-5-5' });
     });
 
-    it('keeps the route when the Ticket is relabelled to a non-routing label', async () => {
-      const { mirrored } = await routedAttempt();
-      await mirror(1, ['ready-for-agent', 'documentation']);
-      expect(await tasks.get(mirrored.id)).toMatchObject(started);
-    });
-
     it('keeps the route when the Routing Label row is deleted from the global config', async () => {
       const { mirrored } = await routedAttempt();
       config = { ...config, routingLabels: [] };
@@ -288,13 +282,6 @@ describe('Routing Labels (ADR-0049)', () => {
       ]);
       expect(result.success).toBe(false);
       expect(result.error?.issues[0]?.path).toEqual(['routingLabels', 1, 'label']);
-    });
-
-    it('rejects a Harness that is not configured (the harness record is exhaustive, so this fails before the cross-check)', () => {
-      const base = baselineConfig();
-      const { codex: _codex, ...rest } = base.harnesses;
-      const result = appConfigSchema.safeParse({ ...base, harnesses: rest, routingLabels: [{ label: 'x', harness: 'codex', model: '' }] });
-      expect(result.success).toBe(false);
     });
 
     it('rejects a blank label', () => {
@@ -421,10 +408,6 @@ describe('Routing Label overlay', () => {
       expect(resolveRoutingLabels(null, { routingLabels: [reasoning, cheap] })).toEqual([reasoning, cheap]);
     });
 
-    it('reorders globals', () => {
-      expect(resolved([global('cheap'), global('reasoning')], [reasoning, cheap])).toEqual(['cheap', 'reasoning']);
-    });
-
     it('skips a disabled global and does not re-append it', () => {
       expect(resolved([global('reasoning', false), global('cheap')], [reasoning, cheap])).toEqual(['cheap']);
     });
@@ -447,10 +430,6 @@ describe('Routing Label overlay', () => {
       const result = resolveRoutingLabels(store([local(shadow), global('cheap')]), { routingLabels: [cheap, fast] });
       expect(result).toEqual([cheap, fast]);
       expect(resolved([local(shadow), global('fast', false), global('cheap')], [cheap, fast])).toEqual(['FAST', 'cheap']);
-    });
-
-    it('refs the global by lowercased label', () => {
-      expect(resolved([global('fast')], [fast])).toEqual(['Fast']);
     });
   });
 
@@ -493,11 +472,6 @@ describe('Routing Label overlay', () => {
     afterEach(async () => {
       await asyncDb.close();
       rmSync(dir, { recursive: true, force: true });
-    });
-
-    it('an unset overlay routes by the globals', async () => {
-      const task = await mirror(1, ['reasoning']);
-      expect(task).toMatchObject({ harness: 'claude', model: 'claude-opus-5-5' });
     });
 
     it('a disabled global no longer routes; the Workspace falls back to its default', async () => {

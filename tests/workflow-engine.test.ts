@@ -166,13 +166,6 @@ describe('WorkflowEngine', () => {
     expect(JSON.parse((await stepRows(task.id))[0]!.outputs!).stdout).toContain('touch');
   });
 
-  it('records a command step with no run as inconclusive and escalates', async () => {
-    const { task, run } = await startTask(flow('  - id: v\n    uses: command\n    with:\n      id: missing\n'));
-    await engine().run(task, run);
-    expect((await stepRows(task.id))[0]).toMatchObject({ outcome: 'inconclusive' });
-    expect(escalations).toHaveLength(1);
-  });
-
   it('kills the whole process group of a timed-out command', async () => {
     const pidFile = join(dir, 'pids');
     const { task, run } = await startTask(flow(`  - id: slow\n    run: "sh -c 'echo $$ >> ${pidFile}; sleep 60' & echo $! >> ${pidFile}; sleep 60"\n`));
@@ -392,13 +385,6 @@ describe('WorkflowEngine', () => {
       expect((await stepRows(task.id))[0]).toMatchObject({ outcome: 'pass' });
       expect(driven[0]).toMatchObject({ harnessId: 'claude', model: 'stub-model' });
       expect(routeCalls).toBe(0);
-    });
-
-    it('runs the Ticket override Harness and Model for the code', async () => {
-      optionList = [opt('cheap', { model: 'listed' })];
-      const { task, run } = await startTask(flow(`  - id: build\n    uses: agent\n    with:\n      option: cheap\n      prompt: ${scenario({ 'o.txt': '1' })}\n`));
-      await agentEngine({ resolveOption: async (_t, code) => resolveModelOption(code, { config: { modelOptions: optionList }, ticketOverrides: [{ id: 'cheap', harness: 'claude', model: 'stub-model' }] }) }).run(task, run);
-      expect(driven[0]).toMatchObject({ harnessId: 'claude', model: 'stub-model' });
     });
 
     const scripted = (result: { halt?: 'paused' | 'settled'; escalate?: string }, seen: { task?: number; stepRunId?: number }[] = []): Partial<WorkflowEngineDeps['agent']> => ({

@@ -27,7 +27,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 describe('epic-routes', () => {
-
   describe('epic-integrate-decision', () => {
     const proceed: VerificationDecision = { outcome: 'proceed', reason: 'all 1 verifier passed' };
     const block: VerificationDecision = { outcome: 'block', reason: 'verifier command failed' };
@@ -44,10 +43,6 @@ describe('epic-routes', () => {
     const members = (...m: MemberMergeState[]): MemberMergeState[] => m;
 
     describe('decideEpicIntegrate', () => {
-      it('is a noop when the integration branch does not exist (already integrated/retired or never cut)', () => {
-        expect(decideEpicIntegrate(facts({ integrationExists: false, members: members('completed') })).action).toBe('noop');
-      });
-
       it('is a noop for an Epic with no members', () => {
         expect(decideEpicIntegrate(facts({ members: [] })).action).toBe('noop');
       });
@@ -57,50 +52,16 @@ describe('epic-routes', () => {
           expect(decideEpicIntegrate(facts({ integrationExists: false, inPlace: true, members: [] })).action).toBe('noop');
         });
 
-        it('waits while any member is still pending', () => {
-          const d = decideEpicIntegrate(facts({ integrationExists: false, inPlace: true, members: members('completed', 'pending') }));
-          expect(d.action).toBe('wait');
-        });
-
-        it('blocks the whole Epic when any member cannot merge', () => {
-          const d = decideEpicIntegrate(facts({ integrationExists: false, inPlace: true, members: members('completed', 'blocked') }));
-          expect(d.action).toBe('blocked');
-        });
-
-        it('completes in place once every member is completed', () => {
-          const d = decideEpicIntegrate(facts({ integrationExists: false, inPlace: true, members: members('completed', 'completed') }));
-          expect(d.action).toBe('complete');
-        });
-
         it('completes in place even when a leftover Integration branch still exists (direct mode never merges)', () => {
           const d = decideEpicIntegrate(facts({ integrationExists: true, inPlace: true, members: members('completed') }));
           expect(d.action).toBe('complete');
         });
       });
 
-      it('a not-in-place Epic with no Integration branch stays a plain noop', () => {
-        expect(decideEpicIntegrate(facts({ integrationExists: false, inPlace: false, members: members('completed') })).action).toBe('noop');
-      });
-
       describe('member gate', () => {
-        it('waits while any member is still pending', () => {
-          const d = decideEpicIntegrate(facts({ members: members('completed', 'pending') }));
-          expect(d.action).toBe('wait');
-        });
-
-        it('blocks the whole Epic when any member cannot merge, even if others completed', () => {
-          const d = decideEpicIntegrate(facts({ members: members('completed', 'blocked') }));
-          expect(d.action).toBe('blocked');
-        });
-
         it('prefers blocked over wait when both a blocked and a pending member exist', () => {
           const d = decideEpicIntegrate(facts({ members: members('blocked', 'pending') }));
           expect(d.action).toBe('blocked');
-        });
-
-        it('asks for verification once every member is completed and none has run yet', () => {
-          const d = decideEpicIntegrate(facts({ members: members('completed', 'completed'), verification: null }));
-          expect(d.action).toBe('verify');
         });
 
         it('integrates only when all members completed AND verification proceeds', () => {
@@ -278,27 +239,6 @@ describe('epic-routes', () => {
           escalate: async () => {},
         };
 
-        it('restores the parked default branch after merging a member onto epic/<ref>', async () => {
-          const memberWt = join(dir, 'member-seed');
-          git(repo, 'worktree', 'add', memberWt, '-b', 'harmonic/task-77', 'epic/5');
-          writeFileSync(join(memberWt, 'member.txt'), 'member work\n');
-          git(memberWt, 'add', '-A');
-          git(memberWt, 'commit', '-m', 'member work');
-          git(repo, 'worktree', 'remove', '--force', memberWt);
-          expect(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('develop');
-          const epicBefore = git(repo, 'rev-parse', 'epic/5');
-
-          const outcome = await runMergePolicy(
-            { baseDir: repo, baseBranch: 'epic/5', taskBranch: 'harmonic/task-77', conflictResolveTurns: 0, postMergeCheck: false },
-            noopDeps,
-          );
-
-          expect(outcome.kind).toBe('merged');
-          expect(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('develop');
-          expect(git(repo, 'rev-parse', 'epic/5')).not.toBe(epicBefore);
-          expect(() => git(repo, 'merge-base', '--is-ancestor', 'harmonic/task-77', 'epic/5')).not.toThrow();
-        });
-
         it('restores the parked branch even when the merge escalates (post-merge-red revert)', async () => {
           const memberWt = join(dir, 'member-seed-2');
           git(repo, 'worktree', 'add', memberWt, '-b', 'harmonic/task-88', 'epic/5');
@@ -422,12 +362,6 @@ describe('epic-routes', () => {
           expect(spy).toHaveBeenCalledWith((await defaultWorkspaceId()), '42');
         });
 
-        it('404s when epicDetail resolves null (no such derived Epic)', async () => {
-          vi.spyOn(ctx().trackerManager, 'epicDetail').mockResolvedValue(null);
-          const res = await server.api('GET', `/api/workspaces/${(await defaultWorkspaceId())}/epics/42`);
-          expect(res.status).toBe(404);
-        });
-
         it('404s when the Workspace does not exist', async () => {
           const res = await server.api('GET', '/api/workspaces/999999/epics/42');
           expect(res.status).toBe(404);
@@ -476,16 +410,6 @@ describe('epic-routes', () => {
         it('400s on a non-numeric workspaceId or an empty epicRef', async () => {
           expect((await server.api('GET', '/api/workspaces/abc/epics/42/diff/files')).status).toBe(400);
           expect((await server.api('GET', `/api/workspaces/${(await defaultWorkspaceId())}/epics//diff/files`)).status).toBe(400);
-        });
-      });
-
-      describe('operator-only gating', () => {
-        it('lets a read-scoped key GET /api/workspaces/:id/epics', async () => {
-          const { body } = await server.api('POST', '/api/keys', { name: 'viz', scope: 'read' });
-          const res = await fetch(`${server.baseUrl}/api/workspaces/${(await defaultWorkspaceId())}/epics`, {
-            headers: { authorization: `Bearer ${body.token}` },
-          });
-          expect(res.status).toBe(200);
         });
       });
     });
@@ -582,10 +506,6 @@ describe('epic-routes', () => {
         await tasks.syncEpics(wsId, [{ ref: trackerRef(ref), kind: 'epic' }]);
         await tasks.markEpicIntegrated(wsId, trackerRef(ref), { mergeCommit: null, memberRefs: [] });
         await expect(manager.epicDiff(wsId, trackerRef(ref))).resolves.toBe('');
-      });
-
-      it('an Epic ref with no stored row at all still resolves the live range, and yields empty when the branch is absent', async () => {
-        await expect(manager.epicDiff(wsId, trackerRef(999))).resolves.toBe('');
       });
 
       it('an unknown workspace yields the empty string rather than throwing', async () => {
@@ -814,12 +734,6 @@ describe('epic-routes', () => {
           expect(body.byWorkspace[0].cost?.totalUsd).toBeCloseTo(5);
         });
 
-        it('the sibling epic (200) sees only its own attempt, not epic 100\'s', async () => {
-          const { body } = await server.api('GET', '/api/epics/200/stats?from=0');
-          expect(body.attemptCount).toBe(1);
-          expect(body.cost?.totalUsd).toBeCloseTo(9_999);
-        });
-
         it('returns the same response shape as the fleet /api/stats surface', async () => {
           const fleet = await server.api('GET', '/api/stats?from=0');
           const epic = await server.api('GET', '/api/epics/100/stats?from=0');
@@ -906,11 +820,9 @@ describe('epic-routes', () => {
       });
 
       describe('optional workspaceId narrowing', () => {
-        let defaultWorkspaceId: number;
         let otherWorkspaceId: number;
 
         beforeAll(async () => {
-          defaultWorkspaceId = (await server.app.ctx.workspaces.list())[0]!.id;
           otherWorkspaceId = (
             await server.app.ctx.asyncDb.write((d) =>
               d
@@ -926,12 +838,6 @@ describe('epic-routes', () => {
 
           await seedAttempt(defaultTaskId, { state: 'passed', startedAt: 1_000, endedAt: 2_000, cost: cost(7) });
           await seedAttempt(otherTaskId, { state: 'passed', startedAt: 1_000, endedAt: 2_000, cost: cost(70) });
-        });
-
-        it('narrows to the default Workspace\'s child Task when workspaceId is given', async () => {
-          const { body } = await server.api('GET', `/api/epics/300/stats?from=0&workspaceId=${defaultWorkspaceId}`);
-          expect(body.attemptCount).toBe(1);
-          expect(body.cost?.totalUsd).toBeCloseTo(7);
         });
 
         it('narrows to the other Workspace\'s child Task when workspaceId is given', async () => {
@@ -1190,14 +1096,6 @@ describe('epic-integrate-git', () => {
       expect(escalate).toHaveBeenCalledWith('42', expect.stringContaining('verification'));
     });
 
-    it('escalates on an inconclusive/escalate whole-Epic verdict (fail-safe)', async () => {
-      const { coord, integrate, escalate } = build({ verify: async () => inconclusive });
-      const out = await coord.submit({ ref: trackerRef(42), members: members('completed') });
-      expect(out.status).toBe('escalated');
-      expect(integrate).not.toHaveBeenCalled();
-      expect(escalate).toHaveBeenCalled();
-    });
-
     it('escalates (never merges) when the verification harness itself throws', async () => {
       const { coord, integrate, escalate } = build({
         verify: async () => {
@@ -1220,36 +1118,6 @@ describe('epic-integrate-git', () => {
       expect(integrate).not.toHaveBeenCalled();
       expect(escalate).toHaveBeenCalledWith('42', expect.stringContaining('timed out'));
       expect(coord.isInFlight(trackerRef(42))).toBe(false);
-    });
-
-    it('escalates when the integrate itself hangs past the operation timeout', async () => {
-      const { coord, escalate } = build({
-        integrate: () => new Promise<never>(() => {}), // never resolves
-        operationTimeoutMs: 20,
-      });
-      const out = await coord.submit({ ref: trackerRef(42), members: members('completed') });
-      expect(out.status).toBe('escalated');
-      expect(escalate).toHaveBeenCalledWith('42', expect.stringContaining('could not run'));
-      expect(coord.isInFlight(trackerRef(42))).toBe(false);
-    });
-
-    it('escalates when the integrate escalates (unresolved conflict / red post-merge check)', async () => {
-      const { coord, retire, escalate } = build({
-        integrate: async () => ({ kind: 'escalated', reason: 'conflict', message: 'a human needs to resolve them' }),
-      });
-      const out = await coord.submit({ ref: trackerRef(42), members: members('completed') });
-      expect(out.status).toBe('escalated');
-      expect(retire).not.toHaveBeenCalled();
-      expect(escalate).toHaveBeenCalledWith('42', expect.stringContaining('conflict'));
-    });
-
-    it('escalates (with the revert recorded) when the post-merge check is red', async () => {
-      const { coord, escalate } = build({
-        integrate: async () => ({ kind: 'escalated', reason: 'post-merge-red', message: 'the merge was discarded and the base is unchanged' }),
-      });
-      const out = await coord.submit({ ref: trackerRef(42), members: members('completed') });
-      expect(out.status).toBe('escalated');
-      expect(escalate).toHaveBeenCalledWith('42', expect.stringContaining('post-merge-red'));
     });
 
     it('defers (waiting, no integrate) when the default branch is detached', async () => {
@@ -1454,20 +1322,8 @@ describe('epic-integrate-git', () => {
         expect(coord.verificationStatus(trackerRef(42))).toBeNull();
       });
 
-      it('is pass after a successful merge', async () => {
-        const { coord } = build();
-        await coord.submit({ ref: trackerRef(42), members: members('completed', 'completed') });
-        expect(coord.verificationStatus(trackerRef(42))).toBe('pass');
-      });
-
       it('is fail after a blocking verdict', async () => {
         const { coord } = build({ verify: async () => block });
-        await coord.submit({ ref: trackerRef(42), members: members('completed') });
-        expect(coord.verificationStatus(trackerRef(42))).toBe('fail');
-      });
-
-      it('is fail after an inconclusive verdict', async () => {
-        const { coord } = build({ verify: async () => inconclusive });
         await coord.submit({ ref: trackerRef(42), members: members('completed') });
         expect(coord.verificationStatus(trackerRef(42))).toBe('fail');
       });

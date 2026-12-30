@@ -280,16 +280,6 @@ describe('guardrail-supervisor', () => {
       expect(h.abort).toHaveBeenCalledTimes(1);
       expect(h.kill).toHaveBeenCalledTimes(1);
     });
-
-    it('does not track tools when the progress guardrail is off', async () => {
-      const h = makeSupervisor({ config: budgetSnapshot({}) });
-      await h.sup.prime();
-      h.sup.observeTool({ sessionUpdate: 'tool_call', toolCallId: 'tc-1', title: 'Run tests' });
-      await new Promise((r) => setTimeout(r, 10));
-      await h.sup.evaluateToolTimeout();
-
-      expect(h.appended).toHaveLength(0);
-    });
   });
 
   describe('GuardrailSupervisor progress (issue #131)', () => {

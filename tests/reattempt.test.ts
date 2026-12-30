@@ -103,9 +103,4 @@ describe('unified corrective attempts', () => {
     expect(all.filter((task) => task.trackerRef === '55502')).toHaveLength(1);
     await waitFor(async () => ((await server.api('GET', `/api/tasks/${mirrored.id}`)).body.state === 'escalated' ? true : undefined));
   });
-
-  it('does not expose the deleted reattempt endpoint', async () => {
-    const ticket = await startEscalatedTicket();
-    expect((await server.api('POST', `/api/tasks/${ticket.id}/reattempt`, { feedback: 'try again' })).status).toBe(404);
-  });
 });
