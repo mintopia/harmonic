@@ -1,3 +1,5 @@
+import { vi } from 'vitest';
+
 // A non-existent CLI name, so no test shells out to the real jCodeMunch binary
 // or mutates the shared code-index store.
 process.env.HARMONIC_CODE_INDEX_CLI = 'harmonic-test-no-code-index-cli';
@@ -24,3 +26,7 @@ if (typeof window !== 'undefined' && globalThis.localStorage == null) {
   Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true, writable: true });
   Object.defineProperty(window, 'localStorage', { value: storage, configurable: true, writable: true });
 }
+
+// Vitest gives up after 1s by default, which a loaded CI runner regularly exceeds.
+const waitFor = vi.waitFor;
+vi.waitFor = (callback, options) => waitFor(callback, { timeout: 15_000, ...(typeof options === 'number' ? { timeout: options } : options) });
