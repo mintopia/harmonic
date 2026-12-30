@@ -1,13 +1,21 @@
 name: CI
 
-# Typecheck + tests on every branch push and PR, except main (release.yml
-# calls this workflow for main so the matrix runs once per push there, not
-# twice). Tag pushes are intentionally excluded (the `branches-ignore` filter
-# never matches a tag) — releases run their own gated checks in release.yml.
+# Typecheck + tests on every PR and on pushes to the integration branches.
+# A feature branch is tested through its PR, which also covers the merge with
+# its base; running its pushes too would test every commit twice. main is
+# absent because release.yml calls this workflow for it. No job reads the
+# ignored prose paths; website/ stays in because its OpenAPI snapshot is checked.
 on:
   push:
-    branches-ignore: [main]
+    branches: [develop, 'epic/**']
+    paths-ignore: &prose
+      - 'docs/**'
+      - 'openspec/**'
+      - '.claude/**'
+      - '.notes/**'
+      - '*.md'
   pull_request:
+    paths-ignore: *prose
   workflow_call:
 
 permissions:
