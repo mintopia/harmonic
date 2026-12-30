@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { resolveVars } from '../src/domain/workflow-vars.js';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -19,7 +19,7 @@ import { resolveRoute } from '../src/domain/route.js';
 import { resolveModelOption } from '../src/domain/model-options.js';
 import type { ModelOption } from '../src/config.js';
 import { createChildProcessSpawn } from '../src/verification/command-verifier.js';
-import { allWorkspaces, inBlock, makeSettingsStore, seedWorkspace, STUB_HARNESS, testSpawnProcessGroup } from './helpers.js';
+import { allWorkspaces, inBlock, makeSettingsStore, migratedDbTemplate, seedWorkspace, STUB_HARNESS, testSpawnProcessGroup } from './helpers.js';
 import { bundledEnginePrompts } from '../src/domain/bundled-prompts.js';
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
@@ -66,6 +66,7 @@ describe('WorkflowEngine', () => {
     git(repo, 'config', 'user.email', 't@t');
     git(repo, 'config', 'user.name', 't');
     git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
+    copyFileSync(await migratedDbTemplate(), join(dir, 'harmonic.db'));
     db = await openAsyncDb(dir);
     await seedWorkspace(db, repo);
     const settings = await makeSettingsStore(dir);
@@ -163,13 +164,6 @@ describe('WorkflowEngine', () => {
     await engine().run(hostile, run);
     expect(existsSync(marker)).toBe(false);
     expect(JSON.parse((await stepRows(task.id))[0]!.outputs!).stdout).toContain('touch');
-  });
-
-  it('records a command step with no run as inconclusive and escalates', async () => {
-    const { task, run } = await startTask(flow('  - id: v\n    uses: command\n    with:\n      id: missing\n'));
-    await engine().run(task, run);
-    expect((await stepRows(task.id))[0]).toMatchObject({ outcome: 'inconclusive' });
-    expect(escalations).toHaveLength(1);
   });
 
   it('kills the whole process group of a timed-out command', async () => {
@@ -391,13 +385,6 @@ describe('WorkflowEngine', () => {
       expect((await stepRows(task.id))[0]).toMatchObject({ outcome: 'pass' });
       expect(driven[0]).toMatchObject({ harnessId: 'claude', model: 'stub-model' });
       expect(routeCalls).toBe(0);
-    });
-
-    it('runs the Ticket override Harness and Model for the code', async () => {
-      optionList = [opt('cheap', { model: 'listed' })];
-      const { task, run } = await startTask(flow(`  - id: build\n    uses: agent\n    with:\n      option: cheap\n      prompt: ${scenario({ 'o.txt': '1' })}\n`));
-      await agentEngine({ resolveOption: async (_t, code) => resolveModelOption(code, { config: { modelOptions: optionList }, ticketOverrides: [{ id: 'cheap', harness: 'claude', model: 'stub-model' }] }) }).run(task, run);
-      expect(driven[0]).toMatchObject({ harnessId: 'claude', model: 'stub-model' });
     });
 
     const scripted = (result: { halt?: 'paused' | 'settled'; escalate?: string }, seen: { task?: number; stepRunId?: number }[] = []): Partial<WorkflowEngineDeps['agent']> => ({

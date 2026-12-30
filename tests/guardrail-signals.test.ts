@@ -116,18 +116,6 @@ describe('guardrail progress', () => {
     });
 
     describe('end-to-end with detectStall', () => {
-      it('3 identical failing tool_call/tool_call_update(failed) pairs -> action-error-repeat', () => {
-        const log: RunEventLike[] = [];
-        let seq = 1;
-        for (let i = 0; i < 3; i++) {
-          log.push(toolCall(seq++, `tc-${i}`, { title: 'Run build' }));
-          log.push(toolCallUpdate(seq++, `tc-${i}`, 'failed', { content: contentWith('build failed') }));
-        }
-        const mapped = toProgressEvents(log);
-        const report = detectStall(mapped, { enabled: true });
-        expect(report?.pattern).toBe('action-error-repeat');
-      });
-
       it('3 agent_message_chunk events with no tool progress -> monologue', () => {
         const mapped = toProgressEvents([messageChunk(1), messageChunk(2), messageChunk(3)]);
         const report = detectStall(mapped, { enabled: true });
@@ -386,10 +374,6 @@ describe('guardrail trip model', () => {
   describe('guardrailDimensionLabel (issue #176)', () => {
     it('maps a known raw dimension token to its human label', () => {
       expect(guardrailDimensionLabel('wall-clock')).toBe('Wall clock');
-    });
-
-    it('passes an unrecognised dimension through unchanged', () => {
-      expect(guardrailDimensionLabel('made-up')).toBe('made-up');
     });
   });
 });

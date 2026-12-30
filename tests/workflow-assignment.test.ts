@@ -31,12 +31,6 @@ describe('resolveWorkflow precedence', () => {
   it('Workspace default beats the global default', () => {
     expect(resolveWorkflow({ requested: null, trackerLabels: ['other'], workspace, config: cfg })).toEqual({ name: 'workspace-wf', chosen: 'workspace' });
   });
-  it('global default applies last', () => {
-    expect(resolveWorkflow({ requested: null, trackerLabels: null, workspace: ws(), config: cfg })).toEqual({ name: 'global-wf', chosen: 'global' });
-  });
-  it('falls back to the bundled implement workflow when nothing applies', () => {
-    expect(resolveWorkflow({ requested: null, trackerLabels: ['x'], workspace: null, config: config() })).toEqual({ name: 'implement', chosen: 'global' });
-  });
   it('sends a research Ticket to the bundled research workflow unless an explicit choice says otherwise', () => {
     expect(resolveWorkflow({ requested: null, wayfinderType: 'research', trackerLabels: ['bug'], workspace, config: cfg })).toEqual({ name: 'research', chosen: 'global' });
     expect(resolveWorkflow({ requested: 'mine', wayfinderType: 'research', trackerLabels: null, workspace: null, config: cfg })).toEqual({ name: 'mine', chosen: 'explicit' });

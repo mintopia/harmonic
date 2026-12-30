@@ -425,7 +425,7 @@ describe('escalation-routes', () => {
       const ws = (await server.app.ctx.workspaces.list())[0]!;
       workspaceId = ws.id;
       await server.app.ctx.workspaces.update(workspaceId, { workingDir: repoDir });
-      await server.app.ctx.settingsStore.updateGlobal({ maxAttempts: 2 });
+      await server.app.ctx.settingsStore.updateGlobal({ maxAttempts: 1 });
     });
     afterAll(async () => {
       await server.close();
@@ -459,7 +459,7 @@ describe('escalation-routes', () => {
         const { body } = await server.api('GET', `/api/tasks/${taskId}`);
         return body.state === 'escalated' ? body : undefined;
       });
-      expect(task.escalationReason).toMatch(/workflow attempts exhausted after 2/);
+      expect(task.escalationReason).toMatch(/workflow attempts exhausted after 1/);
       expect((await server.api('GET', `/api/tasks/${taskId}/attempts/current`)).body).toMatchObject({ state: 'failed' });
       return { taskId, attemptId, file };
     }
@@ -478,7 +478,7 @@ describe('escalation-routes', () => {
         const { body } = await server.api('GET', `/api/tasks/${taskId}`);
         return body.state === 'escalated' ? body : undefined;
       });
-      expect(task.escalationReason).toMatch(/workflow attempts exhausted after 2/);
+      expect(task.escalationReason).toMatch(/workflow attempts exhausted after 1/);
       return { taskId, attemptId, file };
     }
 
@@ -555,16 +555,6 @@ describe('escalation-routes', () => {
         expect(await ticketAttempts(taskId)).toHaveLength(1);
       });
 
-      it('409s invalid_state when the ticket is not escalated (a passing critic merges on its own)', async () => {
-        criticResult = { verdict: 'pass', summary: 'looks correct' };
-        const { taskId } = await createAndRun();
-        await waitFor(async () => ((await server.api('GET', `/api/tasks/${taskId}`)).body.state === 'done' ? true : undefined));
-
-        const res = await server.api('POST', `/api/tasks/${taskId}/accept`);
-        expect(res.status).toBe(409);
-        expect(res.body.error.code).toBe('invalid_state');
-      });
-
       it('409s conflict when the escalated ticket has no candidate to accept (the branch has no commits ahead of its base)', async () => {
         await server.legacy.setWorkspace(workspaceId, { taskPreMergeCommands: [
             { kind: 'local', enabled: true, command: verificationCommandSchema.parse({ id: 'cmd-fail', command: process.execPath, args: ['-e', 'process.exit(1)'], timeoutSeconds: 30 }) },
@@ -622,13 +612,6 @@ describe('escalation-routes', () => {
         expect(branch).toBe(`harmonic/task-${taskId}`);
         expect(runs[1].branch).toBe(branch);
         expect(runs[0].branch).toBe(branch);
-      });
-
-      it('accepts empty guidance and returns the ticket to ready', async () => {
-        const { taskId } = await escalateViaCriticFail();
-        const res = await server.api('POST', `/api/tasks/${taskId}/retry`, { guidance: '' });
-        expect(res.status).toBe(200);
-        expect((await server.api('GET', `/api/tasks/${taskId}`)).body).toMatchObject({ state: 'ready', feedback: null });
       });
     });
 

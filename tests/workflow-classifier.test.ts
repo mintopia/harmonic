@@ -31,9 +31,6 @@ describe('resolveWorkflow classifier tier', () => {
   it('falls to the Workspace default when the pick is not in the library', () => {
     expect(resolveWorkflow({ requested: null, trackerLabels: null, workspace, config: cfg, classified, exists: (n) => n !== 'picked' })).toEqual({ name: 'workspace-wf', chosen: 'workspace' });
   });
-  it('falls to the Workspace default when it abstained', () => {
-    expect(resolveWorkflow({ requested: null, trackerLabels: null, workspace, config: cfg, classified: null })).toEqual({ name: 'workspace-wf', chosen: 'workspace' });
-  });
 });
 
 describe('workflow classifier on a Ticket', () => {

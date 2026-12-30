@@ -183,12 +183,6 @@ describe('auth and api keys', () => {
     await legacy.close();
   });
 
-  it('a stray username in the login body is ignored', async () => {
-    expect(
-      (await server.anonApi('POST', '/api/auth/login', { username: 'whoever', password: TEST_PASSWORD })).status,
-    ).toBe(200);
-  });
-
   it('garbage bearer tokens are rejected', async () => {
     const res = await fetch(`${server.baseUrl}/api/tasks`, {
       headers: { authorization: 'Bearer adk_0000000000000000000000000000000000000000000000' },

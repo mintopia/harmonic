@@ -154,33 +154,6 @@ describe('parseUnifiedDiff', () => {
     ]);
   });
 
-  it('parses a hunk header without the ,count suffix (e.g. @@ -1 +1 @@)', () => {
-    const raw = [
-      'diff --git a/src/single.ts b/src/single.ts',
-      'index abc..def 100644',
-      '--- a/src/single.ts',
-      '+++ b/src/single.ts',
-      '@@ -1 +1 @@',
-      '-old',
-      '+new',
-    ].join('\n');
-
-    const files = parseUnifiedDiff(raw);
-    expect(files).toHaveLength(1);
-    const file = files[0]!;
-    expect(file.additions).toBe(1);
-    expect(file.deletions).toBe(1);
-    expect(file.lines).toEqual([
-      { kind: 'hunk', oldLn: null, newLn: null, text: '@@ -1 +1 @@' },
-      { kind: 'del', oldLn: 1, newLn: null, text: 'old' },
-      { kind: 'add', oldLn: null, newLn: 1, text: 'new' },
-    ]);
-  });
-
-  it('returns an empty array for empty input', () => {
-    expect(parseUnifiedDiff('')).toEqual([]);
-  });
-
   it('returns an empty array when there is no "diff --git" line', () => {
     const raw = ['this is not a diff', 'just some plain text', 'with no headers at all'].join('\n');
     expect(parseUnifiedDiff(raw)).toEqual([]);

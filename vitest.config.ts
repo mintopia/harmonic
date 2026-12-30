@@ -7,7 +7,8 @@ const fastFiles = readFileSync(new URL('./tests/fast-pool.list', import.meta.url
   .filter((line) => line !== '' && !line.startsWith('#'));
 
 const shared = {
-  testTimeout: 20_000,
+  // The heaviest git flows take ~19s on a normal CI runner, and runner speed varies 2x.
+  testTimeout: 60_000,
   hookTimeout: 20_000,
   pool: 'forks',
   // Unbounded, this defaults to one fork per core; each fork boots one or more

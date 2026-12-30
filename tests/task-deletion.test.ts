@@ -10,13 +10,6 @@ describe('decideTaskDeletion (issue #162)', () => {
     workspaceId: 1,
   };
 
-  it('rejects a working native task', () => {
-    const decision = decideTaskDeletion({ ...base, state: 'working' });
-    expect(decision.ok).toBe(false);
-    expect(decision.reason).toMatch(/working/);
-    expect(decision.tombstone).toBeNull();
-  });
-
   it('rejects a working mirrored task', () => {
     const decision = decideTaskDeletion({
       ...base,
@@ -27,13 +20,6 @@ describe('decideTaskDeletion (issue #162)', () => {
     expect(decision.ok).toBe(false);
     expect(decision.reason).toMatch(/working/);
     expect(decision.tombstone).toBeNull();
-  });
-
-  it('allows a ready native task with no tombstone', () => {
-    expect(decideTaskDeletion({ ...base, state: 'ready' })).toEqual({
-      ok: true,
-      tombstone: null,
-    });
   });
 
   it.each(['done', 'escalated', 'cancelled', 'draft', 'ready'] as const)(

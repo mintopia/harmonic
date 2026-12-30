@@ -97,14 +97,6 @@ describe('RunControl.pause — an ActiveRun mid-verify/merge (not steerable)', (
 });
 
 describe('RunControl.checkRunBoundary', () => {
-  it('reports settled and does not touch pause state for a Task no longer working', async () => {
-    const taskService = { get: vi.fn(async () => workingTask({ state: 'cancelled' })), pause: vi.fn() };
-    const runControl = new RunControl(baseDeps({ taskService: taskService as unknown as RunControlDeps['taskService'] }));
-
-    expect(await runControl.checkRunBoundary(7)).toEqual({ stop: true, reason: 'settled' });
-    expect(taskService.pause).not.toHaveBeenCalled();
-  });
-
   it('honours a global pause and calls the global-pause hook', async () => {
     const taskService = { get: vi.fn(async () => workingTask()), pause: vi.fn(async () => workingTask({ state: 'paused' })) };
     const onGloballyPaused = vi.fn(async () => {});

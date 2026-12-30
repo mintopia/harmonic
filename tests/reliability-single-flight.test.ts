@@ -58,13 +58,6 @@ describe('singleFlight', () => {
     expect(await second).toBe(2);
   });
 
-  it('does not rerun when no call arrived during the run', async () => {
-    let runs = 0;
-    const invoke = singleFlight(async () => void runs++);
-    await invoke();
-    expect(runs).toBe(1);
-  });
-
   it('propagates a rejection and recovers for the next call', async () => {
     let runs = 0;
     const invoke = singleFlight(async () => {

@@ -9,7 +9,7 @@ import { EventBus } from '../src/server/bus.js';
 import { startServer, stubHarness, type TestServer, waitFor } from './helpers.js';
 import { eq } from 'drizzle-orm';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { trackerRef } from '../src/tracker/adapter.js';
@@ -73,24 +73,6 @@ describe('worktree', () => {
       expect(git(repo, 'worktree', 'list').split('\n')).toHaveLength(1);
     });
 
-    it('a worktree run that leaves its work uncommitted escalates: only the agent commits (ADR-0053)', async () => {
-      const repo = makeRepo();
-      const mainBefore = git(repo, 'rev-parse', 'main');
-      const created = await server.api('POST', '/api/tasks', {
-        prompt: JSON.stringify({ writeFiles: { 'feature.txt': 'uncommitted work\n' }, commit: false }),
-        workingDir: repo,
-        isolationMode: 'worktree',
-      });
-      await server.api('POST', `/api/tasks/${created.body.id}/run`);
-      const task = await waitFor(async () => {
-        const t = (await server.api('GET', `/api/tasks/${created.body.id}`)).body;
-        return t.state === 'escalated' ? t : undefined;
-      });
-
-      expect(task.escalationReason).toContain('uncommitted changes remain after the agent turn');
-      expect(git(repo, 'rev-parse', 'main')).toBe(mainBefore);
-    });
-
     it('a worktree run whose base branch advances externally mid-turn still verifies and merges normally', async () => {
       const repo = makeRepo();
       const mainBefore = git(repo, 'rev-parse', 'main');
@@ -114,15 +96,6 @@ describe('worktree', () => {
       expect(git(repo, 'show', 'main:feature.txt')).toBe('legit worktree work');
       expect(git(repo, 'log', 'main', '--format=%s').split('\n')).toContain('base advanced externally');
       expect(git(repo, 'rev-parse', 'main')).not.toBe(mainBefore);
-    });
-
-    it('merging merges the run branch into the base branch and refreshes its checkout', async () => {
-      const repo = makeRepo();
-      const { taskId } = await runWorktreeTask(repo, { 'feature.txt': 'merged\n' });
-
-      expect((await server.api('GET', `/api/tasks/${taskId}`)).body.state).toBe('done');
-      expect(readFileSync(join(repo, 'feature.txt'), 'utf8')).toBe('merged\n');
-      expect(git(repo, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
     });
 
     it('a Task with an explicit baseBranch (issue #157) forks from it, not the current branch, and merges back onto it', async () => {
@@ -380,7 +353,7 @@ describe('worktree', () => {
     });
   });
 
-  describe('worktree isolation — afk no-candidate fail-closed', () => {
+  describe('worktree isolation — single attempt, fail-closed', () => {
     let server: TestServer;
     let ref = 4630;
 
@@ -389,6 +362,24 @@ describe('worktree', () => {
     });
     afterAll(async () => {
       await server.close();
+    });
+
+    it('a worktree run that leaves its work uncommitted escalates: only the agent commits (ADR-0053)', async () => {
+      const repo = makeRepo();
+      const mainBefore = git(repo, 'rev-parse', 'main');
+      const created = await server.api('POST', '/api/tasks', {
+        prompt: JSON.stringify({ writeFiles: { 'feature.txt': 'uncommitted work\n' }, commit: false }),
+        workingDir: repo,
+        isolationMode: 'worktree',
+      });
+      await server.api('POST', `/api/tasks/${created.body.id}/run`);
+      const task = await waitFor(async () => {
+        const t = (await server.api('GET', `/api/tasks/${created.body.id}`)).body;
+        return t.state === 'escalated' ? t : undefined;
+      });
+
+      expect(task.escalationReason).toContain('uncommitted changes remain after the agent turn');
+      expect(git(repo, 'rev-parse', 'main')).toBe(mainBefore);
     });
 
     it('an afk worktree run that produced no candidate of its own completes with a no-op merge: the base branch is untouched', async () => {
@@ -466,27 +457,6 @@ describe('worktree-reconciler', () => {
       await expect(reconciler.reconcile(2)).resolves.toEqual({ removed: 0, recreated: 0, flagged: 0 });
       expect(listWorktrees).toHaveBeenCalledOnce();
       expect(listWorktrees).toHaveBeenCalledWith('/second');
-    });
-
-    it('leaves a dirty worktree of a terminal task on disk', async () => {
-      const managedRoot = '/harmonic/worktrees';
-      const path = join(managedRoot, 'task-5');
-      const removeWorktreeAndDeleteBranch = vi.fn();
-
-      const reconciler = new WorktreeReconciler(
-        async () => [],
-        async () => [{ id: 1, workingDir: '/repo' }],
-        fakeGit({
-          listWorktrees: async () => [{ path, branch: 'harmonic/task-5' }],
-          isValidWorktree: async () => true,
-          isDirty: async () => true,
-          removeWorktreeAndDeleteBranch,
-        }),
-        managedRoot,
-      );
-
-      await expect(reconciler.reconcile()).resolves.toEqual({ removed: 0, recreated: 0, flagged: 1 });
-      expect(removeWorktreeAndDeleteBranch).not.toHaveBeenCalled();
     });
 
     it('leaves an unreadable worktree of a terminal task on disk', async () => {

@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { createClient } from '@libsql/client';
 import { join } from 'node:path';
 import { startServer, type TestServer } from './helpers.js';
@@ -38,15 +38,34 @@ const body = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
-let server: TestServer | undefined;
+let server: TestServer;
+let cluster = fakeFactory();
+let connectionTest: { testTimeoutMs: number };
+let defaultTestTimeoutMs: number;
+
+beforeAll(async () => {
+  server = await startServer(undefined, { kubernetesClientFactory: (access) => cluster.factory(access) });
+  connectionTest = server.app.ctx.executionTargets as unknown as { testTimeoutMs: number };
+  defaultTestTimeoutMs = connectionTest.testTimeoutMs;
+});
+afterAll(async () => {
+  await server.close();
+});
+
+const deleteTargets = async (): Promise<void> => {
+  const { body } = await server.api('GET', '/api/execution-targets');
+  for (const target of body.targets as { name: string; builtIn: boolean }[]) {
+    if (!target.builtIn) expect((await server.api('DELETE', `/api/execution-targets/${target.name}`)).status).toBe(200);
+  }
+};
+
 afterEach(async () => {
-  await server?.close();
-  server = undefined;
+  connectionTest.testTimeoutMs = defaultTestTimeoutMs;
+  await deleteTargets();
 });
 
 describe('Execution Target CRUD', () => {
   it('lists the built-in local target first and creates, reads, edits and disables a Kubernetes target', async () => {
-    server = await startServer();
     const initial = await server.api('GET', '/api/execution-targets');
     expect(initial.body.targets).toHaveLength(1);
     expect(initial.body.targets[0]).toMatchObject({ name: 'local', builtIn: true, enabled: true, kubeconfig: null, running: 0 });
@@ -65,7 +84,6 @@ describe('Execution Target CRUD', () => {
   });
 
   it('refuses a duplicate name, the name local, bad numbers and a non-http proxy URL', async () => {
-    server = await startServer();
     expect((await server.api('POST', '/api/execution-targets', body())).status).toBe(201);
     expect((await server.api('POST', '/api/execution-targets', body())).status).toBe(409);
     expect((await server.api('POST', '/api/execution-targets', body({ name: 'Local' }))).status).toBe(400);
@@ -81,7 +99,6 @@ describe('Execution Target CRUD', () => {
   });
 
   it('treats local as built in: readable, never editable or deletable', async () => {
-    server = await startServer();
     expect((await server.api('GET', '/api/execution-targets/local')).body).toMatchObject({ builtIn: true });
     expect((await server.api('PATCH', '/api/execution-targets/local', { enabled: false })).status).toBe(409);
     expect((await server.api('DELETE', '/api/execution-targets/local')).status).toBe(409);
@@ -94,7 +111,6 @@ describe('Harness credential Secrets', () => {
   const TOKEN = 'sk-ant-oat01-credential-marker';
 
   it('lists all four Harnesses unset, sets and clears one without ever returning the value', async () => {
-    server = await startServer();
     const created = await server.api('POST', '/api/execution-targets', body());
     expect(created.body.credentials.map((c: { harness: string; kind: string; set: boolean; secretName: string }) => [c.harness, c.kind, c.set, c.secretName])).toEqual([
       ['claude', 'oauth-token', false, 'k8s-prod-claude-token'],
@@ -114,7 +130,6 @@ describe('Harness credential Secrets', () => {
   });
 
   it('rejects an empty value, an unknown Harness and an unknown target', async () => {
-    server = await startServer();
     await server.api('POST', '/api/execution-targets', body());
     expect((await server.api('PUT', '/api/execution-targets/k8s-prod/credentials/claude', { value: '' })).status).toBe(400);
     expect((await server.api('PUT', '/api/execution-targets/k8s-prod/credentials/antigravity', { value: 'x' })).status).toBe(400);
@@ -124,7 +139,6 @@ describe('Harness credential Secrets', () => {
   });
 
   it('resolves credentialFor with the Harness env name, follows a rename and is removed with the target', async () => {
-    server = await startServer();
     const targets = server.app.ctx.executionTargets;
     await server.api('POST', '/api/execution-targets', body());
     await server.api('PUT', '/api/execution-targets/k8s-prod/credentials/claude', { value: TOKEN });
@@ -141,7 +155,6 @@ describe('Harness credential Secrets', () => {
   });
 
   it('injects only credentials for Harnesses configured in Harmonic', async () => {
-    server = await startServer();
     const targets = server.app.ctx.executionTargets;
     await server.api('POST', '/api/execution-targets', body());
     await server.api('PUT', '/api/execution-targets/k8s-prod/credentials/claude', { value: TOKEN });
@@ -155,7 +168,6 @@ describe('Harness credential Secrets', () => {
 
 describe('kubeconfig Secret', () => {
   it('is write-only: set, replaced and cleared through its own endpoint and never returned', async () => {
-    server = await startServer();
     await server.api('POST', '/api/execution-targets', body());
     const put = await server.api('PUT', '/api/execution-targets/k8s-prod/kubeconfig', { kubeconfig: KUBECONFIG });
     expect(put.status).toBe(200);
@@ -179,7 +191,6 @@ describe('kubeconfig Secret', () => {
   });
 
   it('refuses a kubeconfig for an in-cluster target and drops the stored one when switching to in-cluster', async () => {
-    server = await startServer();
     await server.api('POST', '/api/execution-targets', body({ name: 'in', authMethod: 'in-cluster' }));
     expect((await server.api('PUT', '/api/execution-targets/in/kubeconfig', { kubeconfig: KUBECONFIG })).status).toBe(409);
 
@@ -190,7 +201,6 @@ describe('kubeconfig Secret', () => {
   });
 
   it('follows a rename and is removed with the target', async () => {
-    server = await startServer();
     await server.api('POST', '/api/execution-targets', body());
     await server.api('PUT', '/api/execution-targets/k8s-prod/kubeconfig', { kubeconfig: KUBECONFIG });
     const renamed = await server.api('PATCH', '/api/execution-targets/k8s-prod', { name: 'k8s-main' });
@@ -209,7 +219,6 @@ describe('kubeconfig Secret', () => {
 
 describe('Repository Proxy signing key', () => {
   it('is created and replaced by rotation, shown once, and follows a rename and delete', async () => {
-    server = await startServer();
     const created = await server.api('POST', '/api/execution-targets', body());
     expect(created.body.proxyKey).toEqual({ set: false, secretName: 'k8s-prod-proxy-key', rotatedAt: null });
 
@@ -232,7 +241,6 @@ describe('Repository Proxy signing key', () => {
   });
 
   it('refuses rotating local and an unknown target', async () => {
-    server = await startServer();
     expect((await server.api('POST', '/api/execution-targets/local/rotate-proxy-key')).status).toBe(409);
     expect((await server.api('POST', '/api/execution-targets/nope/rotate-proxy-key')).status).toBe(404);
   });
@@ -240,7 +248,6 @@ describe('Repository Proxy signing key', () => {
 
 describe('deletion impact', () => {
   it('reports zero Tickets escalating while no run state references targets', async () => {
-    server = await startServer();
     await server.api('POST', '/api/execution-targets', body());
     const impact = await server.api('GET', '/api/execution-targets/k8s-prod/deletion-impact');
     expect(impact.body).toEqual({ running: 0, waiting: 0, total: 0 });
@@ -250,7 +257,7 @@ describe('deletion impact', () => {
 
 describe('connection test', () => {
   const setup = async (fake: Fake, over: Record<string, unknown> = {}) => {
-    server = await startServer(undefined, { kubernetesClientFactory: fake.factory });
+    cluster = fake;
     await server.api('POST', '/api/execution-targets', body(over));
     if (over.authMethod !== 'in-cluster') await server.api('PUT', '/api/execution-targets/k8s-prod/kubeconfig', { kubeconfig: KUBECONFIG });
     return server;
@@ -272,15 +279,14 @@ describe('connection test', () => {
       const res = await s.api('POST', '/api/execution-targets/k8s-prod/test-connection');
       expect(res.body).toMatchObject({ ok: false, outcome: 'unauthorized' });
       expect(res.body.message).toContain('Unauthorized');
-      await s.close();
-      server = undefined;
+      await deleteTargets();
     }
   });
 
   it('maps a 404 and an empty list in a missing namespace to namespace-not-found', async () => {
     const a = await setup(fakeFactory({ countPods: async () => Promise.reject(Object.assign(new Error('nf'), { code: 404 })) }));
     expect((await a.api('POST', '/api/execution-targets/k8s-prod/test-connection')).body.outcome).toBe('namespace-not-found');
-    await a.close();
+    await deleteTargets();
     const b = await setup(fakeFactory({ countPods: async () => 0, namespaceExists: async () => false }));
     const res = await b.api('POST', '/api/execution-targets/k8s-prod/test-connection');
     expect(res.body).toMatchObject({ ok: false, outcome: 'namespace-not-found' });
@@ -299,14 +305,10 @@ describe('connection test', () => {
     const res = await a.api('POST', '/api/execution-targets/k8s-prod/test-connection');
     expect(res.body).toMatchObject({ ok: false, outcome: 'unreachable' });
     expect(res.body.message).toContain('ECONNREFUSED');
-    await a.close();
+    await deleteTargets();
 
-    const b = await startServer(undefined, { kubernetesClientFactory: fakeFactory({ countPods: () => new Promise(() => {}) }).factory });
-    server = b;
-    await b.api('POST', '/api/execution-targets', body());
-    await b.api('PUT', '/api/execution-targets/k8s-prod/kubeconfig', { kubeconfig: KUBECONFIG });
-    const svc = b.app.ctx.executionTargets as unknown as { testTimeoutMs: number };
-    svc.testTimeoutMs = 50;
+    const b = await setup(fakeFactory({ countPods: () => new Promise(() => {}) }));
+    connectionTest.testTimeoutMs = 50;
     const timedOut = await b.api('POST', '/api/execution-targets/k8s-prod/test-connection');
     expect(timedOut.body).toMatchObject({ ok: false, outcome: 'unreachable' });
     expect(timedOut.body.message).toContain('timed out');
@@ -335,7 +337,7 @@ describe('connection test', () => {
 
   it('tests an unsaved draft, preferring its kubeconfig and falling back to the stored Secret, without storing anything', async () => {
     const fake = fakeFactory();
-    server = await startServer(undefined, { kubernetesClientFactory: fake.factory });
+    cluster = fake;
     const draft = await server.api('POST', '/api/execution-targets/test-connection', { authMethod: 'kubeconfig', namespace: 'x', kubeconfig: 'draft-kubeconfig' });
     expect(draft.body).toMatchObject({ ok: true, namespace: 'x', secretName: null });
     expect(fake.accesses[0]).toEqual({ authMethod: 'kubeconfig', kubeconfig: 'draft-kubeconfig' });

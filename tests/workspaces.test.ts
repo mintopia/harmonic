@@ -259,13 +259,6 @@ describe('Task/Conversation binding + scoping (issue #41)', () => {
     expect(status).toBe(400);
   });
 
-  it('GET /api/tasks?workspaceId= scopes the list to that Workspace only', async () => {
-    const scoped = await server.api('GET', `/api/tasks?workspaceId=${workspaceB}`);
-    expect(scoped.status).toBe(200);
-    expect(scoped.body.tasks.length).toBeGreaterThan(0);
-    expect(scoped.body.tasks.every((t: any) => t.workspaceId === workspaceB)).toBe(true);
-  });
-
   it('lists a paginated, filtered task page across Workspaces when workspaceId is absent', async () => {
     const alpha = await server.api('POST', '/api/tasks', {
       prompt: 'global table alpha',

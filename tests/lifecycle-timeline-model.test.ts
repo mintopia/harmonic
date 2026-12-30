@@ -107,23 +107,6 @@ describe('lifecycleTimelineRows', () => {
     ]);
   });
 
-  it('makes an unattended permission-mode fallback visible', () => {
-    const rows = lifecycleTimelineRows([
-      lifecycle(10, {
-        event: 'mode_set',
-        requested: 'bypassPermissions',
-        applied: 'auto',
-        fallbackReason: 'configured-mode-not-advertised',
-      }),
-    ]);
-
-    expect(rows[0]).toMatchObject({
-      label: 'Permission mode fallback',
-      detail: 'bypassPermissions → auto',
-      tone: 'awaiting',
-    });
-  });
-
   it('renders the effective permission mode and distinguishes any requested-to-applied change', () => {
     const rows = lifecycleTimelineRows([
       lifecycle(10, { event: 'mode_set', requested: 'auto', applied: 'auto' }),

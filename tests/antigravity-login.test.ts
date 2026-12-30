@@ -112,7 +112,7 @@ describe('Antigravity login', () => {
 
   it('an Attempt with no login fails with the login instructions and ignores the inherited key', async () => {
     vi.stubEnv('GEMINI_API_KEY', INHERITED_KEY);
-    server = await startServer(serverConfig({}));
+    server = await startServer({ ...serverConfig({}), maxAttempts: 1 });
     const { attempt } = await finishTask(server, 'escalated');
     expect(attempt.state).toBe('failed');
     expect(attempt.reason).toMatch(LOGIN_HELP);

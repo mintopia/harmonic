@@ -43,8 +43,9 @@ TS 7, and a side-by-side TS 6 toolchain purely for linting is brittle).
 - Existing `// eslint-disable` directives are honoured; `no-unused-vars`
   uses `ignoreRestSiblings` + `^_`; per-file env overrides (node for
   src/scripts/tests, browser for web, vitest for tests).
-- `npm run lint` / `lint:fix`; CI runs lint alongside typecheck and the
-  coverage suite on the supported Node matrix. Type safety remains a
+- `npm run lint` / `lint:fix`; CI runs lint, typecheck and the full
+  test suite on the supported Node matrix. The suite is sharded; coverage is
+  measured on Node 22 only and its floor is checked on the merged shards. Type safety remains a
   separate TypeScript check.
 
 ## The docs site is Astro Starlight on GitHub Pages

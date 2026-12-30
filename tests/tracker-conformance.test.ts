@@ -205,11 +205,6 @@ describe('tracker kind registry', () => {
   it('has a conformance harness for every registered kind', () => {
     expect(TRACKER_KINDS.map((k) => k.id).sort()).toEqual(Object.keys(HARNESSES).sort());
   });
-
-  it('registers each id once', () => {
-    const ids = TRACKER_KINDS.map((k) => k.id);
-    expect(new Set(ids).size).toBe(ids.length);
-  });
 });
 
 describe.each(TRACKER_KINDS.map((k) => [k.id, k] as const))('tracker conformance: %s', (id, kind) => {

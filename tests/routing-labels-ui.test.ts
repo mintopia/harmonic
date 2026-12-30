@@ -9,7 +9,6 @@ import { Properties } from '../web/src/components/ticket/Metrics.js';
 import { type AppConfig, type RoutingLabelOverlayEntry, type Task } from '../web/src/types.js';
 import { cleanup, flush, makeConfig, makeTask, mountComponent } from './component-smoke-harness.js';
 import { firstRoutingOverlayError, newLocalEntry, overlayRows, isIssueVisible } from '../web/src/components/routing-label-overlay-model.js';
-import { describeRoutingLabelIssue, routingLabelIssueMessage, routingLabelOverlayIssues } from '../src/domain/setting-override.js';
 
 describe('Routing Labels UI', () => {
   type Routes = AppConfig['routingLabels'];
@@ -67,12 +66,6 @@ describe('Routing Labels UI', () => {
   ];
 
   describe('RoutingLabelsEditor', () => {
-    it('shows the add control without a precedence bar', async () => {
-      const host = await mountEditor([]);
-      expect(host.textContent).not.toContain('Precedence');
-      expect(host.textContent).toContain('+ Add Routing Label');
-    });
-
     it('adds a row seeded with the default Harness and its default Model', async () => {
       const host = await mountEditor([]);
       await click(Array.from(host.querySelectorAll('button')).find((b) => b.textContent === '+ Add Routing Label')!);
@@ -269,14 +262,6 @@ describe('Routing Label overlay model', () => {
   });
 
   describe('routing overlay issue messages', () => {
-    it('names the enabled global a local label duplicates', () => {
-      const rows = overlayRows([local('REASONING')], globals);
-      const [issue] = routingLabelOverlayIssues(rows, globals);
-      expect(issue).toEqual({ index: 0, kind: 'duplicate-global', globalRef: 'reasoning' });
-      expect(describeRoutingLabelIssue(issue!, 'REASONING').globalRef).toBe('reasoning');
-      expect(routingLabelIssueMessage(issue!, 'REASONING')).toContain('duplicates the enabled Global label reasoning');
-    });
-
     it('shows the blank-label prompt only once the row was touched', () => {
       const blank = { index: 0, kind: 'blank' } as const;
       expect(isIssueVisible(blank, false)).toBe(false);

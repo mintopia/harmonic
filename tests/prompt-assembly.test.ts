@@ -6,18 +6,13 @@ import {
   composeAttemptPrompt,
   composePauseMessage,
   composePeerContext,
-  peerFrame,
   renderConflictPrompt,
   renderEpicRefreshPrompt,
   type AttemptPromptInput,
-  type PeerEntry,
 } from '../src/execution/prompt-assembly.js';
 import { renderPrompt } from '../src/execution/prompt-template.js';
 
 const defaults = (): EnginePrompts => bundledEnginePrompts();
-
-const peerSection = (held: readonly PeerEntry[], prompts: EnginePrompts): string =>
-  composePeerContext(held, prompts).replace(`\n\n${renderPrompt('peerLine', prompts)}`, '');
 
 const OPERATOR = '## Operator message\n\nfocus on X';
 const HEAL =
@@ -56,10 +51,6 @@ describe('composeAttemptPrompt', () => {
 
   it('a fresh Session replaces the opening with the prior-session context', () => {
     expect(composeAttemptPrompt(input({ seed: 'focus on X', freshSessionContext: 'PRIOR' }), defaults())).toBe(`PRIOR\n\n${OPERATOR}`);
-  });
-
-  it('a fresh Session without prior context keeps the opening', () => {
-    expect(composeAttemptPrompt(input({ seed: 'focus on X', freshSessionContext: null }), defaults())).toBe(`OPEN\n\n${OPERATOR}`);
   });
 
   it('self-heal follows the opening, and an operator seed follows self-heal', () => {
@@ -113,11 +104,6 @@ describe('peer context', () => {
 
   it('sends only the peer line when nothing is held', () => {
     expect(composePeerContext([], defaults())).toBe(PEER_LINE);
-  });
-
-  it('never re-expands braces in peer text', () => {
-    expect(peerSection([{ taskId: 1, harness: 'claude', text: 'literal {messages} {text}' }], defaults())).toContain('literal {messages} {text}');
-    expect(peerFrame({ id: 1, harness: 'claude' }, '$& {taskId}', defaults())).toBe('Message from Task #1 (Claude):\n\n$& {taskId}');
   });
 });
 

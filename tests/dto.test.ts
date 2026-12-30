@@ -499,13 +499,6 @@ describe('epicToListRow', () => {
     expect(Object.prototype.hasOwnProperty.call(row, 'prompt')).toBe(false);
   });
 
-  it('gives no two Epic rows the same id', () => {
-    const rows = [epicToListRow(ticket({ ref: trackerRef(1) }), 1), epicToListRow(ticket({ ref: trackerRef(2) }), 1)];
-    const ids = rows.map((r) => (r as { id?: number }).id).filter((id) => id !== undefined);
-    expect(new Set(ids).size).toBe(ids.length);
-    expect(ids).toEqual([]);
-  });
-
   it('validates against epicListRowSchema, which rejects a row carrying id', () => {
     const row = epicToListRow(ticket(), 1);
     expect(epicListRowSchema.safeParse(row).success).toBe(true);

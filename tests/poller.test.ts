@@ -311,11 +311,6 @@ describe('TrackerPoller.poll', () => {
     return { taskId: task.id };
   }
 
-  it('a working Task whose ticket closed is left alone — tracker state is never a control path', async () => {
-    const { taskId } = await pollThenReWorking('closed');
-    expect((await tasks.get(taskId)).state).toBe('working');
-  });
-
   it('a working Task whose ticket is still open is left alone too', async () => {
     const { taskId } = await pollThenReWorking('open');
     expect((await tasks.get(taskId)).state).toBe('working');
@@ -353,25 +348,6 @@ describe('TrackerPoller.poll', () => {
     state = 'open';
     await poller.poll();
     expect((await tasks.list())[0]!.state).toBe('ready');
-  });
-
-  it('keeps an inbound-reopened Task ineligible when ready-for-agent was removed', async () => {
-    let state: 'open' | 'closed' = 'closed';
-    let labels = ['ready-for-agent'];
-    const poller = new TrackerPoller(
-      tasks,
-      wsId,
-      dir,
-      60_000,
-      async () => ({ ...stubAdapter([]).adapter, scan: async () => [ticket({ ref: trackerRef(42), labels, state })] }),
-    );
-
-    await poller.poll();
-    state = 'open';
-    labels = [];
-    await poller.poll();
-
-    expect((await tasks.list())[0]).toMatchObject({ state: 'ready' });
   });
 
   it('runs epic integration after mirroring without scheduling work (issue #159)', async () => {

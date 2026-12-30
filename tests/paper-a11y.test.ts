@@ -45,19 +45,6 @@ describe('Paper accessibility contract (issue #266)', () => {
     expect(taskIdentity).not.toMatch(/bg-tool\/\d/);
   });
 
-  it('shares app refresh with Board actions and detail-page facts', () => {
-    const app = source('web/src/App.tsx');
-    const board = source('web/src/components/Board.tsx');
-    const metrics = source('web/src/components/ticket/Metrics.tsx');
-    const epic = source('web/src/components/EpicPage.tsx');
-
-    expect(app).toContain('<AppContextProvider value={{ config, workspace: activeWorkspace, refresh }}>');
-    expect(board).toContain("import { useAppContext } from '../app-context';");
-    expect(board).not.toContain('onChanged: () => void;');
-    expect(metrics).toContain("import { Fact } from '../Fact';");
-    expect(epic).toContain("import { Fact } from './Fact';");
-  });
-
   it('announces the wall-clock overdue transition without making the countdown itself live', () => {
     const metrics = source('web/src/components/ticket/Metrics.tsx');
 

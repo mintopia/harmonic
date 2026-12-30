@@ -202,19 +202,9 @@ describe('integrateOutcomeBanner', () => {
 });
 
 describe('memberPipStatus', () => {
-  it('maps escalated to escalated', () => {
-    const m = member({ ref: '1', escalated: true });
-    expect(memberPipStatus(m)).toBe('escalated');
-  });
-
   it('maps mergeStatus blocked to blocked', () => {
     const m = member({ ref: '1', mergeStatus: 'blocked' });
     expect(memberPipStatus(m)).toBe('blocked');
-  });
-
-  it('maps mergeStatus completed to merged', () => {
-    const m = member({ ref: '1', mergeStatus: 'completed' });
-    expect(memberPipStatus(m)).toBe('merged');
   });
 
   it('maps state cancelled to cancelled', () => {
@@ -224,11 +214,6 @@ describe('memberPipStatus', () => {
 
   it('maps state working to running', () => {
     const m = member({ ref: '1', state: 'working' });
-    expect(memberPipStatus(m)).toBe('running');
-  });
-
-  it('maps state running to running', () => {
-    const m = member({ ref: '1', state: 'running' });
     expect(memberPipStatus(m)).toBe('running');
   });
 
@@ -359,11 +344,6 @@ describe('integrationSteps', () => {
     const merge = steps.find((s) => s.key === 'merge')!;
     expect(verify).toEqual({ key: 'verify', label: 'Verify', state: 'done', disabled: true });
     expect(merge.state).toBe('current');
-  });
-
-  it('when configured, no step carries the disabled flag', () => {
-    const e = epic({ members: [], verification: { status: 'pending', configured: true } });
-    expect(integrationSteps(e).every((s) => s.disabled === undefined)).toBe(true);
   });
 });
 

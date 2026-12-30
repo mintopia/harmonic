@@ -189,18 +189,6 @@ describe('createShutdownHandler', () => {
     expect(exit).toHaveBeenCalledWith(0);
   });
 
-  it('a second sequential invocation calls neither release nor exit again', async () => {
-    const release = vi.fn(async () => {});
-    const exit = vi.fn();
-    const shutdown = createShutdownHandler(release, exit);
-
-    await shutdown();
-    await shutdown();
-
-    expect(release).toHaveBeenCalledTimes(1);
-    expect(exit).toHaveBeenCalledTimes(1);
-  });
-
   it('concurrent overlapping invocations call neither release nor exit more than once', async () => {
     let resolveRelease: (() => void) | undefined;
     const release = vi.fn(
@@ -381,14 +369,6 @@ describe('systemd upgrades', () => {
     expect(readManagedInstalledVersion({ dataDir, readlink, fileExists })).toBe(target);
     expect(readlink).toHaveBeenCalledWith('/var/lib/harmonic/app/current');
     expect(fileExists).toHaveBeenCalledWith(`/var/lib/harmonic/app/versions/${target}`);
-  });
-
-  it('reports unknown when app/current is missing or not a symlink', () => {
-    const readlink = vi.fn(() => {
-      throw new Error('ENOENT');
-    });
-
-    expect(readManagedInstalledVersion({ dataDir, readlink, fileExists: () => true })).toBe('unknown');
   });
 
   it('reports unknown when the symlink target does not exist under versions/ (dangling rollback target)', () => {

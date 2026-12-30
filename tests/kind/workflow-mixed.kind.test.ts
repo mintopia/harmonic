@@ -7,9 +7,10 @@ import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRepositoryProxy } from '../../src/repository-proxy/server.js';
 import { inBlock, startServer, waitFor, type TestServer } from '../helpers.js';
+import { ensureNamespace } from './namespace.js';
 
 const kubeconfigPath = process.env.HARMONIC_KIND_KUBECONFIG;
-const NAMESPACE = 'harmonic-agents';
+const NAMESPACE = 'harmonic-kind-mixed';
 const IMAGE = process.env.HARMONIC_KIND_AGENT_IMAGE ?? 'node:22-bookworm';
 const TOKEN = 'kind-fake-oauth-token';
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
@@ -27,8 +28,12 @@ describe.skipIf(!kubeconfigPath)('a workflow mixing local and Kubernetes agent s
   const mixed = `name: mixed\ndescription: kind\nimage: ${IMAGE}\nsteps:\n${inBlock(agent('first') + agent('second', '    runs_on: kind\n') + agent('third') + '  - id: keep\n    uses: artifact\n')}`;
 
   beforeAll(async () => {
+    await ensureNamespace(kubeconfigPath!, NAMESPACE);
     execFileSync('git', ['init', '-q', '--bare', '-b', 'main', upstream]);
     execFileSync('git', ['clone', '-q', upstream, repo]);
+    // The local steps commit from Harmonic's own process, which gets no identity on a CI runner.
+    git(repo, 'config', 'user.name', 't');
+    git(repo, 'config', 'user.email', 't@t');
     writeFileSync(join(repo, 'base.txt'), 'base');
     git(repo, 'add', '.');
     git(repo, 'commit', '-qm', 'base');
@@ -52,6 +57,8 @@ describe.skipIf(!kubeconfigPath)('a workflow mixing local and Kubernetes agent s
       proxyUrl = `http://${process.env.HARMONIC_KIND_PROXY_HOST ?? '172.18.0.1'}:${(proxy.address() as AddressInfo).port}`;
       await server.api('PATCH', '/api/execution-targets/kind', { repositoryProxyUrl: proxyUrl });
     }
+    const [workspace] = await server.app.ctx.workspaces.list();
+    await server.app.ctx.workspaces.update(workspace!.id, { workingDir: repo, isolationMode: 'worktree', codeRepository: 'git' });
     expect((await server.api('PUT', '/api/workflows/mixed', { text: mixed })).status).toBeLessThan(300);
   }, 120_000);
 
@@ -62,10 +69,12 @@ describe.skipIf(!kubeconfigPath)('a workflow mixing local and Kubernetes agent s
   });
 
   it('runs local, Kubernetes, local; each step sees the previous commits and the Ticket branch holds every checkpoint', async () => {
-    const id = (await server.api('POST', '/api/tasks', { prompt: 'p', state: 'ready', workingDir: repo, isolationMode: 'worktree', workflow: 'mixed' })).body.id as number;
+    const created = await server.api('POST', '/api/tasks', { prompt: 'p', state: 'ready', workingDir: repo, isolationMode: 'worktree', workflow: 'mixed' });
+    expect(created).toMatchObject({ status: 201 });
+    const id = created.body.id as number;
     await server.api('POST', `/api/tasks/${id}/run`);
     await waitFor(async () => ['done', 'escalated'].includes((await server.api('GET', `/api/tasks/${id}`)).body.state), { timeoutMs: 300_000, intervalMs: 1000 });
-    expect((await server.api('GET', `/api/tasks/${id}`)).body.state).toBe('done');
+    expect((await server.api('GET', `/api/tasks/${id}`)).body).toMatchObject({ state: 'done', escalationReason: null });
     const steps = (await server.api('GET', `/api/tasks/${id}/workflow-steps`)).body.steps as { stepId: string; outcome: string; outputs: { checkpoint?: { sha: string } } }[];
     expect(steps.map((s) => [s.stepId, s.outcome])).toEqual([['first', 'pass'], ['second', 'pass'], ['third', 'pass'], ['keep', 'pass']]);
     const branch = `refs/heads/harmonic/task-${id}`;

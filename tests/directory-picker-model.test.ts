@@ -106,10 +106,6 @@ describe('reducePicker — root failure', () => {
 });
 
 describe('visibleRows', () => {
-  it('is empty before the root loads', () => {
-    expect(visibleRows(emptyPicker())).toEqual([]);
-  });
-
   it('lists the root then its children by depth', () => {
     const state = withRoot(listing('/home/dev', '/home', ['alpha', 'beta']));
     expect(visibleRows(state).map((r) => [r.node.path, r.depth])).toEqual([

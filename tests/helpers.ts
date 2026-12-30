@@ -238,7 +238,7 @@ export function writeOpenCodeUsageDb(
   db.close();
 }
 
-// Kept a margin below vitest's 20s testTimeout (vitest.config.ts) so a never-met
+// Kept well below vitest's 60s testTimeout (vitest.config.ts) so a never-met
 // condition rejects with the clear message below instead of the harness killing
 // the test with an opaque timeout.
 export const DEFAULT_WAITFOR_TIMEOUT_MS = 15_000;
@@ -338,7 +338,7 @@ export async function captureRunEnv(
 }
 
 let dbTemplatePath: string | undefined;
-async function migratedDbTemplate(): Promise<string> {
+export async function migratedDbTemplate(): Promise<string> {
   if (!dbTemplatePath) {
     const dir = mkdtempSync(join(tmpdir(), 'harmonic-db-template-'));
     const handle = await openAsyncDb(dir);
@@ -557,8 +557,10 @@ export async function startServer(
     anonApi,
     close: async () => {
       await app.close();
-      rmSync(dataDir, { recursive: true, force: true });
-      rmSync(workspaceDir, { recursive: true, force: true });
+      // A Harness killed by close() can still be flushing files into these.
+      const removal = { recursive: true, force: true, maxRetries: 10, retryDelay: 50 };
+      rmSync(dataDir, removal);
+      rmSync(workspaceDir, removal);
     },
   };
 }

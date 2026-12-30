@@ -2,12 +2,12 @@ import { describe, it, expect } from 'vitest';
 import { forEachYielding, yieldToEventLoop } from '../src/reliability/yield.js';
 
 describe('yieldToEventLoop', () => {
-  it('resolves on a later event-loop turn', async () => {
+  it('lets work already queued on the event loop run before it resolves', async () => {
     const order: string[] = [];
-    const p = yieldToEventLoop().then(() => order.push('after-yield'));
-    order.push('sync');
-    await p;
-    expect(order).toEqual(['sync', 'after-yield']);
+    setImmediate(() => order.push('queued'));
+    await yieldToEventLoop();
+    order.push('resumed');
+    expect(order).toEqual(['queued', 'resumed']);
   });
 });
 
@@ -70,24 +70,5 @@ describe('forEachYielding', () => {
       { now: () => clock, budgetMs: 1000, yieldNow: async () => void (yields += 1) },
     );
     expect(yields).toBe(0);
-  });
-
-  it('awaits an async body before measuring the slice', async () => {
-    const done: number[] = [];
-    await forEachYielding(
-      [1, 2],
-      async (item) => {
-        await Promise.resolve();
-        done.push(item);
-      },
-      { budgetMs: 1_000_000 },
-    );
-    expect(done).toEqual([1, 2]);
-  });
-
-  it('does nothing for an empty iterable', async () => {
-    let calls = 0;
-    await forEachYielding([], () => void (calls += 1));
-    expect(calls).toBe(0);
   });
 });

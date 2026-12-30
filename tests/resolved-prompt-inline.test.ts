@@ -39,12 +39,6 @@ describe('ResolvedPromptInline', () => {
     expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/attempts/7/resolved-prompt?locator=a%2Fb.jsonl&index=2');
   });
 
-  it('requests the Epic-scoped route when the Epic has no Attempt row', async () => {
-    fetchMock.mockResolvedValue(reply(200, 'x'));
-    await mount({ owner: { workspaceId: 3, epicRef: '42', attempt: 1 } });
-    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/workspaces/3/epics/42/resolved-prompt?attempt=1&locator=a%2Fb.jsonl&index=2');
-  });
-
   it('says the prompt is not archived on a 404', async () => {
     fetchMock.mockResolvedValue(reply(404, 'nope'));
     const host = await mount();

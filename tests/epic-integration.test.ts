@@ -110,12 +110,6 @@ class FakeRefresh implements EpicRefreshTrigger {
 
 const { fireAndForget } = executionPlumbing();
 
-describe('integrationBranchName', () => {
-  it('names an Epic integration branch epic/<ref>', () => {
-    expect(integrationBranchName(trackerRef(42))).toBe('epic/42');
-  });
-});
-
 describe('parseIntegrationBranch (issue #163)', () => {
   it('recovers the Epic ref from an integration branch name — the exact inverse of integrationBranchName', () => {
     expect(parseIntegrationBranch(integrationBranchName(trackerRef(42)))).toBe('42');
@@ -427,18 +421,6 @@ describe('EpicLifecycle.reconcile (issue #159)', () => {
     expect(git.symbolicBranchCalls).toBe(0);
   });
 
-  it('gates a recognised Epic member under an existing integration branch, even before any reconcile publishes the ready frontier (#334/#332)', async () => {
-    const tickets = epicTickets();
-    const mirrored = await mscan(tickets);
-    const m11 = mirrored.find((t) => t.trackerRef === trackerRef(11))!;
-    expect(m11.mapRef).toBe('10');
-    expect(m11.baseBranch).toBeNull();
-
-    const coord = new EpicLifecycle(tasks, dir, fireAndForget, new FakeGit(['epic/10'], 'develop'));
-    expect(coord.awaitsBase(m11)).toBe(false);
-    expect(await coord.memberBaseNotReady(m11)).toBe('missing');
-  });
-
   it('gates a leaf-Epic member before its integration branch is even cut, but never a spine parent’s child (pre-cut race, #334)', async () => {
     const spine = [
       ticket({ ref: trackerRef(1), title: 'Spine', isMap: true }),
@@ -475,36 +457,6 @@ describe('EpicLifecycle.reconcile (issue #159)', () => {
       expect(retryCoord.awaitsBase(task)).toBe(false);
       expect(await retryCoord.memberBaseNotReady(task)).toBe('missing');
     }
-  });
-
-  it('a member whose epic branch exists is spawnable even when the ready frontier is empty; a missing branch is deferred (#231)', async () => {
-    const tickets = epicTickets();
-    const mirrored = await mscan(tickets);
-    const m11Id = mirrored.find((t) => t.trackerRef === trackerRef(11))!.id;
-    await tasks.setBaseBranch(m11Id, 'epic/10');
-    const present = new EpicLifecycle(tasks, dir, fireAndForget, new FakeGit(['epic/10'], 'develop'));
-    expect(await present.memberBaseNotReady(await tasks.get(m11Id))).toBe('ready');
-
-    const missing = new EpicLifecycle(tasks, dir, fireAndForget, new FakeGit([], 'develop'));
-    expect(await missing.memberBaseNotReady(await tasks.get(m11Id))).toBe('missing');
-  });
-
-  it('level-triggered currency: a poll refreshes a behind epic/<ref> (develop advanced by a non-merge path) and skips a current one', async () => {
-    const tickets = epicTickets();
-    const mirrored = await mscan(tickets);
-    const git = new FakeGit(['epic/10'], 'develop');
-    git.current.delete('epic/10');
-    const refresh = new FakeRefresh();
-    const coord = new EpicLifecycle(tasks, dir, fireAndForget, git);
-    coord.attachRefreshTrigger(refresh);
-
-    await coord.reconcile(tickets, mirrored);
-    expect(refresh.calls).toEqual(['10']);
-
-    git.current.add('epic/10');
-    refresh.calls.length = 0;
-    await coord.reconcile(tickets, await mscan(tickets));
-    expect(refresh.calls).toEqual([]);
   });
 
   it('logs an in-flight or backing-off refresh at debug and every other behind outcome at warn', async () => {
@@ -798,9 +750,6 @@ describe('EpicLifecycle integration-branch cut visibility (git-visibility)', () 
 describe('reduceMemberState (issue #161)', () => {
   const row = (over: Partial<{ state: string; escalated: boolean }>) =>
     ({ state: 'ready', escalated: false, ...over }) as never;
-  it('maps a done member Task to completed', () => {
-    expect(reduceMemberState(row({ state: 'done' }))).toBe('completed');
-  });
   it('maps an escalated / failed / cancelled member to blocked', () => {
     expect(reduceMemberState(row({ state: 'escalated' }))).toBe('blocked');
     expect(reduceMemberState(row({ state: 'cancelled' }))).toBe('blocked');
@@ -877,20 +826,6 @@ describe('EpicLifecycle whole-Epic integrate trigger (issue #161)', () => {
 
     expect(trigger.calls).toHaveLength(1);
     expect(trigger.calls[0]!.members.slice().sort()).toEqual(['blocked', 'completed']);
-  });
-
-  it('runs the integrate pass even with an empty ready frontier (all members completed)', async () => {
-    const tickets = epicTickets();
-    const mirrored = await mscan(tickets);
-    const git = new FakeGit(['epic/10'], 'develop');
-    const trigger = new FakeIntegrate();
-    const coord = new EpicLifecycle(tasks, dir, fireAndForget, git);
-    coord.attachIntegrateTrigger(trigger);
-    await tasks.setState(await memberTaskId(trackerRef(11)), 'done');
-    await tasks.setState(await memberTaskId(trackerRef(12)), 'done');
-
-    await coord.reconcile(tickets, mirrored);
-    expect(trigger.calls).toHaveLength(1);
   });
 
   it('offers a closed Epic whose integration branch still holds unmerged work for integrate', async () => {

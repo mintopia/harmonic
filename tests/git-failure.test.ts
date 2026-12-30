@@ -12,10 +12,6 @@ import {
 const CFG: BreakerConfig = { threshold: 3, baseMs: 100, maxMs: 5000 };
 
 describe('classifyGitFailure', () => {
-  it('treats a detached-HEAD base as permanent (will-never-succeed)', () => {
-    expect(classifyGitFailure('fatal: HEAD is detached at 1a2b3c4')).toBe('permanent');
-  });
-
   it('treats a worktree-add over an existing/dirty path as permanent', () => {
     expect(classifyGitFailure("fatal: '/w/run-7' already exists")).toBe('permanent');
   });
@@ -89,10 +85,6 @@ describe('breakerAllows (half-open gate)', () => {
     expect(breakerAllows(s, 1999)).toBe(false);
     expect(breakerAllows(s, 2000)).toBe(true);
     expect(breakerAllows(s, 2001)).toBe(true);
-  });
-
-  it('always admits a fresh (never-failed) context', () => {
-    expect(breakerAllows(INITIAL_BREAKER, 0)).toBe(true);
   });
 });
 

@@ -24,7 +24,7 @@
 // Set STUB_NO_STEERING to simulate a harness without the method (a JSON-RPC
 // "method not found" error), exercising Harmonic's boundary-queue fallback.
 import { createInterface } from 'node:readline';
-import { writeFileSync, mkdirSync, renameSync } from 'node:fs';
+import { existsSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 
@@ -216,12 +216,10 @@ async function handlePrompt(msg) {
     notify('session/update', { sessionId: msg.params.sessionId, update });
   }
 
-  // `waitForSteer: true` keeps the turn in flight until a `_session/steering`
-  // injection lands (bounded so a broken test still exits), making the
-  // mid-turn-steer test independent of scheduler timing.
+  // Bounded so a broken test exits; `releaseFile` ends the wait where no steer can land.
   if (scenario.waitForSteer) {
     const deadline = Date.now() + 15_000;
-    while (!steerInjectedThisTurn && !cancelRequested && Date.now() < deadline) {
+    while (!steerInjectedThisTurn && !cancelRequested && Date.now() < deadline && !(scenario.releaseFile && existsSync(scenario.releaseFile))) {
       await sleep(10);
     }
   }

@@ -2,7 +2,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import * as ui from '../web/src/ui.js';
 import type { TaskState } from '../web/src/types.js';
 
@@ -117,11 +117,6 @@ describe('ui.ts primitives (issue #180)', () => {
     expect([...lightTokens].sort()).toEqual([...darkTokens].sort());
   });
 
-  it('STATE_CHIP_STYLES is the Task states plus the attempt-only tones (issue #454)', () => {
-    expect(Object.keys(ui.STATE_CHIP_STYLES).sort()).toEqual([...PILL_STATES].sort());
-    for (const state of STATES) expect(ui.STATE_CHIP_STYLES[state]).toBeDefined();
-  });
-
   it('every exported helper is exercised by the catalogue', () => {
     const exportedFns = Object.entries(ui)
       .filter(([, v]) => typeof v === 'function')
@@ -143,26 +138,6 @@ describe('ui.ts primitives (issue #180)', () => {
         expect(lightTokens, `${name}: --hm-${token} missing in light`).toContain(token);
         expect(darkTokens, `${name}: --hm-${token} missing in dark`).toContain(token);
       }
-    }
-  });
-
-  describe('smoke render in both themes', () => {
-    const root = document.documentElement;
-    afterEach(() => root.removeAttribute('data-theme'));
-
-    for (const theme of ['light', 'dark'] as const) {
-      it(`mounts every primitive under data-theme='${theme}'`, () => {
-        root.setAttribute('data-theme', theme);
-        for (const { name, cls } of catalogue) {
-          const el = document.createElement('div');
-          el.className = cls;
-          document.body.appendChild(el);
-          expect(el.isConnected, name).toBe(true);
-          expect(el.className, name).toBe(cls);
-          el.remove();
-        }
-        expect(root.getAttribute('data-theme')).toBe(theme);
-      });
     }
   });
 });

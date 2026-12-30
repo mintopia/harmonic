@@ -4,13 +4,14 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CoreV1Api, KubeConfig } from '@kubernetes/client-node';
+import type { CoreV1Api } from '@kubernetes/client-node';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createRepositoryProxy } from '../../src/repository-proxy/server.js';
 import { inBlock, startServer, waitFor, type TestServer } from '../helpers.js';
+import { ensureNamespace } from './namespace.js';
 
 const kubeconfigPath = process.env.HARMONIC_KIND_KUBECONFIG;
-const NAMESPACE = 'harmonic-agents';
+const NAMESPACE = 'harmonic-kind-pod';
 const IMAGE = process.env.HARMONIC_KIND_IMAGE ?? 'alpine/git:latest';
 const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', env }).trim();
@@ -48,9 +49,7 @@ describe.skipIf(!kubeconfigPath)('a workflow pod on a real kind cluster', () => 
   };
 
   beforeAll(async () => {
-    const kc = new KubeConfig();
-    kc.loadFromFile(kubeconfigPath!);
-    core = kc.makeApiClient(CoreV1Api);
+    core = await ensureNamespace(kubeconfigPath!, NAMESPACE);
 
     execFileSync('git', ['init', '-q', '--bare', '-b', 'main', upstream]);
     execFileSync('git', ['clone', '-q', upstream, repo]);
@@ -103,7 +102,7 @@ describe.skipIf(!kubeconfigPath)('a workflow pod on a real kind cluster', () => 
     expect(git(upstream, 'log', '--format=%s', branch)).toBe('two\none\nbase');
 
     expect(task.execution).toMatchObject({ target: 'kind', podState: 'deleted', namespace: NAMESPACE, image: IMAGE, source: 'workflow' });
-    expect(await leftovers(id)).toEqual({ pods: [], secrets: [] });
+    await expect.poll(() => leftovers(id), { timeout: 30_000, interval: 500 }).toEqual({ pods: [], secrets: [] });
     expect((await core.listNamespacedService({ namespace: NAMESPACE })).items.map((s) => s.metadata?.name).sort()).toEqual(servicesBefore);
   }, 300_000);
 
@@ -131,9 +130,10 @@ describe.skipIf(!kubeconfigPath)('a workflow pod on a real kind cluster', () => 
     expect(isAncestor(upstream, early, tip)).toBe(false);
     expect(isAncestor(upstream, git(upstream, 'rev-parse', 'refs/heads/main'), tip)).toBe(true);
     expect(git(upstream, 'log', '--format=%s', `refs/heads/${branch}`)).toBe('after\nearly\nbase moved\nbase');
-    expect(await leftovers(id)).toEqual({ pods: [], secrets: [] });
+    await expect.poll(() => leftovers(id), { timeout: 30_000, interval: 500 }).toEqual({ pods: [], secrets: [] });
   }, 300_000);
   it('starts a fresh pod per step from the previous checkpoint and leaves none behind', async () => {
+    const baseLog = git(upstream, 'log', '--format=%s', 'refs/heads/main');
     const id = await newTask('per-step');
     const seen = new Set<string>();
     const poll = setInterval(() => {
@@ -151,8 +151,8 @@ describe.skipIf(!kubeconfigPath)('a workflow pod on a real kind cluster', () => 
     const shas = rows.map((r) => r.outputs.checkpoint!.sha);
     expect(new Set(shas).size).toBe(3);
     expect(isAncestor(upstream, shas[0]!, shas[1]!) && isAncestor(upstream, shas[1]!, shas[2]!)).toBe(true);
-    expect(git(upstream, 'log', '--format=%s', `refs/heads/harmonic/task-${id}`)).toBe('three\ntwo\none\nbase');
+    expect(git(upstream, 'log', '--format=%s', `refs/heads/harmonic/task-${id}`)).toBe(`three\ntwo\none\n${baseLog}`);
     expect(seen.size).toBe(3);
-    expect(await leftovers(id)).toEqual({ pods: [], secrets: [] });
+    await expect.poll(() => leftovers(id), { timeout: 30_000, interval: 500 }).toEqual({ pods: [], secrets: [] });
   }, 300_000);
 });

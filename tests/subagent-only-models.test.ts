@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stringify } from 'yaml';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { baselineConfig, type AppConfig } from '../src/config.js';
 import { costOfUsages, pricesForHarness } from '../src/domain/pricing.js';
 import { resolveRoute } from '../src/domain/route.js';
@@ -55,104 +55,113 @@ describe('choosing a Subagent only Model (ADR-0061)', () => {
     expect(JSON.stringify(res.body)).toContain(field);
   };
 
-  beforeEach(async () => {
+  const boot = async () => {
     const stub = stubHarness();
     server = await startServer({
       ...stub,
       harnesses: { claude: { ...stub.harnesses?.claude, models: [{ id: 'stub-model' }, { id: 'stub-lite', price, subagentOnly: true }] } },
     });
     workspaceId = (await server.app.ctx.asyncDb.read((db) => db.select({ id: workspaces.id }).from(workspaces).get()))!.id;
+  };
+  const close = async () => server.close();
+
+  describe('refusals, which persist nothing', () => {
+    beforeAll(boot);
+    afterAll(close);
+
+    it('is refused as a Harness default', async () => {
+      await refused('PATCH', '/api/config', { harnesses: { claude: { defaultModel: 'stub-lite' } } }, 'harnesses.claude.defaultModel');
+    });
+
+    it('is refused when marking the Model that is already the default', async () => {
+      const res = await server.api('PATCH', '/api/config', { harnesses: { claude: { models: { 'stub-model': { subagentOnly: true } } } } });
+      expect(res.status).toBe(400);
+      expect(JSON.stringify(res.body)).toContain("Model 'stub-model' is Subagent only");
+    });
+
+    it('is refused as the chat model', async () => {
+      await refused('PATCH', '/api/config', { chat: { model: 'stub-lite' } }, 'chat.model');
+    });
+
+    it('is refused as a global Routing Label, Model Option, Critic and Route Classifier model', async () => {
+      await refused('PATCH', '/api/config', { routingLabels: [{ label: 'bulk', harness: 'claude', model: 'stub-lite' }] }, 'routingLabels.0.model');
+      await refused('PATCH', '/api/config', { modelOptions: [{ id: 'cheap', harness: 'claude', model: 'stub-lite', description: 'cheap' }] }, 'modelOptions.0.model');
+      await refused('PATCH', '/api/config', { verify: { epic: { preMerge: { commands: [], critics: [{ name: 'Safety', harness: 'claude', model: 'stub-lite', prompt: 'review' }] } } } }, 'verify.epic.preMerge.critics.0.model');
+      await refused('PATCH', '/api/config', { classifier: { harness: 'claude', model: 'stub-lite' } }, 'classifier.model');
+    });
+
+    it('is refused by every Workspace setting that names a Model', async () => {
+      const path = `/api/workspaces/${workspaceId}`;
+      await refused('PATCH', path, { model: 'stub-lite' }, 'model');
+      await refused('PATCH', path, { chatModel: 'stub-lite' }, 'chatModel');
+      await refused('PATCH', path, { classifierHarness: 'claude', classifierModel: 'stub-lite' }, 'classifierModel');
+      await refused('PATCH', path, { classifierModel: 'stub-lite' }, 'classifierModel');
+      await refused('PATCH', path, { routingLabels: [{ kind: 'local', enabled: true, routingLabel: { label: 'bulk', harness: 'claude', model: 'stub-lite' } }] }, 'routingLabels.0.routingLabel.model');
+      await refused('PATCH', path, { modelOptions: [{ kind: 'local', enabled: true, modelOption: { id: 'cheap', harness: 'claude', model: 'stub-lite', description: 'cheap' } }] }, 'modelOptions.0.modelOption.model');
+    });
+
+    it('is refused as a Conversation model', async () => {
+      await refused('POST', '/api/conversations', { harness: 'claude', model: 'stub-lite' });
+      expect((await server.api('GET', '/api/conversations')).body.conversations).toEqual([]);
+    });
+
+    it.each(['agent', 'critic'])('is refused as a workflow %s step model, at its line', async (uses) => {
+      const text = `name: lite\ndescription: d\nsteps:\n  - attempts:\n      max: 1\n      steps:\n        - id: one\n          uses: ${uses}\n          with:\n            prompt: hi\n            harness: claude\n            model: stub-lite\n`;
+      const res = await server.api('PUT', '/api/workflows/lite', { text });
+      expect(res.status).toBe(400);
+      expect(JSON.stringify(res.body)).toContain(`12:20 ${REASON}`);
+    });
+
+    it('is refused as a workflow step model named without a Harness, when no Harness can be given it', async () => {
+      const text = `name: lite\ndescription: d\nsteps:\n  - attempts:\n      max: 1\n      steps:\n        - id: one\n          uses: agent\n          with:\n            prompt: hi\n            model: stub-lite\n`;
+      const res = await server.api('PUT', '/api/workflows/lite', { text });
+      expect(res.status).toBe(400);
+      expect(JSON.stringify(res.body)).toContain(`11:20 ${REASON}`);
+    });
+
+    it('is refused at run time, for a Model marked after it was chosen', () => {
+      const config = server.app.ctx.settingsStore.getGlobal();
+      expect(resolveRoute(config, 'claude', 'stub-lite', null)).toMatchObject({ ok: false, reason: `${REASON}.`, cause: undefined });
+      expect(resolveRoute(config, 'claude', 'stub-model', null)).toMatchObject({ ok: true });
+    });
   });
 
-  afterEach(async () => server.close());
+  describe('around saves that persist', () => {
+    beforeEach(boot);
+    afterEach(close);
 
-  it('is refused as a Harness default', async () => {
-    await refused('PATCH', '/api/config', { harnesses: { claude: { defaultModel: 'stub-lite' } } }, 'harnesses.claude.defaultModel');
-  });
+    it('is refused when a Workspace changes Harness under a Model it already names', async () => {
+      const path = `/api/workspaces/${workspaceId}`;
+      expect((await server.api('PATCH', path, { harness: 'codex', model: 'stub-lite' })).status).toBe(200);
+      await refused('PATCH', path, { harness: 'claude' }, 'model');
+    });
 
-  it('is refused when marking the Model that is already the default', async () => {
-    const res = await server.api('PATCH', '/api/config', { harnesses: { claude: { models: { 'stub-model': { subagentOnly: true } } } } });
-    expect(res.status).toBe(400);
-    expect(JSON.stringify(res.body)).toContain("Model 'stub-model' is Subagent only");
-  });
+    it('is refused as a Task model on create and update', async () => {
+      await refused('POST', '/api/tasks', { prompt: 'x', state: 'draft', harness: 'claude', model: 'stub-lite' });
+      await refused('POST', '/api/tasks', { prompt: 'x', state: 'draft', model: 'stub-lite' });
+      const { body: task } = await server.api('POST', '/api/tasks', { prompt: 'x', state: 'draft' });
+      await refused('PATCH', `/api/tasks/${task.id}`, { model: 'stub-lite' });
+      expect((await server.api('GET', `/api/tasks/${task.id}`)).body.model).toBe('stub-model');
+    });
 
-  it('is refused as the chat model', async () => {
-    await refused('PATCH', '/api/config', { chat: { model: 'stub-lite' } }, 'chat.model');
-  });
-
-  it('is refused as a global Routing Label, Model Option, Critic and Route Classifier model', async () => {
-    await refused('PATCH', '/api/config', { routingLabels: [{ label: 'bulk', harness: 'claude', model: 'stub-lite' }] }, 'routingLabels.0.model');
-    await refused('PATCH', '/api/config', { modelOptions: [{ id: 'cheap', harness: 'claude', model: 'stub-lite', description: 'cheap' }] }, 'modelOptions.0.model');
-    await refused('PATCH', '/api/config', { verify: { epic: { preMerge: { commands: [], critics: [{ name: 'Safety', harness: 'claude', model: 'stub-lite', prompt: 'review' }] } } } }, 'verify.epic.preMerge.critics.0.model');
-    await refused('PATCH', '/api/config', { classifier: { harness: 'claude', model: 'stub-lite' } }, 'classifier.model');
-  });
-
-  it('is refused by every Workspace setting that names a Model', async () => {
-    const path = `/api/workspaces/${workspaceId}`;
-    await refused('PATCH', path, { model: 'stub-lite' }, 'model');
-    await refused('PATCH', path, { chatModel: 'stub-lite' }, 'chatModel');
-    await refused('PATCH', path, { classifierHarness: 'claude', classifierModel: 'stub-lite' }, 'classifierModel');
-    await refused('PATCH', path, { classifierModel: 'stub-lite' }, 'classifierModel');
-    await refused('PATCH', path, { routingLabels: [{ kind: 'local', enabled: true, routingLabel: { label: 'bulk', harness: 'claude', model: 'stub-lite' } }] }, 'routingLabels.0.routingLabel.model');
-    await refused('PATCH', path, { modelOptions: [{ kind: 'local', enabled: true, modelOption: { id: 'cheap', harness: 'claude', model: 'stub-lite', description: 'cheap' } }] }, 'modelOptions.0.modelOption.model');
-  });
-
-  it('is refused when a Workspace changes Harness under a Model it already names', async () => {
-    const path = `/api/workspaces/${workspaceId}`;
-    expect((await server.api('PATCH', path, { harness: 'codex', model: 'stub-lite' })).status).toBe(200);
-    await refused('PATCH', path, { harness: 'claude' }, 'model');
-  });
-
-  it('is refused as a Task model on create and update', async () => {
-    await refused('POST', '/api/tasks', { prompt: 'x', state: 'draft', harness: 'claude', model: 'stub-lite' });
-    await refused('POST', '/api/tasks', { prompt: 'x', state: 'draft', model: 'stub-lite' });
-    const { body: task } = await server.api('POST', '/api/tasks', { prompt: 'x', state: 'draft' });
-    await refused('PATCH', `/api/tasks/${task.id}`, { model: 'stub-lite' });
-    expect((await server.api('GET', `/api/tasks/${task.id}`)).body.model).toBe('stub-model');
-  });
-
-  it('is refused as a Conversation model', async () => {
-    await refused('POST', '/api/conversations', { harness: 'claude', model: 'stub-lite' });
-    expect((await server.api('GET', '/api/conversations')).body.conversations).toEqual([]);
-  });
-
-  it.each(['agent', 'critic'])('is refused as a workflow %s step model, at its line', async (uses) => {
-    const text = `name: lite\ndescription: d\nsteps:\n  - attempts:\n      max: 1\n      steps:\n        - id: one\n          uses: ${uses}\n          with:\n            prompt: hi\n            harness: claude\n            model: stub-lite\n`;
-    const res = await server.api('PUT', '/api/workflows/lite', { text });
-    expect(res.status).toBe(400);
-    expect(JSON.stringify(res.body)).toContain(`12:20 ${REASON}`);
-  });
-
-  it('is refused as a workflow step model named without a Harness, when no Harness can be given it', async () => {
-    const text = `name: lite\ndescription: d\nsteps:\n  - attempts:\n      max: 1\n      steps:\n        - id: one\n          uses: agent\n          with:\n            prompt: hi\n            model: stub-lite\n`;
-    const res = await server.api('PUT', '/api/workflows/lite', { text });
-    expect(res.status).toBe(400);
-    expect(JSON.stringify(res.body)).toContain(`11:20 ${REASON}`);
-  });
-
-  it('is refused at run time, for a Model marked after it was chosen', () => {
-    const config = server.app.ctx.settingsStore.getGlobal();
-    expect(resolveRoute(config, 'claude', 'stub-lite', null)).toMatchObject({ ok: false, reason: `${REASON}.`, cause: undefined });
-    expect(resolveRoute(config, 'claude', 'stub-model', null)).toMatchObject({ ok: true });
-  });
-
-  it('keeps the marker, set or cleared, across a full save', async () => {
-    const marker = async () => ((await server.api('GET', '/api/config')).body as AppConfig).harnesses.antigravity.models.find((m) => m.id === 'gemini-3.5-flash-lite');
-    const save = async (subagentOnly: boolean | undefined) => {
-      const config = (await server.api('GET', '/api/config')).body as AppConfig;
-      config.harnesses.antigravity.models = config.harnesses.antigravity.models.map(({ subagentOnly: old, ...m }) => {
-        const next = m.id === 'gemini-3.5-flash-lite' ? subagentOnly : old;
-        return next === undefined ? m : { ...m, subagentOnly: next };
-      });
-      expect((await server.api('PUT', '/api/config', config)).status).toBe(200);
-    };
-    expect((await marker())?.subagentOnly).toBe(true);
-    await save(undefined);
-    expect(await marker()).not.toHaveProperty('subagentOnly');
-    expect((await server.api('PATCH', '/api/config', { harnesses: { antigravity: { defaultModel: 'gemini-3.5-flash-lite' } } })).status).toBe(200);
-    await server.api('PATCH', '/api/config', { harnesses: { antigravity: { defaultModel: 'gemini-4-neon-high' } } });
-    await save(true);
-    expect((await marker())?.subagentOnly).toBe(true);
+    it('keeps the marker, set or cleared, across a full save', async () => {
+      const marker = async () => ((await server.api('GET', '/api/config')).body as AppConfig).harnesses.antigravity.models.find((m) => m.id === 'gemini-3.5-flash-lite');
+      const save = async (subagentOnly: boolean | undefined) => {
+        const config = (await server.api('GET', '/api/config')).body as AppConfig;
+        config.harnesses.antigravity.models = config.harnesses.antigravity.models.map(({ subagentOnly: old, ...m }) => {
+          const next = m.id === 'gemini-3.5-flash-lite' ? subagentOnly : old;
+          return next === undefined ? m : { ...m, subagentOnly: next };
+        });
+        expect((await server.api('PUT', '/api/config', config)).status).toBe(200);
+      };
+      expect((await marker())?.subagentOnly).toBe(true);
+      await save(undefined);
+      expect(await marker()).not.toHaveProperty('subagentOnly');
+      expect((await server.api('PATCH', '/api/config', { harnesses: { antigravity: { defaultModel: 'gemini-3.5-flash-lite' } } })).status).toBe(200);
+      await server.api('PATCH', '/api/config', { harnesses: { antigravity: { defaultModel: 'gemini-4-neon-high' } } });
+      await save(true);
+      expect((await marker())?.subagentOnly).toBe(true);
+    });
   });
 });
 

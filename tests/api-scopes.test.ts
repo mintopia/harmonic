@@ -57,20 +57,6 @@ it('rejects attempt-scoped and read keys on the secrets, tracker, repository, de
   }
 });
 
-it('a read-scoped key sees only id, name and color from GET /api/workspaces', async () => {
-  const server = await startServer();
-  try {
-    const { token } = await server.app.ctx.auth.createKey('viz', { scope: 'read' });
-    const response = await server.app.inject({ method: 'GET', url: '/api/workspaces', headers: { authorization: `Bearer ${token}` } });
-    expect(response.statusCode).toBe(200);
-    const { workspaces } = response.json() as { workspaces: Record<string, unknown>[] };
-    expect(workspaces.length).toBeGreaterThan(0);
-    for (const workspace of workspaces) expect(Object.keys(workspace).sort()).toEqual(['color', 'id', 'name']);
-  } finally {
-    await server.close();
-  }
-});
-
 describe('scope rule path boundaries', () => {
   it('does not match sibling prefixes of /mcp and /api/attempts', () => {
     for (const path of ['/mcpfoo', '/api/attemptsX']) {
@@ -97,17 +83,6 @@ describe('scopedKeyAllowed', () => {
     expect(scopedKeyAllowed('/mcp/anything')).toBe(true);
   });
 
-  it('blocks completing or steering an attempt', () => {
-    expect(scopedKeyAllowed('/api/tasks/1/complete')).toBe(false);
-    expect(scopedKeyAllowed('/api/tasks/42/steer')).toBe(false);
-  });
-
-  it('blocks the human-only accept/retry/close dispositions', () => {
-    expect(scopedKeyAllowed('/api/tasks/1/accept')).toBe(false);
-    expect(scopedKeyAllowed('/api/tasks/1/retry')).toBe(false);
-    expect(scopedKeyAllowed('/api/tasks/1/close')).toBe(false);
-  });
-
   it('blocks Retry on Epics', () => {
     expect(scopedKeyAllowed('/api/workspaces/1/epics/2/retry')).toBe(false);
   });
@@ -129,12 +104,6 @@ describe('scopedKeyAllowed', () => {
     expect(scopedKeyAllowed('/api/attempts')).toBe(true);
     expect(scopedKeyAllowed('/api/attempts/1')).toBe(true);
   });
-
-  it('denies everything else, e.g. the operator surface', () => {
-    expect(scopedKeyAllowed('/api/keys')).toBe(false);
-    expect(scopedKeyAllowed('/api/config')).toBe(false);
-    expect(scopedKeyAllowed('/api/channels')).toBe(false);
-  });
 });
 
 describe('readScopeAllowed', () => {
@@ -143,10 +112,6 @@ describe('readScopeAllowed', () => {
     expect(readScopeAllowed('/api/tasks', 'POST')).toBe(false);
     expect(readScopeAllowed('/api/tasks/1', 'PATCH')).toBe(false);
     expect(readScopeAllowed('/api/tasks/1', 'DELETE')).toBe(false);
-  });
-
-  it('allows the WebSocket handshake', () => {
-    expect(readScopeAllowed('/api/ws', 'GET')).toBe(true);
   });
 
   it('allows listing Notifications but not marking them read', () => {

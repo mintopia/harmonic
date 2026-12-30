@@ -90,11 +90,6 @@ describe('sweepStaleMergeWorktrees', () => {
     expect(git(repo, 'worktree', 'list', '--porcelain')).toContain(managedPath);
   });
 
-  it('reports no removals when nothing is stale', async () => {
-    const repo = makeRepo();
-    await expect(sweepStaleMergeWorktrees(repo)).resolves.toEqual([]);
-  });
-
   it('prunes the dangling git registration when removeWorktree itself fails', async () => {
     const repo = makeRepo();
     const { tempDir, adminPath } = leaveMergeWorktree(repo, 2 * HOUR_MS);

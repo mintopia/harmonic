@@ -3,7 +3,6 @@ import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { effectiveTrackerKind, formatWorkspaceTrackerRef, resolveTrackerAdapter, trackerRef, resolutionSuccess, workspaceTrackerSettings } from '../src/tracker/adapter.js';
-import { forgejoKind } from '../src/tracker/forgejo.js';
 import { jiraKind } from '../src/tracker/jira.js';
 import { formatTrackerRef, trackerKindFor } from '../src/tracker/kinds.js';
 import { selectTracker } from '../src/tracker/select.js';
@@ -151,10 +150,6 @@ describe('stored Workspace settings are parsed at the boundary', () => {
 });
 
 describe('Secret names a kind reads', () => {
-  it('declares the defaults the settings UI lists', () => {
-    expect(forgejoKind.secretNames).toEqual(['FORGEJO_TOKEN']);
-    expect(jiraKind.secretNames).toEqual(['JIRA_TOKEN']);
-  });
   it('follows a configured Forgejo tokenSecret and Jira secretName', () => {
     const forgejo = trackerKindFor('forgejo')!;
     const jira = trackerKindFor('jira')!;

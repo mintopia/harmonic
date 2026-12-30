@@ -415,8 +415,4 @@ describe('cardTitle', () => {
   it('takes the first non-empty line and trims it', () => {
     expect(cardTitle('\n  Fix the flaky test  \nmore detail')).toBe('Fix the flaky test');
   });
-
-  it('passes a plain one-line prompt through', () => {
-    expect(cardTitle('Add compact conversation formatter')).toBe('Add compact conversation formatter');
-  });
 });

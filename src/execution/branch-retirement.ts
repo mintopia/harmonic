@@ -71,11 +71,6 @@ export class BranchRetirementCoordinator {
     }, options);
   }
 
-  /** Retire an Epic integration branch only when it is safely contained. */
-  async retireEpic(repoDir: string, branch: string, retainedBranch: string, onRetired: () => Promise<void>): Promise<void> {
-    if ((await this.retireContained(repoDir, branch, retainedBranch)) === 'retired') await onRetired();
-  }
-
   private async retireContained(repoDir: string, branch: string, retainedBranch: string): Promise<'retired' | 'kept' | { error: string }> {
     try {
       if (!(await this.git.branchExists(repoDir, branch))) return 'kept';

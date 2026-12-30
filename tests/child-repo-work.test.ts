@@ -123,8 +123,10 @@ describe('direct-mode Tasks count work in Child Repos (#1048)', () => {
       expect((await server.api('GET', `/api/tasks/${id}`)).body).not.toHaveProperty('repos');
     });
 
-    it('finishes a Task that commits only in a Child Repo, with a candidate while the Home Repo HEAD is unchanged', async () => {
+    it('finishes a Task that commits only in a Child Repo, telling the agent and the Critic about every repo', async () => {
+      await server.legacy.setWorkspace(workspaceId, { taskPreMergeCritics: critics });
       const homeHead = git(fixture.home, 'rev-parse', 'HEAD');
+      const apiBase = git(fixture.children.api, 'rev-parse', 'HEAD');
       const id = await run(childCommit('services/api', 'feature.txt'));
       await waitState(server, id, 'done');
 
@@ -133,6 +135,21 @@ describe('direct-mode Tasks count work in Child Repos (#1048)', () => {
       expect(attempt.verifiedHeadOid).toBe(git(fixture.home, 'rev-parse', 'HEAD'));
       expect(git(fixture.home, 'rev-parse', 'HEAD')).toBe(homeHead);
       expect(git(fixture.children.api, 'log', '-1', '--format=%s')).toBe('child work');
+
+      const prompt = criticPrompts.join('\n');
+      expect(prompt).toContain('services/api');
+      expect(prompt).toContain('trunk');
+      expect(prompt).toContain(apiBase);
+      expect(prompt).toContain(git(fixture.children.api, 'rev-parse', 'HEAD'));
+      expect(prompt).toContain('- `services/web`: base branch `stable`, unchanged');
+      expect(prompt).not.toContain(git(fixture.children.web, 'rev-parse', 'HEAD'));
+      expect(prompt).not.toContain('Commit your work');
+      expect(await recordedPrompts(server, id, 'critic')).toEqual(criticPrompts);
+
+      const [agentPrompt] = await recordedPrompts(server, id, 'agent');
+      expect(agentPrompt).toContain('- `.` (the Home Repo): base branch `main`\n- `services/api`: base branch `trunk`\n- `services/cache`: base branch `cache-main`\n- `services/web`: base branch `stable`');
+      expect(agentPrompt).toContain('each is a separate git repository');
+      expect(agentPrompt).toContain('Commit your work in every repository you change');
     });
 
     it('fails with UNCOMMITTED_AFTER_AGENT when a Child Repo is left dirty and nudges are exhausted', async () => {
@@ -157,33 +174,6 @@ describe('direct-mode Tasks count work in Child Repos (#1048)', () => {
       const failed = body.steps.find((step: { outcome: string | null }) => step.outcome === 'fail');
       expect(failed.summary.startsWith(ONLY_THE_AGENT_COMMITS)).toBe(true);
       expect(failed.summary).toContain('services/api');
-    });
-
-    it('shows the Critic each changed repo with its base branch, base oid and candidate oid, and marks the rest unchanged', async () => {
-      await server.legacy.setWorkspace(workspaceId, { taskPreMergeCritics: critics });
-      const apiBase = git(fixture.children.api, 'rev-parse', 'HEAD');
-      const id = await run(childCommit('services/api', 'feature.txt'));
-      await waitState(server, id, 'done');
-
-      const prompt = criticPrompts.join('\n');
-      expect(prompt).toContain('services/api');
-      expect(prompt).toContain('trunk');
-      expect(prompt).toContain(apiBase);
-      expect(prompt).toContain(git(fixture.children.api, 'rev-parse', 'HEAD'));
-      expect(prompt).toContain('- `services/web`: base branch `stable`, unchanged');
-      expect(prompt).not.toContain(git(fixture.children.web, 'rev-parse', 'HEAD'));
-      expect(prompt).not.toContain('Commit your work');
-      expect(await recordedPrompts(server, id, 'critic')).toEqual(criticPrompts);
-    });
-
-    it('tells the agent every repo with its base branch and to commit in each one it changes, and records that text', async () => {
-      const id = await run(childCommit('services/api', 'feature.txt'));
-      await waitState(server, id, 'done');
-
-      const [prompt] = await recordedPrompts(server, id, 'agent');
-      expect(prompt).toContain('- `.` (the Home Repo): base branch `main`\n- `services/api`: base branch `trunk`\n- `services/cache`: base branch `cache-main`\n- `services/web`: base branch `stable`');
-      expect(prompt).toContain('each is a separate git repository');
-      expect(prompt).toContain('Commit your work in every repository you change');
     });
 
     it('sends the operator\'s edited text instead of the bundled entries', async () => {
@@ -217,7 +207,9 @@ describe('direct-mode Tasks count work in Child Repos (#1048)', () => {
         return { attempt, repos: summary.body.repos, files: files.body.files as { repo: string; path: string; additions: number; lines: { text: string }[] }[] };
       };
 
-      it('reports each repo with paths relative to it, and keeps same-path files apart', async () => {
+      it('reports, archives and exports each repo\'s diff, and keeps it when the live checkouts move on', async () => {
+        git(fixture.children.api, 'remote', 'add', 'origin', 'https://user:secret@example.com/team/api.git');
+        const apiBase = git(fixture.children.api, 'rev-parse', 'HEAD');
         const id = await run(commitInBoth);
         const task = await waitState(server, id, 'done');
         expect(task.repoDiffs).toEqual(bothChanged);
@@ -229,17 +221,33 @@ describe('direct-mode Tasks count work in Child Repos (#1048)', () => {
           { repo: 'services/api', path: 'README.md', additions: 2 },
         ]);
         expect(files[1]!.lines.map((line) => line.text)).toContain('api two');
-      });
 
-      it('keeps a finished Task\'s diff when the live checkouts move on', async () => {
-        const id = await run(commitInBoth);
-        await waitState(server, id, 'done');
+        const stored = (await server.app.ctx.tasks.get(id))!;
+        const attemptDir = join((await server.app.ctx.archive.existingDir(stored))!, 'attempts', '1');
+        const recorded = JSON.parse(readFileSync(join(attemptDir, 'repos.json'), 'utf8'));
+        const apiHead = git(fixture.children.api, 'rev-parse', 'HEAD');
+        expect(recorded[1]).toEqual({ path: 'services/api', baseBranch: 'trunk', baseOid: apiBase, headOid: apiHead, stat: '2\t0\tREADME.md', diff: expect.any(String) });
+        expect(recorded[2]).toMatchObject({ path: 'services/cache', stat: '', diff: null });
+        expect(readFileSync(join(attemptDir, recorded[0].diff), 'utf8')).toContain('+home');
+        expect(readFileSync(join(attemptDir, recorded[1].diff), 'utf8')).toContain('+api two');
+
+        const exports = mkdtempSync(join(tmpdir(), 'harmonic-child-export-'));
+        try {
+          await server.app.ctx.settingsStore.updateGlobal({ export: { enabled: true, directory: { path: exports } } });
+          const outcomes = await server.app.ctx.exporter.run(stored, 'done');
+          const tarball = outcomes![0]!.file!;
+          const entry = (name: string) => execFileSync('tar', ['-xzOf', tarball, name], { encoding: 'utf8' });
+          expect(entry(`attempts/1/${recorded[1].diff}`)).toContain('+api two');
+          expect(JSON.parse(entry('manifest.json')).git.repos[1]).toEqual({ path: 'services/api', remoteUrl: 'https://example.com/team/api.git', baseBranch: 'trunk', startCommit: apiBase, endCommit: apiHead });
+        } finally {
+          rmSync(exports, { recursive: true, force: true });
+        }
+
         writeFileSync(join(fixture.children.api, 'README.md'), 'someone else\n');
         git(fixture.children.api, 'commit', '-qam', 'later work');
-
-        const { repos, files } = await diffOf(id);
-        expect(repos).toEqual(bothChanged);
-        expect(files[1]!.additions).toBe(2);
+        const later = await diffOf(id);
+        expect(later.repos).toEqual(bothChanged);
+        expect(later.files[1]!.additions).toBe(2);
       });
 
       it('shows uncommitted work in a Child Repo while the Task runs', async () => {
@@ -273,34 +281,6 @@ describe('direct-mode Tasks count work in Child Repos (#1048)', () => {
         const task = await waitState(server, id, 'done');
         expect(task.repoDiffs[2]).toEqual({ path: 'services/cache', baseBranch: 'cache-main', stat: '1\t0\tfirst.txt' });
         expect((await diffOf(id)).files.map((file) => file.path)).toEqual(['first.txt']);
-      });
-
-      it('archives each repo\'s revisions and diff, and exports them', async () => {
-        git(fixture.children.api, 'remote', 'add', 'origin', 'https://user:secret@example.com/team/api.git');
-        const apiBase = git(fixture.children.api, 'rev-parse', 'HEAD');
-        const id = await run(commitInBoth);
-        await waitState(server, id, 'done');
-
-        const task = (await server.app.ctx.tasks.get(id))!;
-        const attemptDir = join((await server.app.ctx.archive.existingDir(task))!, 'attempts', '1');
-        const recorded = JSON.parse(readFileSync(join(attemptDir, 'repos.json'), 'utf8'));
-        const apiHead = git(fixture.children.api, 'rev-parse', 'HEAD');
-        expect(recorded[1]).toEqual({ path: 'services/api', baseBranch: 'trunk', baseOid: apiBase, headOid: apiHead, stat: '2\t0\tREADME.md', diff: expect.any(String) });
-        expect(recorded[2]).toMatchObject({ path: 'services/cache', stat: '', diff: null });
-        expect(readFileSync(join(attemptDir, recorded[0].diff), 'utf8')).toContain('+home');
-        expect(readFileSync(join(attemptDir, recorded[1].diff), 'utf8')).toContain('+api two');
-
-        const exports = mkdtempSync(join(tmpdir(), 'harmonic-child-export-'));
-        try {
-          await server.app.ctx.settingsStore.updateGlobal({ export: { enabled: true, directory: { path: exports } } });
-          const outcomes = await server.app.ctx.exporter.run(task, 'done');
-          const tarball = outcomes![0]!.file!;
-          const entry = (name: string) => execFileSync('tar', ['-xzOf', tarball, name], { encoding: 'utf8' });
-          expect(entry(`attempts/1/${recorded[1].diff}`)).toContain('+api two');
-          expect(JSON.parse(entry('manifest.json')).git.repos[1]).toEqual({ path: 'services/api', remoteUrl: 'https://example.com/team/api.git', baseBranch: 'trunk', startCommit: apiBase, endCommit: apiHead });
-        } finally {
-          rmSync(exports, { recursive: true, force: true });
-        }
       });
     });
   });

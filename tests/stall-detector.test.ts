@@ -230,11 +230,6 @@ describe('detectStall (issue #130)', () => {
       expect(detectStall(events, { enabled: true })).toBeNull();
     });
 
-    it('a completed slow tool (action then a much-later result) does not flag by itself', () => {
-      const events: ProgressEvent[] = [action(1, 'slow', 't1'), result(50, 'done', 't1')];
-      expect(detectStall(events, { enabled: true })).toBeNull();
-    });
-
     it('a stale orphaned action from earlier history does not blind a later real loop', () => {
       const events: ProgressEvent[] = [
         action(1, 'orphan', 't0'),

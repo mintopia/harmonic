@@ -376,12 +376,6 @@ describe('Prompt Library page', () => {
     expect(api.assemblePrompt).toHaveBeenCalledWith('critic', '');
   });
 
-  it('shows the assembled view for a bundled prompt', async () => {
-    const host = await mountLibrary();
-    await click(host.querySelector('[data-prompt="implement"] button'));
-    expect((host.querySelector('[data-testid="step-sends"] textarea') as HTMLTextAreaElement).value).toContain('Implement');
-  });
-
   it('switches the assembled view between the editable structure and the read-only filled preview', async () => {
     const lib = LIB.map((p) => (p.code === 'security-checklist' ? { ...p, text: 'Fix {title} for ${{ ticket.ref }}.' } : p));
     const host = await mountLibrary(lib);

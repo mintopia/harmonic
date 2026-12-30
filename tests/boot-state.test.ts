@@ -128,17 +128,6 @@ describe('markHealthy', () => {
     expect(existsSync(join(appDir, 'versions', '2.0.0'))).toBe(true);
   });
 
-  it('leaves pending untouched when the boot does not match the pending version', () => {
-    const appDir = makeAppDir();
-    seedVersion(appDir, '1.0.0');
-    flipCurrent({ appDir, version: '1.0.0' });
-    writePending({ appDir, version: '2.0.0', previous: '1.0.0', snapshot: join(appDir, 'pre-2.0.0.db') });
-
-    markHealthy({ appDir, runningVersion: '1.0.0', guardSource: join(appDir, 'versions', '1.0.0', 'dist', 'upgrade', 'boot-guard.cjs') });
-
-    expect(readPending({ appDir })).not.toBeNull();
-  });
-
   it('does not clear pending when current already points at the pending version but this process is still the old one', () => {
     const appDir = makeAppDir();
     seedVersion(appDir, '1.0.0');

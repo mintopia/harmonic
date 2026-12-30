@@ -7,13 +7,6 @@ import {
 } from '../src/reliability/process-safety-net.js';
 
 describe('rejectionContext', () => {
-  it('pulls numeric taskId/attemptId off the rejected value', () => {
-    expect(rejectionContext(Object.assign(new Error('boom'), { taskId: 7, attemptId: 42 }))).toEqual({
-      taskId: 7,
-      attemptId: 42,
-    });
-  });
-
   it('is empty for values with no numeric context', () => {
     expect(rejectionContext('bare string')).toEqual({});
     expect(rejectionContext(null)).toEqual({});

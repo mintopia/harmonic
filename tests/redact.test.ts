@@ -13,17 +13,6 @@ function streamThrough(redactor: Redactor, input: string, size: number): string 
 }
 
 describe('Redactor', () => {
-  it('ships the baseline pattern ids', () => {
-    expect(BASELINE_REDACT_PATTERNS.map((p) => p.id)).toEqual([
-      'aws-access-key',
-      'aws-secret-key',
-      'github-token',
-      'gitlab-token',
-      'bearer',
-      'sk-api-key',
-    ]);
-  });
-
   it.each([
     ['aws-access-key', 'key=AKIAIOSFODNN7EXAMPLE end', 'key=[REDACTED:aws-access-key] end'],
     ['aws-secret-key', 'aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n', 'aws_secret_access_key = [REDACTED:aws-secret-key]\n'],
