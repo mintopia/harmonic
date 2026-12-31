@@ -11,7 +11,15 @@ import { installVersion } from '../src/upgrade/version-install.js';
 import { createTempDirTracker, packFixtureTarball } from './helpers/upgrade-fixture.js';
 
 const execFileAsync = promisify(execFile);
-const run = (command: string, args: readonly string[]) => execFileAsync(command, [...args]);
+/** Bounded below the test timeout, so a stuck command is named in the failure. */
+const run = async (command: string, args: readonly string[]) => {
+  try {
+    return await execFileAsync(command, [...args], { timeout: 45_000 });
+  } catch (error) {
+    if ((error as { killed?: boolean }).killed) throw new Error(`timed out after 45s: ${command} ${args.join(' ')}`, { cause: error });
+    throw error;
+  }
+};
 
 const rescueScriptSource = readFileSync(fileURLToPath(new URL('../scripts/postinstall-rescue.cjs', import.meta.url)), 'utf8');
 const rescueFixtureFiles = { 'scripts/postinstall-rescue.cjs': rescueScriptSource };
@@ -51,7 +59,7 @@ describe('postinstall-rescue.cjs (real npm install)', () => {
 
     const { stdout } = await execFileAsync(process.execPath, [join(appDir, 'current', 'dist', 'cli.js')]);
     expect(stdout).toContain('fixture-cli');
-  }, 30_000);
+  });
 
   it('does not act on a plain, non-matching --prefix install', async () => {
     const version = '0.0.0-rescue-noop.1';
@@ -63,7 +71,7 @@ describe('postinstall-rescue.cjs (real npm install)', () => {
     const nestedDist = join(otherDir, 'node_modules', '@mintopia', 'harmonic', 'dist');
     expect(existsSync(nestedDist)).toBe(true);
     expect(lstatSync(nestedDist).isSymbolicLink()).toBe(false);
-  }, 30_000);
+  });
 
   it('recognizes a rescued layout as a valid install: installVersion is a no-op and never deletes the nested tree', async () => {
     const version = '0.0.0-rescue-idempotent.1';
@@ -108,7 +116,7 @@ describe('postinstall-rescue.cjs (real npm install)', () => {
     expect(rmCalled).toBe(false);
     expect(runCalls).toEqual([]);
     expect(existsSync(nestedCliPath)).toBe(true);
-  }, 30_000);
+  });
 
   it('replaces a broken nested layout that was never rescued (e.g. npm ignore-scripts=true), even when app/current points at it', async () => {
     const version = '0.0.0-rescue-recover.1';
@@ -149,7 +157,7 @@ describe('postinstall-rescue.cjs (real npm install)', () => {
     expect(lstatSync(join(versionDir, 'dist')).isSymbolicLink()).toBe(false);
     const { stdout } = await execFileAsync(process.execPath, [join(versionDir, 'dist', 'cli.js')]);
     expect(stdout).toContain('fixture-cli');
-  }, 30_000);
+  });
 
   it('does not act on the new installVersion staging install: versions/<v>/dist stays a real directory', async () => {
     const version = '0.0.0-rescue-noop.2';
@@ -161,7 +169,7 @@ describe('postinstall-rescue.cjs (real npm install)', () => {
     const distPath = join(dataDir, 'app', 'versions', version, 'dist');
     expect(existsSync(join(distPath, 'cli.js'))).toBe(true);
     expect(lstatSync(distPath).isSymbolicLink()).toBe(false);
-  }, 30_000);
+  });
 });
 
 describe('readManagedInstalledVersion on a rescued layout (real filesystem)', () => {
@@ -184,5 +192,5 @@ describe('readManagedInstalledVersion on a rescued layout (real filesystem)', ()
 
     const previous = readManagedInstalledVersion({ dataDir, readlink: readlinkSync, fileExists: existsSync });
     expect(previous).toBe(version);
-  }, 30_000);
+  });
 });

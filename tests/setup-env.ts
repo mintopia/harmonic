@@ -2,6 +2,11 @@
 // or mutates the shared code-index store.
 process.env.HARMONIC_CODE_INDEX_CLI = 'harmonic-test-no-code-index-cli';
 
+// Real npm installs in tests use local fixtures; these calls would tie them to the registry's health.
+process.env.npm_config_audit = 'false';
+process.env.npm_config_fund = 'false';
+process.env.npm_config_update_notifier = 'false';
+
 // Node 22+ ships a global `localStorage` that stays undefined without
 // --localstorage-file, and it shadows the one jsdom would otherwise install.
 // In browser-like (jsdom) test envs, provide a working in-memory Storage.
