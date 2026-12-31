@@ -23,6 +23,17 @@ accrues on `develop`. To ship what's on `develop`:
    Only touch it if the PR is left open (a conflict, or auto-merge is off) —
    then merge it yourself.
 
+## Releasing only some fixes
+
+Promoting `develop` ships everything on it. When `develop` holds work that is
+not ready to release, confirm the scope with the maintainer first, then:
+
+1. Branch from `main` and `git cherry-pick -x` only the wanted fixes.
+2. Open a PR into `main`, merge it with a merge commit, and continue from step 2
+   of "Cutting a release".
+3. Expect the `back-merge` job to conflict where `develop` has moved on. Resolve
+   it on a branch from `develop` and merge that by PR.
+
 ## Harness image
 
 Each release also pushes `ghcr.io/mintopia/harmonic-harnesses:<version>`
@@ -50,6 +61,10 @@ installs do not pick up prereleases or a new major.
   sit stale — a merged `feat` on `develop` won't raise the proposed version from
   patch to minor until you promote. Don't trust the release PR's number until
   after a fresh promotion.
+- **Check the changelog on the release PR.** release-please walks `main` by
+  commit date and stops at the last release commit, so commits older than that
+  release but only now promoted are left out. Add the missing entries to both
+  `CHANGELOG.md` on the release branch and the PR body before merging.
 - **`main` can't be fast-forwarded.** Each promotion lands a merge commit that
   `main` keeps and `develop` never sees, so `main` diverges — promote by PR,
   never `git push origin develop:main`. The `back-merge` job repairs the
