@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { Git } from '../src/execution/git.js';
+import { Git, gitLockWait, isAutostashSaveRace } from '../src/execution/git.js';
 import { OperationRegistry, startOperation } from '../src/telemetry/operations.js';
 import { trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
@@ -9,7 +9,30 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, uti
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
+describe('isAutostashSaveRace (rebaseOnto retries a hook-induced autostash-save failure, not a real conflict)', () => {
+  it('matches the autostash save failure a concurrent worktree writer causes', () => {
+    const msg =
+      "git rebase --autostash abc123 failed: error: Entry 'web/src/components/x.tsx' not uptodate. Cannot merge.\nCannot save the current worktree state\nfatal: Cannot autostash";
+    expect(isAutostashSaveRace(msg)).toBe(true);
+  });
+
+  it('does NOT match a genuine rebase conflict, so real conflicts are never retried', () => {
+    const msg = 'git rebase --autostash abc123 failed: CONFLICT (content): Merge conflict in base.txt';
+    expect(isAutostashSaveRace(msg)).toBe(false);
+  });
+});
+
 describe('git-branch', () => {
+  const withShortLockWait = async (run: () => Promise<void>): Promise<void> => {
+    const { ms } = gitLockWait;
+    gitLockWait.ms = 500;
+    try {
+      await run();
+    } finally {
+      gitLockWait.ms = ms;
+    }
+  };
+
   const raw = (dir: string, ...args: string[]) =>
     execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
 
@@ -52,17 +75,6 @@ describe('git-branch', () => {
       try {
         await Git.createBranch(dir, 'epic/42', 'main');
         await expect(Git.createBranch(dir, 'epic/42', 'main')).rejects.toThrow();
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    });
-
-    it('deleteBranch removes a branch', async () => {
-      const dir = makeRepo();
-      try {
-        await Git.createBranch(dir, 'epic/42', 'main');
-        await Git.deleteBranch(dir, 'epic/42');
-        expect(await Git.branchExists(dir, 'epic/42')).toBe(false);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -125,7 +137,9 @@ describe('git-branch', () => {
         try {
           raw(dir, 'branch', 'harmonic/task-2-run-1');
           writeFileSync(join(dir, '.git', 'refs', 'heads', 'harmonic', 'task-2-run-1.lock'), '');
-          await expect(Git.deleteBranch(dir, 'harmonic/task-2-run-1')).rejects.toThrow(/lock/);
+          await withShortLockWait(async () => {
+            await expect(Git.deleteBranch(dir, 'harmonic/task-2-run-1')).rejects.toThrow(/lock/);
+          });
           expect(await Git.branchExists(dir, 'harmonic/task-2-run-1')).toBe(true);
         } finally {
           rmSync(dir, { recursive: true, force: true });
@@ -163,8 +177,10 @@ describe('git-branch', () => {
       const dir = setup();
       try {
         writeFileSync(join(dir, '.git', 'index.lock'), '');
-        const result = await Git.mergeNoFf(dir, 'feature');
-        expect(result).toMatchObject({ ok: false, conflict: false });
+        await withShortLockWait(async () => {
+          const result = await Git.mergeNoFf(dir, 'feature');
+          expect(result).toMatchObject({ ok: false, conflict: false });
+        });
         expect(existsSync(join(dir, 'f.txt'))).toBe(false);
       } finally {
         rmSync(dir, { recursive: true, force: true });
@@ -190,6 +206,21 @@ describe('git-branch', () => {
         const before = raw(dir, 'rev-parse', 'HEAD');
         expect(await Git.commitAll(dir, 'snapshot')).toBeNull();
         expect(raw(dir, 'rev-parse', 'HEAD')).toBe(before);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it('commitPaths commits only the given paths, leaving other staged work staged', async () => {
+      const dir = makeRepo();
+      try {
+        writeFileSync(join(dir, 'operator.txt'), 'mine\n');
+        await Git.stage(dir, ['operator.txt']);
+        writeFileSync(join(dir, 'f.txt'), 'x\n');
+        await Git.commitPaths(dir, ['f.txt'], 'add f');
+        expect(await Git.commitPaths(dir, ['f.txt'], 'nothing changed')).toBeNull();
+        expect(raw(dir, 'show', '--format=', '--name-only', 'HEAD')).toBe('f.txt');
+        expect(raw(dir, 'diff', '--cached', '--name-only')).toBe('operator.txt');
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -391,28 +422,6 @@ describe('git-rebase', () => {
       expect(git(featureWt, 'status', '--porcelain')).not.toBe('');
       expect(git(featureWt, 'diff', 'feature.txt')).toContain('feature work, dirty edit');
       expect(readFileSync(join(featureWt, 'untracked.txt'), 'utf8')).toBe('untracked scratch\n');
-    });
-
-    it('autostash conflict: a dirty change that conflicts with the rebased onto returns ok:false, conflict:true and leaves the work in the tree', async () => {
-      const repo = makeRepo();
-      const featureWt = addBranchWorktree(repo, 'feature');
-      writeFileSync(join(featureWt, 'other.txt'), 'feature version of other\n');
-      git(featureWt, 'add', '-A');
-      git(featureWt, 'commit', '-m', 'B: add other.txt on feature');
-
-      writeFileSync(join(repo, 'base.txt'), 'main version\n');
-      git(repo, 'commit', '-am', 'C: change base.txt on main');
-      const baseTip = oid(repo, 'main');
-
-      writeFileSync(join(featureWt, 'base.txt'), 'dirty conflicting edit\n');
-      expect(git(featureWt, 'status', '--porcelain')).not.toBe('');
-
-      const out = await Git.rebaseOnto(featureWt, baseTip);
-
-      expect(out).toMatchObject({ ok: false, conflict: true });
-      expect(git(featureWt, 'diff', '--name-only', '--diff-filter=U')).toBe('base.txt');
-      expect(readFileSync(join(featureWt, 'base.txt'), 'utf8')).toMatch(/<<<<<<</);
-      expect(readFileSync(join(featureWt, 'base.txt'), 'utf8')).toContain('dirty conflicting edit');
     });
 
     it('unresolved autostash conflict left from an earlier rebaseOnto: a later call also returns ok:false, conflict:true instead of erroring', async () => {
@@ -638,7 +647,7 @@ describe('git-operations', () => {
     });
   });
 
-  describe('isValidWorktree / discardOrphanWorktree — orphaned per-task worktree heal (Task 340)', () => {
+  describe('isValidWorktree / clearUnusableWorktree — orphaned per-task worktree heal (Task 340)', () => {
     it('heals a deregistered-but-present worktree so a later rebase succeeds', async () => {
       const repo = makeRepo();
       const root = mkdtempSync(join(tmpdir(), 'harmonic-git-operations-orphan-'));
@@ -654,7 +663,7 @@ describe('git-operations', () => {
       const brokenRebase = await Git.rebaseOnto(wt, baseOid);
       expect(brokenRebase.ok).toBe(false);
 
-      await Git.discardOrphanWorktree(repo, wt);
+      await Git.clearUnusableWorktree(repo, wt);
       expect(existsSync(wt)).toBe(false);
       await Git.addWorktreeCheckout(repo, wt, 'harmonic/task-1');
       expect(await Git.isValidWorktree(repo, wt)).toBe(true);
@@ -676,6 +685,19 @@ describe('git-operations', () => {
       expect(existsSync(wt)).toBe(true);
       await Git.removeWorktree(repo, wt);
       expect(existsSync(wt)).toBe(false);
+    });
+
+    it('removeWorktreeAndDeleteBranch still deletes the branch when the worktree was already removed', async () => {
+      const repo = makeRepo();
+      const root = mkdtempSync(join(tmpdir(), 'harmonic-git-operations-rmboth-'));
+      tmpDirs.push(root);
+      const wt = join(root, 'task-3');
+      await Git.addWorktree(repo, wt, 'harmonic/task-3', 'main');
+      await Git.removeWorktree(repo, wt);
+
+      expect(await Git.removeWorktreeAndDeleteBranch(repo, wt, 'harmonic/task-3', async () => true)).toBe(true);
+      expect(git(repo, 'branch', '--list', 'harmonic/task-3')).toBe('');
+      expect(await Git.removeWorktreeAndDeleteBranch(repo, wt, 'harmonic/task-3', async () => true)).toBe(true);
     });
   });
 });

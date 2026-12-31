@@ -62,6 +62,11 @@ tickets with children. Missing structure degrades to per-task behaviour.
   a repo that may declare no tracker. The obsolete tracker-config and
   orphan-Workspace boot backfill has been removed; startup does not migrate
   `settings.config` or assign unscoped rows to the oldest Workspace.
+  Amendment (#976): schema-sync does attach a pre-Workspace Task
+  (`workspace_id` NULL) to the Workspace whose `working_dir` equals its own,
+  creating that Workspace if absent, because the API requires a Workspace on
+  every Task. A row whose attach would break `(workspace_id, tracker_ref)`
+  uniqueness stays unscoped and `GET /tasks` skips it with a logged warning.
 - The **Resolved Tracker** (which tracker a repo declares, or why resolution
   failed) is derived in-memory in the poller manager and merged into API
   responses at serialize time — never a persisted column. Resolution is a
@@ -178,6 +183,22 @@ resolution clause above. See ADR-0046.
 - Opening a PR is a Code Repository operation, not a tracker operation.
 - Tracker refs are opaque tracker-scoped strings; capability gating reads the
   kind's declared capability set rather than optional methods.
+
+## Amendment (2026-12-30): an integrated Epic closes its local-markdown spec
+
+Status: accepted. Extends the 2026-09-05 amendment from tickets to Epics (#1071).
+
+- When an Epic that comes from a local-markdown `spec.md` integrates, Harmonic
+  writes `**Status:** closed` to that file, as it closes the issue behind an
+  Epic on GitHub.
+- A spec's state is read from its `**Status:**` field alone; ticked checkboxes
+  do not close it.
+- The edit is committed to the base branch of the Home Repo under the
+  base-checkout lock. The commit holds only the tracker file, never other
+  staged work. An Epic whose Members changed only Child Repos therefore still
+  adds one commit to the Home Repo.
+- Rejected: treating a Map as not closable. It silences the error but leaves
+  the spec open after its Epic is integrated.
 
 ## Absorbed at the reset
 

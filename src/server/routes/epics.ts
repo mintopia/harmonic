@@ -3,13 +3,16 @@ import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
 import type { AppContext } from '../app.js';
 import { DomainError } from '../../domain/errors.js';
-import { attemptUsageSchema, costSchema, errorResponse, trackerRefParam } from '../schemas.js';
+import { attemptUsageSchema, costSchema, errorResponse, stepRunSchema, trackerRefParam } from '../schemas.js';
 import { listResponse, paginate, paginationQuerySchema } from '../pagination.js';
 import type { Epic } from '../../domain/epic-view.js';
 import { diffFilesResponseSchema } from './diff.js';
 import { parseUnifiedDiff } from '../../domain/unified-diff.js';
 import { epicAttemptTimelineToApi } from '../serialize.js';
+import { resolveEpicWorkflow } from '../../domain/workflow-assignment.js';
 import { ATTEMPT_STATES } from '../../db/schema.js';
+import { WorkflowStepRunStore } from '../../domain/workflow-step-runs.js';
+import { workflowStepsResponse, workflowStepsResponseSchema } from '../workflow-steps-response.js';
 
 /** Path params for a whole-Epic action: the owning Workspace and the Epic's tracker ref. */
 const epicParamsSchema = z.object({
@@ -67,6 +70,7 @@ const epicIntegrateStateSchema = z
   .object({
     inFlight: z.boolean(),
     held: z.string().nullable().meta({ example: 'already escalated for this member state; awaiting operator or a state change' }),
+    resolving: z.string().nullable().meta({ example: 'Conflict resolution in progress: an agent is merging develop into epic/5. Integration waits until it finishes.' }),
     phase: z
       .object({ phase: z.enum(['verifying', 'merging']), sinceMs: z.number().int() })
       .nullable()
@@ -74,29 +78,35 @@ const epicIntegrateStateSchema = z
   })
   .meta({ id: 'EpicIntegrateState' });
 
+const repoField = {
+  repo: z.string().optional().meta({ description: "Repo the step ran in: '.' for the Home Repo, else the Child Repo path. Absent means the Home Repo.", example: 'services/api' }),
+};
+
 const mergeStepSchema = z
   .discriminatedUnion('step', [
-    z.object({ step: z.literal('started'), baseBranch: z.string(), taskBranch: z.string() }),
-    z.object({ step: z.literal('conflict'), paths: z.array(z.string()) }),
-    z.object({ step: z.literal('resolve-turn'), turn: z.number().int(), unmergedCount: z.number().int() }),
-    z.object({ step: z.literal('post-check-skipped'), mergeOid: z.string() }),
-    z.object({ step: z.literal('post-check-passed'), mergeOid: z.string() }),
-    z.object({ step: z.literal('reverted'), mergeOid: z.string(), revertOid: z.string() }),
-    z.object({ step: z.literal('merged'), mergeOid: z.string() }),
-    z.object({ step: z.literal('checkout-synced'), mergeOid: z.string(), mergedPaths: z.array(z.string()), keptPaths: z.array(z.string()), error: z.string().optional() }),
-    z.object({ step: z.literal('retired'), branch: z.string(), baseBranch: z.string() }),
-    z.object({ step: z.literal('completed-in-place'), baseBranch: z.string(), leftBranch: z.string().optional() }),
-    z.object({ step: z.literal('reconciled'), fromBase: z.string(), toBase: z.string(), mergeOid: z.string() }),
-    z.object({ step: z.literal('rebuilding'), fromBase: z.string(), toBase: z.string(), paths: z.array(z.string()) }),
-    z.object({ step: z.literal('escalated'), reason: z.enum(['conflict', 'post-merge-red', 'write-failed', 'target-advanced']), message: z.string() }),
+    z.object({ step: z.literal('started'), baseBranch: z.string(), taskBranch: z.string(), ...repoField }),
+    z.object({ step: z.literal('conflict'), paths: z.array(z.string()), ...repoField }),
+    z.object({ step: z.literal('resolve-turn'), turn: z.number().int(), unmergedCount: z.number().int(), ...repoField }),
+    z.object({ step: z.literal('post-check-skipped'), mergeOid: z.string(), ...repoField }),
+    z.object({ step: z.literal('post-check-passed'), mergeOid: z.string(), ...repoField }),
+    z.object({ step: z.literal('reverted'), mergeOid: z.string(), revertOid: z.string(), ...repoField }),
+    z.object({ step: z.literal('merged'), mergeOid: z.string(), ...repoField }),
+    z.object({ step: z.literal('checkout-synced'), mergeOid: z.string(), mergedPaths: z.array(z.string()), keptPaths: z.array(z.string()), error: z.string().optional(), ...repoField }),
+    z.object({ step: z.literal('retired'), branch: z.string(), baseBranch: z.string(), ...repoField }),
+    z.object({ step: z.literal('completed-in-place'), baseBranch: z.string(), leftBranch: z.string().optional(), ...repoField }),
+    z.object({ step: z.literal('reconciled'), fromBase: z.string(), toBase: z.string(), mergeOid: z.string(), ...repoField }),
+    z.object({ step: z.literal('rebuilding'), fromBase: z.string(), toBase: z.string(), paths: z.array(z.string()), ...repoField }),
+    z.object({ step: z.literal('escalated'), reason: z.enum(['conflict', 'post-merge-red', 'write-failed', 'target-advanced']), message: z.string(), ...repoField }),
   ])
   .meta({ id: 'MergeStepEvent' });
 
 const epicTimelineStepSchema = z
   .discriminatedUnion('step', [
     ...mergeStepSchema.options,
-    z.object({ step: z.literal('branch-created'), branch: z.string(), fromBranch: z.string(), oid: z.string() }),
-    z.object({ step: z.literal('branch-create-failed'), branch: z.string(), fromBranch: z.string(), error: z.string() }),
+    z.object({ step: z.literal('branch-created'), branch: z.string(), fromBranch: z.string(), oid: z.string(), ...repoField }),
+    z.object({ step: z.literal('branch-create-failed'), branch: z.string(), fromBranch: z.string(), error: z.string(), ...repoField }),
+    z.object({ step: z.literal('branch-published'), branch: z.string(), remote: z.string(), oid: z.string(), ...repoField }),
+    z.object({ step: z.literal('branch-unpublished'), branch: z.string(), remote: z.string(), ...repoField }),
     z.object({ step: z.literal('export-built'), disposition: z.string(), name: z.string(), bytes: z.number().int(), partial: z.boolean() }),
     z.object({ step: z.literal('export-delivered'), destination: z.enum(['directory', 's3']), file: z.string(), retry: z.number().int() }),
     z.object({ step: z.literal('export-failed'), destination: z.enum(['directory', 's3']), error: z.string(), retry: z.number().int(), nextRetryAt: z.string().nullable() }),
@@ -139,23 +149,13 @@ const epicSchema = z
   })
   .meta({ id: 'Epic' });
 
-const epicsListResponseSchema = listResponse('epics', epicSchema);
+const epicDetailSchema = epicSchema
+  .extend({
+    workflow: z.object({ name: z.string().meta({ example: 'epic' }), version: z.number().int().meta({ example: 1 }), chosen: z.enum(['workspace', 'global']) }).nullable().describe('The Epic workflow this Epic runs and which setting chose it; null when the library no longer holds it.'),
+  })
+  .meta({ id: 'EpicDetail' });
 
-const verificationAttemptSchema = z.object({
-  id: z.number().int(),
-  attemptId: z.number().int(),
-  seq: z.number().int(),
-  ts: z.number().int(),
-  mechanism: z.enum(['critic', 'command']),
-  inputOid: z.string(),
-  verdict: z.enum(['pass', 'fail', 'inconclusive']),
-  summary: z.string(),
-  output: z.string(),
-  promptLocator: z.string().nullable(),
-  harness: z.string().nullable(),
-  hasTranscript: z.boolean(),
-  outputTruncated: z.boolean(),
-});
+const epicsListResponseSchema = listResponse('epics', epicSchema);
 
 const epicAttemptSchema = z
   .object({
@@ -169,19 +169,7 @@ const epicAttemptSchema = z
     contextTokens: z.number().nullable(),
     startedAt: z.number().int(),
     endedAt: z.number().int().nullable(),
-    steps: z.array(z.object({
-      id: z.number().int(),
-      attemptId: z.number().int(),
-      type: z.enum(['rebase', 'implementation', 'verification', 'review']),
-      position: z.number().int(),
-      state: z.enum(['pending', 'running', 'passed', 'failed', 'skipped', 'cancelled']),
-      command: z.string().nullable(),
-      verdict: z.string().nullable(),
-      logLocator: z.string().nullable(),
-      startedAt: z.number().int().nullable(),
-      endedAt: z.number().int().nullable(),
-    })),
-    verificationAttempts: z.array(verificationAttemptSchema),
+    stepRuns: z.array(stepRunSchema),
     resolverPrompts: z.array(z.object({
       kind: z.enum(['merge-conflict', 'verification', 'refresh']),
       locator: z.string(),
@@ -256,7 +244,7 @@ export async function epicRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
         security: [{ bearerAuth: [] }, { sessionCookie: [] }],
         params: epicParamsSchema,
         response: {
-          200: epicSchema.describe('The derived Epic.'),
+          200: epicDetailSchema.describe('The derived Epic with its resolved Epic workflow.'),
           404: errorResponse('No Workspace has that id, or its last scan derives no Epic with that ref.'),
         },
       },
@@ -267,7 +255,10 @@ export async function epicRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
       if (!epic) {
         throw new DomainError('not_found', `no Epic ${req.params.epicRef} derived for workspace ${req.params.workspaceId}`);
       }
-      return epicToApi(epic);
+      const workspace = await ctx.workspaces.get(req.params.workspaceId);
+      const assignment = resolveEpicWorkflow(workspace, ctx.settingsStore.getGlobal(), (name) => ctx.workflows.list().some((w) => w.name === name && w.subject === 'epic'));
+      const entry = ctx.workflows.list().find((w) => w.name === assignment.name);
+      return { ...epicToApi(epic), workflow: entry ? { name: entry.name, version: entry.version, chosen: assignment.chosen } : null };
     },
   );
 
@@ -288,6 +279,31 @@ export async function epicRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
     async (req) => {
       await ctx.workspaces.assertExists(req.params.workspaceId);
       return epicAttemptTimelineToApi(ctx, { workspaceId: req.params.workspaceId, epicRef: req.params.epicRef });
+    },
+  );
+
+  app.get(
+    '/workspaces/:workspaceId/epics/:epicRef/workflow-steps',
+    {
+      schema: {
+        tags: ['Epics'],
+        description: "The Epic workflow pinned on this Epic and every step the engine has executed on it, in execution order. `workflowChosen` is `workspace` or `global`, whichever Epic workflow setting the Epic's workflow resolves from.",
+        security: [{ bearerAuth: [] }, { sessionCookie: [] }],
+        params: epicParamsSchema,
+        response: {
+          200: workflowStepsResponseSchema.describe('The workflow pin and its executed steps; `steps` is empty for an Epic that has not run on the engine.'),
+          404: errorResponse('No Workspace has that id.'),
+        },
+      },
+    },
+    async (req) => {
+      const { workspaceId, epicRef } = req.params;
+      await ctx.workspaces.assertExists(workspaceId);
+      const workflowRef = await ctx.tasks.epicWorkflowRef(workspaceId, epicRef);
+      const rows = await new WorkflowStepRunStore(ctx.asyncDb).listForOwner({ workspaceId, epicRef });
+      const workspace = await ctx.workspaces.get(workspaceId);
+      const assignment = resolveEpicWorkflow(workspace, ctx.settingsStore.getGlobal(), (name) => ctx.workflows.list().some((w) => w.name === name && w.subject === 'epic'));
+      return await workflowStepsResponse(ctx.workflows, { workflowRef, workflowChosen: workflowRef === null ? null : assignment.chosen, rows });
     },
   );
 
@@ -336,14 +352,14 @@ export async function epicRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
         response: {
           200: epicIntegrateOutcomeSchema.describe('The outcome of retrying the Epic and requeuing it with operator guidance.'),
           404: errorResponse('No Workspace has that id.'),
-          409: errorResponse('The Epic is not escalated or has no active whole-Epic coordinator.'),
+          409: errorResponse('The Epic is not escalated (its hold is not yet recorded, or it completes in place) or has no active whole-Epic coordinator.'),
         },
       },
     },
     async (req) => {
       await ctx.workspaces.assertExists(req.params.workspaceId);
       const outcome = await ctx.trackerManager.retryEpic(req.params.workspaceId, req.params.epicRef, req.body.guidance, req.body.continuation);
-      if (!outcome) throw new DomainError('conflict', `Epic ${req.params.epicRef} is not escalated`);
+      if (!outcome) throw new DomainError('conflict', `Epic ${req.params.epicRef} is not escalated (no operator hold to retry, or it completes in place)`);
       return outcome;
     },
   );

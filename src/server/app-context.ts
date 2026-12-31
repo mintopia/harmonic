@@ -1,3 +1,4 @@
+import type { WorktreeServices } from './app-worktrees.js';
 import type { FireAndForget } from '../error-handling.js';
 import type { FastifyInstance } from 'fastify';
 import type { AppConfig, DeepPartial } from '../config.js';
@@ -15,7 +16,6 @@ import { SessionStore } from '../domain/sessions.js';
 import { WorktreeReconciler } from '../domain/worktree-reconciler.js';
 import { WorktreeInventory } from '../domain/worktree-inventory.js';
 import { GuardrailEventStore } from '../domain/guardrail-events.js';
-import { VerificationAttemptStore } from '../domain/verification-attempts.js';
 import { Runner } from '../execution/runner.js';
 import { ConversationDriver } from '../execution/conversation-driver.js';
 import { AutoRunner } from '../execution/auto-runner.js';
@@ -26,7 +26,12 @@ import { Scheduler, type ScheduledJobRegistration } from '../scheduler/scheduler
 import { TrackerPollerManager } from '../tracker/manager.js';
 import type { EpicService } from '../tracker/epic-service.js';
 import { ChannelService } from '../notifications/channels.js';
+import type { PromptLibrary } from '../domain/prompt-library-store.js';
+import type { WorkflowLibrary } from '../domain/workflow-library-store.js';
 import { SecretService } from '../secrets/secret-service.js';
+import type { ExecutionTargetService } from '../execution/execution-targets.js';
+import type { KubernetesClientFactory } from '../execution/kubernetes-client.js';
+import type { PodApiFactory } from '../execution/kubernetes-pods.js';
 import { NotificationStore } from '../notifications/notification-store.js';
 import { Notifier } from '../notifications/notifier.js';
 import type { TaskArchive } from '../archive/task-archive.js';
@@ -39,6 +44,7 @@ import { UpgradeCoordinator, type UpgradeCancellation, type UpgradeIdleHandoffOu
 import type { InstallMode } from '../upgrade/install-mode.js';
 import type { AsyncDbHandle } from '../db/async.js';
 import type { StatsWorkerClient } from '../db/stats-reader.js';
+import type { RouteClassifier } from '../domain/route-classifier.js';
 import type { CriticHarnessDrive } from '../verification/critic.js';
 
 export interface AppOptions {
@@ -52,6 +58,9 @@ export interface AppOptions {
   runnerTuning?: { spendGuardrail?: { pollMs?: number; graceMs?: number } } | undefined;
   /** Event-loop stall monitor overrides; `enabled: false` turns the probe off. */
   reliabilityTuning?: { eventLoop?: { enabled?: boolean; probeMs?: number; stallMs?: number } } | undefined;
+  /** Test-only; absent uses the real client. */
+  kubernetesClientFactory?: KubernetesClientFactory | undefined;
+  podApiFactory?: PodApiFactory | undefined;
   /** Test-only critic drive override; absent uses the real ACP critic drive. */
   criticDrive?: CriticHarnessDrive | undefined;
   /** Test-only Scheduled Job registrations. */
@@ -94,6 +103,7 @@ export interface AppContext {
   agentMessages: AgentMessageStore;
   sessions: SessionStore;
   runner: Runner;
+  routeClassifier: RouteClassifier;
   conversations: ConversationStore;
   conversationDriver: ConversationDriver;
   permissionRules: PermissionRuleStore;
@@ -101,21 +111,23 @@ export interface AppContext {
   autoRunner: AutoRunner;
   globalPause: GlobalPause;
   guardrailEvents: GuardrailEventStore;
-  verificationAttempts: VerificationAttemptStore;
   trackerManager: TrackerPollerManager;
   epicService: EpicService;
   scheduler: Scheduler;
   auth: AuthService;
   channels: ChannelService;
   secrets: SecretService;
+  executionTargets: ExecutionTargetService;
+  workflows: WorkflowLibrary;
+  promptLibrary: PromptLibrary;
   notifier: Notifier;
   notifications: NotificationStore;
   bus: EventBus;
   hostLoad: HostLoadSampler;
   workspaceWatcher: WorkspaceWatcher;
   worktreeInventory: WorktreeInventory;
-  forceCleanupWorktree: (id: string, workspaceId?: number) => Promise<boolean | null>;
-  dirtyWorktreeFiles: (id: string, workspaceId?: number) => Promise<string[] | null>;
+  forceCleanupWorktree: WorktreeServices['forceCleanupWorktree'];
+  dirtyWorktreeFiles: WorktreeServices['dirtyWorktreeFiles'];
   reconcileWorktrees: (workspaceId?: number) => ReturnType<WorktreeReconciler['reconcile']>;
   worktreesReconciledAt: () => number | null;
 }
@@ -133,10 +145,10 @@ export type PersistenceContext = Pick<
   | 'conversations'
   | 'permissionRules'
   | 'guardrailEvents'
-  | 'verificationAttempts'
   | 'auth'
   | 'channels'
   | 'secrets'
+  | 'executionTargets'
   | 'notifications'
 >;
 
@@ -154,7 +166,6 @@ export type ExecutionContext = Pick<
   | 'autoRunner'
   | 'globalPause'
   | 'guardrailEvents'
-  | 'verificationAttempts'
   | 'auth'
   | 'notifier'
   | 'bus'
@@ -173,13 +184,13 @@ export interface AppContexts {
 }
 
 export function createPersistenceContext(ctx: AppContext): PersistenceContext {
-  const { asyncDb, statsReader, settingsStore, workspaces, tasks, attempts, taskEvents, sessions, conversations, permissionRules, guardrailEvents, verificationAttempts, auth, channels, secrets, notifications } = ctx;
-  return { asyncDb, statsReader, settingsStore, workspaces, tasks, attempts, taskEvents, sessions, conversations, permissionRules, guardrailEvents, verificationAttempts, auth, channels, secrets, notifications };
+  const { asyncDb, statsReader, settingsStore, workspaces, tasks, attempts, taskEvents, sessions, conversations, permissionRules, guardrailEvents, auth, channels, secrets, executionTargets, notifications } = ctx;
+  return { asyncDb, statsReader, settingsStore, workspaces, tasks, attempts, taskEvents, sessions, conversations, permissionRules, guardrailEvents, auth, channels, secrets, executionTargets, notifications };
 }
 
 export function createExecutionContext(ctx: AppContext): ExecutionContext {
-  const { tasks, settingsStore, workspaces, attempts, sessions, runner, conversations, conversationDriver, escalation, autoRunner, globalPause, guardrailEvents, verificationAttempts, auth, notifier, bus, worktreeInventory, forceCleanupWorktree, dirtyWorktreeFiles, worktreesReconciledAt } = ctx;
-  return { tasks, settingsStore, workspaces, attempts, sessions, runner, conversations, conversationDriver, escalation, autoRunner, globalPause, guardrailEvents, verificationAttempts, auth, notifier, bus, worktreeInventory, forceCleanupWorktree, dirtyWorktreeFiles, worktreesReconciledAt };
+  const { tasks, settingsStore, workspaces, attempts, sessions, runner, conversations, conversationDriver, escalation, autoRunner, globalPause, guardrailEvents, auth, notifier, bus, worktreeInventory, forceCleanupWorktree, dirtyWorktreeFiles, worktreesReconciledAt } = ctx;
+  return { tasks, settingsStore, workspaces, attempts, sessions, runner, conversations, conversationDriver, escalation, autoRunner, globalPause, guardrailEvents, auth, notifier, bus, worktreeInventory, forceCleanupWorktree, dirtyWorktreeFiles, worktreesReconciledAt };
 }
 
 export function createTrackingContext(ctx: AppContext): TrackingContext {

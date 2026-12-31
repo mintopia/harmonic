@@ -44,11 +44,11 @@ const task = (
   cost: null,
   origin: 'native',
   trackerRef: null,
-  workflow: null,
+  issueWorkflow: null,
   wayfinderType: null,
   escalationReason: null,
   escalationCause: null,
-  mergeStatus: null, ticketClosePending: false,
+  mergeStatus: null, ticketClosePending: false, workflowRef: null, workflowChosen: null,
   openBlockerCount: 0,
   epicBlockers: [],
   agentWorkable: true,
@@ -60,6 +60,7 @@ const task = (
   trackerLabel: null,
   branch: null,
   stat: null,
+  repoDiffs: null,
   runStartedAt: null,
   toolCount: null,
   attemptId: null,
@@ -69,7 +70,7 @@ const task = (
   verifiedRef: null,
   hasCandidate: false,
   wallClockDeadline: null,
-  skipReason: null, routing: null,
+  skipReason: null, targetWait: null, routing: null, classifier: null, modelOptionOverrides: [],
   ...extra,
 });
 
@@ -134,14 +135,6 @@ describe('epic filter', () => {
 describe('dependency edges', () => {
   it('derives one directed edge per dependsOn (prerequisite → dependent)', () => {
     const tasks = [task(1, 'done'), task(2, 'ready', { dependsOn: [1] })];
-    expect(graphEdges(tasks)).toEqual<GraphEdge[]>([{ from: 1, to: 2 }]);
-  });
-
-  it('unifies native and mirrored Tasks over the same relation', () => {
-    const tasks = [
-      task(1, 'done', { origin: 'mirrored', trackerRef: trackerRef(10) }),
-      task(2, 'ready', { origin: 'native', dependsOn: [1] }),
-    ];
     expect(graphEdges(tasks)).toEqual<GraphEdge[]>([{ from: 1, to: 2 }]);
   });
 

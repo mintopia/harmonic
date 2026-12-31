@@ -1,4 +1,4 @@
-import { trackerRef, type TrackerRef } from '../tracker/adapter.js';
+import type { TrackerRef } from '../tracker/adapter.js';
 import { Git } from './git.js';
 import { withEphemeralMergeWorktree } from './ephemeral-merge-worktree.js';
 import type { MergePolicyOutcome } from './merge-policy.js';
@@ -7,20 +7,22 @@ import type { VerificationDecision } from '../verification/combine.js';
 import { logger } from '../logger.js';
 import { errorMessage, type FireAndForget } from '../error-handling.js';
 import { EpicOperations } from './epic-operations.js';
-import type { TaskRow } from '../db/schema.js';
+import { HOME_REPO_PATH, type TaskRepo, type TaskRow } from '../db/schema.js';
+import { forEachYielding } from '../reliability/yield.js';
 import type { TaskService } from '../domain/tasks.js';
 import { deriveLeafEpics, type DerivedEpic } from '../domain/epic-derivation.js';
 import type { Ticket } from '../tracker/adapter.js';
 import { persistedTickets } from '../tracker/persisted.js';
+import { childRepoPaths } from './task-worktree.js';
 import { mergeIntoBase, type MergeIntoBaseArgs, type MergeIntoBaseOutcome } from './branch-merge.js';
+import { ensureChildEpicBranch, epicChildRepos, epicTaskRepos, hasUnmergedEpicWork, integrationBranchName, parseIntegrationBranch, retireChildEpicBranches, type EpicRepo } from './epic-repos.js';
 import { withBaseCheckoutLock, withRepoLock } from './repo-lock.js';
 import type { EpicBranchStep } from '../domain/epic-merge-events.js';
+import { unpublishEpicBranch } from './epic-publication.js';
 
-export { reduceMemberState };
+export { integrationBranchName, parseIntegrationBranch, reduceMemberState };
 
-const CONFLICT_TURN_MS = 10 * 60_000;
-const VERIFY_OVERHEAD_MS = 25 * 60_000;
-export const DEFAULT_EPIC_OPERATION_TIMEOUT_MS = 2 * CONFLICT_TURN_MS + VERIFY_OVERHEAD_MS;
+export const DEFAULT_EPIC_OPERATION_TIMEOUT_MS = 4 * 60 * 60_000;
 
 /** Reject if `work` outruns `ms`, so a hung verify/integrate can never pin the
  * per-Epic in-flight guard forever. Best-effort: the timeout frees the guard and
@@ -53,19 +55,7 @@ export interface EpicGit {
   createBranch(dir: string, name: string, startPoint: string): Promise<unknown>;
   deleteBranch(dir: string, name: string): Promise<unknown>;
   branchCheckedOutAt(dir: string, branch: string): Promise<string | null>;
-}
-
-/** The integration branch Harmonic cuts for an Epic, keyed by its tracker ref. */
-export function integrationBranchName(epicRef: TrackerRef): string {
-  return `epic/${epicRef}`;
-}
-
-/** The inverse of {@link integrationBranchName}, or `null` for a non-Epic branch. */
-export function parseIntegrationBranch(name: string | null | undefined): TrackerRef | null {
-  if (!name) return null;
-  const match = /^epic\/([A-Za-z0-9._-]+)$/.exec(name);
-  const ref = match?.[1];
-  return ref && ref !== '.' && ref !== '..' ? trackerRef(ref) : null;
+  taskMergeCommit(dir: string, baseBranch: string, branch: string): Promise<string | null>;
 }
 
 /** Run a whole-Epic Verification against the integration branch's tip OID and
@@ -101,6 +91,23 @@ export type EpicIntegrate = (args: {
   defaultBranch: string;
   integrationBranch: string;
 }) => Promise<MergePolicyOutcome>;
+
+export type EpicRunWorkflow = (args: {
+  repoDir: string;
+  epicRef: TrackerRef;
+  title?: string | undefined;
+  body?: string | undefined;
+  url?: string | undefined;
+  defaultBranch: string;
+  integrationBranch: string;
+  verifiedHeadOid: string;
+  spannedRepos: TaskRepo[] | null;
+  guidance?: string | undefined;
+  continuation?: 'continue' | 'fresh' | undefined;
+  onPhase?: ((phase: 'verifying' | 'merging') => void) | undefined;
+}) => Promise<EpicWorkflowOutcome>;
+
+export type EpicWorkflowOutcome = { kind: 'integrated'; mergeOid: string | null } | { kind: 'escalated'; reason: string };
 
 /** The retained whole-Epic Verification status for the operator read model:
  * `pending` while a verify is in flight, `pass`/`fail` for the last completed
@@ -160,9 +167,8 @@ const STICKY_ESCALATION_HOLD_REASON = 'already escalated for this member state; 
 export class EpicCoordinator {
   private readonly repoDir: string;
   private readonly git: Pick<EpicGit, 'branchExists' | 'revParse' | 'symbolicBranch' | 'isAncestor' | 'isContentContained'>;
-  private readonly verify: EpicVerify;
-  private readonly resolve: EpicResolve | undefined;
-  private readonly integrate: EpicIntegrate;
+  private readonly runWorkflow: EpicRunWorkflow;
+  private readonly syncPublished: ((epicRef: TrackerRef) => Promise<void>) | undefined;
   private readonly retire: (epicRef: TrackerRef) => Promise<void>;
   private readonly escalateFn: (epicRef: TrackerRef, reason: string) => void;
   private readonly onError: (msg: string) => void;
@@ -172,6 +178,7 @@ export class EpicCoordinator {
   private readonly onIntegrated: ((event: { epicRef: TrackerRef }) => void) | undefined;
   private readonly epicStateFn: ((epicRef: TrackerRef) => Promise<'open' | 'integrating' | 'integrated' | null>) | undefined;
   private readonly onCompletedInPlace: ((event: { epicRef: TrackerRef; baseBranch: string; leftBranch?: string }) => void) | undefined;
+  private readonly resolvingRefresh: ((epicRef: TrackerRef) => string | null) | undefined;
 
   private readonly inFlight = new Set<TrackerRef>();
 
@@ -181,7 +188,7 @@ export class EpicCoordinator {
 
   private readonly lastVerifyAttemptAt = new Map<TrackerRef, number>();
 
-  private readonly resumes = new Map<TrackerRef, { guidance: string; continuation: 'continue' | 'fresh'; continuationSessionId?: string; continuationSessionRowId?: number }>();
+  private readonly resumes = new Map<TrackerRef, { guidance: string; continuation: 'continue' | 'fresh' }>();
 
   /** The phase and start time of an in-flight attempt's current long operation,
    * so a stuck integrate surfaces as e.g. "verifying (18m)" rather than a bare,
@@ -196,13 +203,8 @@ export class EpicCoordinator {
     /** The base repo owning `epic/<ref>` — the Workspace's working directory. */
     repoDir: string;
     git?: Pick<EpicGit, 'branchExists' | 'revParse' | 'symbolicBranch' | 'isAncestor' | 'isContentContained'>;
-    /** Whole-Epic Verification against the integration tip. */
-    verify: EpicVerify;
-    /** Resolve a failed whole-Epic verification.  Omitted only while the
-     * resolver is unavailable, in which case a failed verification escalates. */
-    resolve?: EpicResolve;
-    /** Merge the integration branch into the default branch under the one merge policy. */
-    integrate: EpicIntegrate;
+    runWorkflow: EpicRunWorkflow;
+    syncPublished?: (epicRef: TrackerRef) => Promise<void>;
     /** Retire the integration branch after a successful integrate. */
     retire: (epicRef: TrackerRef) => Promise<void>;
     /** Epic-level escalation surface (verify fail/inconclusive or integrate failure). */
@@ -227,12 +229,12 @@ export class EpicCoordinator {
     epicState?: (epicRef: TrackerRef) => Promise<'open' | 'integrating' | 'integrated' | null>;
     /** Notify clients that an in-place Epic settled without an Integration branch. */
     onCompletedInPlace?: (event: { epicRef: TrackerRef; baseBranch: string; leftBranch?: string }) => void;
+    resolvingRefresh?: (epicRef: TrackerRef) => string | null;
   }) {
     this.repoDir = deps.repoDir;
     this.git = deps.git ?? Git;
-    this.verify = deps.verify;
-    this.resolve = deps.resolve;
-    this.integrate = deps.integrate;
+    this.runWorkflow = deps.runWorkflow;
+    this.syncPublished = deps.syncPublished;
     this.retire = deps.retire;
     this.escalateFn = deps.escalate;
     this.now = deps.now ?? (() => Date.now());
@@ -245,6 +247,7 @@ export class EpicCoordinator {
     this.onIntegrated = deps.onIntegrated;
     this.epicStateFn = deps.epicState;
     this.onCompletedInPlace = deps.onCompletedInPlace;
+    this.resolvingRefresh = deps.resolvingRefresh;
   }
 
   /**
@@ -299,115 +302,87 @@ export class EpicCoordinator {
       this.forget(target.ref);
     }
 
-    const gate = decideEpicIntegrate({ integrationExists, members: target.members, verification: null, inPlace: false });
-    switch (gate.action) {
-      case 'noop':
-        this.operations.complete({ repoDir: this.repoDir, epicRef: target.ref });
-        return { status: 'noop', reason: gate.reason };
-      case 'wait':
-        return { status: 'waiting', reason: gate.reason };
-      case 'blocked':
-        this.operations.fail({ repoDir: this.repoDir, epicRef: target.ref, reason: gate.reason });
-        return { status: 'blocked', reason: gate.reason };
-      case 'verify':
-        break;
-      default:
-        return { status: 'noop', reason: gate.reason };
-    }
+    const stopped = this.stopBeforeVerify(target, integrationExists);
+    if (stopped) return stopped;
 
     const defaultBranch = await this.git.symbolicBranch(this.repoDir);
     if (defaultBranch === null) {
       return { status: 'waiting', reason: 'default branch is detached; deferring the integrate' };
     }
 
-    if (await this.git.isAncestor(this.repoDir, defaultBranch, branch)) {
-      return await this.retireContained(target, branch);
+    const blocked = await this.syncOrBlock(target.ref, branch);
+    if (blocked) return blocked;
+
+    const children = await epicChildRepos(this.repoDir, target.ref);
+    const unmerged = await this.unmergedRepos(defaultBranch, children, branch);
+    if (unmerged.length === 0) return await this.retireContained(target, branch);
+    const detached = unmerged.find(({ baseBranch }) => baseBranch === null);
+    if (detached) {
+      const reason = `Child Repo ${detached.path} is on a detached HEAD, so ${branch} has no base to merge into; deferring the integrate`;
+      logger.warn(`epic ${target.ref}: ${reason}`);
+      return { status: 'waiting', reason };
     }
 
     if (this.settledEscalated.get(target.ref) === this.signatureOf(target.members)) {
       return { status: 'escalated', reason: STICKY_ESCALATION_HOLD_REASON };
     }
 
-    {
-      const at = this.now();
-      const last = this.lastVerifyAttemptAt.get(target.ref);
-      if (last !== undefined && at - last < this.verifyBackoffMs) {
-        return { status: 'waiting', reason: 'whole-Epic verify+integrate backoff active; deferring this poll' };
-      }
-      this.lastVerifyAttemptAt.set(target.ref, at);
-    }
+    if (this.backingOff(target.ref)) return { status: 'waiting', reason: 'whole-Epic verify+integrate backoff active; deferring this poll' };
 
-    if (await this.git.isContentContained(this.repoDir, defaultBranch, branch)) {
-      return await this.retireContained(target, branch);
-    }
+    if (await this.addNothing(unmerged, branch)) return await this.retireContained(target, branch);
 
     const verifiedHeadOid = await this.git.revParse(this.repoDir, branch);
+    const spannedRepos = await epicTaskRepos(this.repoDir, defaultBranch, children);
+    // A turn can start during the awaits above. No await may separate this check from the claim that stops a later one.
+    const startedMeanwhile = this.waitForRefreshTurn(target.ref);
+    if (startedMeanwhile) {
+      this.lastVerifyAttemptAt.delete(target.ref);
+      return startedMeanwhile;
+    }
+    this.phaseInFlight.set(target.ref, { phase: 'verifying', since: this.now() });
     await this.markIntegratingFn?.(target.ref);
     this.lastVerification.set(target.ref, 'pending');
-    this.phaseInFlight.set(target.ref, { phase: 'verifying', since: this.now() });
-    let verification: VerificationDecision;
+    const resume = this.resumes.get(target.ref);
+    this.resumes.delete(target.ref);
+    let outcome: EpicWorkflowOutcome;
     try {
-      verification = await this.operations.run({
+      outcome = await this.operations.run({
         repoDir: this.repoDir,
         epicRef: target.ref,
         ...withEpicTitle(target.title),
         type: 'verify',
-        attributes: { 'git.verified_head_oid': verifiedHeadOid },
-        work: () => withTimeout(this.verify({ repoDir: this.repoDir, epicRef: target.ref, verifiedHeadOid }), this.operationTimeoutMs, 'whole-Epic verification'),
+        attributes: { 'git.verified_head_oid': verifiedHeadOid, 'git.base_branch': defaultBranch, 'git.branch': branch },
+        work: () => withTimeout(
+          this.runWorkflow({
+            repoDir: this.repoDir,
+            epicRef: target.ref,
+            title: target.title,
+            body: target.body,
+            url: target.url,
+            defaultBranch,
+            integrationBranch: branch,
+            verifiedHeadOid,
+            spannedRepos,
+            guidance: resume?.guidance,
+            continuation: resume?.continuation,
+            onPhase: (phase) => this.phaseInFlight.set(target.ref, { phase, since: this.now() }),
+          }),
+          this.operationTimeoutMs,
+          'Epic workflow',
+        ),
       });
     } catch (err) {
       this.lastVerification.set(target.ref, 'fail');
-      return this.escalate(target, `whole-Epic verification could not run: ${err instanceof Error ? err.message : String(err)}`);
+      return this.escalate(target, `Epic workflow could not run: ${err instanceof Error ? err.message : String(err)}`);
     }
-
-    const verdict = decideEpicIntegrate({ integrationExists: true, members: target.members, verification, inPlace: false });
-    if (verdict.action === 'escalate') {
+    if (outcome.kind === 'escalated') {
       this.lastVerification.set(target.ref, 'fail');
-      if (this.resolve) {
-        try {
-          const resume = this.resumes.get(target.ref);
-          this.resumes.delete(target.ref);
-          await this.operations.run({
-            repoDir: this.repoDir,
-            epicRef: target.ref,
-            ...withEpicTitle(target.title),
-            type: 'resolve',
-            attributes: { 'git.verified_head_oid': verifiedHeadOid },
-            work: () => withTimeout(this.resolve!({ repoDir: this.repoDir, epicRef: target.ref, ...withEpicTitle(target.title), ...(target.body !== undefined ? { body: target.body } : {}), ...(target.url !== undefined ? { url: target.url } : {}), verifiedHeadOid, verification, ...(resume ? resume : {}) }), this.operationTimeoutMs, 'whole-Epic resolution'),
-          });
-          return { status: 'waiting', reason: 'whole-Epic verification failed; resolver dispatched' };
-        } catch (err) {
-          return this.escalate(target, `whole-Epic resolution could not run: ${err instanceof Error ? err.message : String(err)}`);
-        }
-      }
-      return this.escalate(target, verdict.reason);
-    }
-    if (verdict.action !== 'integrate') {
-      this.onError(`epic ${target.ref} unexpected post-verification decision: ${verdict.action}`);
-      return { status: 'noop', reason: `unexpected post-verification decision: ${verdict.action}` };
+      return this.escalate(target, outcome.reason);
     }
 
     this.lastVerification.set(target.ref, 'pass');
-    this.phaseInFlight.set(target.ref, { phase: 'merging', since: this.now() });
-
-    let integrated: MergePolicyOutcome;
-    try {
-      integrated = await this.operations.run({
-        repoDir: this.repoDir,
-        epicRef: target.ref,
-        ...withEpicTitle(target.title),
-        type: 'merge',
-        attributes: { 'git.base_branch': defaultBranch, 'git.branch': branch },
-        work: () => withTimeout(this.integrate({ repoDir: this.repoDir, epicRef: target.ref, defaultBranch, integrationBranch: branch }), this.operationTimeoutMs, 'whole-Epic integrate'),
-      });
-    } catch (err) {
-      return this.escalate(target, `whole-Epic integrate into '${defaultBranch}' could not run: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    if (integrated.kind === 'escalated') {
-      return this.escalate(target, `whole-Epic integrate into '${defaultBranch}' failed (${integrated.reason}): ${integrated.message}`);
-    }
-
-    const recorded = await this.recordIntegrationQuietly(target, integrated.mergeOid);
+    const oid = outcome.mergeOid ?? verifiedHeadOid;
+    const recorded = await this.recordIntegrationQuietly(target, outcome.mergeOid);
 
     this.clearMergeGuards(target.ref);
     if (recorded) {
@@ -415,7 +390,50 @@ export class EpicCoordinator {
       await this.retireQuietly(target.ref, target.title, 'after integrate');
     }
     this.operations.complete({ repoDir: this.repoDir, epicRef: target.ref });
-    return { status: 'integrated', oid: integrated.mergeOid };
+    return { status: 'integrated', oid };
+  }
+
+  private stopBeforeVerify(target: EpicIntegrateTarget, integrationExists: boolean): EpicIntegrateOutcome | null {
+    const gate = decideEpicIntegrate({ integrationExists, members: target.members, verification: null, inPlace: false });
+    switch (gate.action) {
+      case 'verify':
+        return this.waitForRefreshTurn(target.ref);
+      case 'wait':
+        return { status: 'waiting', reason: gate.reason };
+      case 'blocked':
+        this.operations.fail({ repoDir: this.repoDir, epicRef: target.ref, reason: gate.reason });
+        return { status: 'blocked', reason: gate.reason };
+      case 'noop':
+        this.operations.complete({ repoDir: this.repoDir, epicRef: target.ref });
+        return { status: 'noop', reason: gate.reason };
+      default:
+        return { status: 'noop', reason: gate.reason };
+    }
+  }
+
+  private waitForRefreshTurn(epicRef: TrackerRef): EpicIntegrateOutcome | null {
+    const reason = this.resolvingRefresh?.(epicRef) ?? null;
+    return reason === null ? null : { status: 'waiting', reason };
+  }
+
+  private backingOff(epicRef: TrackerRef): boolean {
+    const at = this.now();
+    const last = this.lastVerifyAttemptAt.get(epicRef);
+    if (last !== undefined && at - last < this.verifyBackoffMs) return true;
+    this.lastVerifyAttemptAt.set(epicRef, at);
+    return false;
+  }
+
+  private async syncOrBlock(epicRef: TrackerRef, branch: string): Promise<EpicIntegrateOutcome | null> {
+    try {
+      await this.syncPublished?.(epicRef);
+      return null;
+    } catch (err) {
+      const reason = `could not sync ${branch} with its remote copy; deferring the integrate: ${errorMessage(err)}`;
+      logger.warn(`epic ${epicRef}: ${reason}`);
+      this.operations.fail({ repoDir: this.repoDir, epicRef, reason });
+      return { status: 'blocked', reason };
+    }
   }
 
   /** Whether `epicRef` currently has a integrate attempt in flight. */
@@ -450,10 +468,10 @@ export class EpicCoordinator {
   }
 
   /** Reopen an operator-held Epic and carry its feedback into the next resolver turn. */
-  resume(epicRef: TrackerRef, guidance: string, continuation: 'continue' | 'fresh', session?: { id: string; rowId: number }): void {
+  resume(epicRef: TrackerRef, guidance: string, continuation: 'continue' | 'fresh'): void {
     this.settledEscalated.delete(epicRef);
     this.lastVerifyAttemptAt.delete(epicRef);
-    this.resumes.set(epicRef, { guidance, continuation, ...(session ? { continuationSessionId: session.id, continuationSessionRowId: session.rowId } : {}) });
+    this.resumes.set(epicRef, { guidance, continuation });
   }
 
   /** The integration branch's existence and tip OID for `epicRef`; `tip:null` when the branch is absent. */
@@ -461,8 +479,13 @@ export class EpicCoordinator {
     const branch = integrationBranchName(epicRef);
     const exists = await this.git.branchExists(this.repoDir, branch);
     if (!exists) return { exists: false, tip: null };
-    const tip = await this.git.revParse(this.repoDir, branch);
-    return { exists: true, tip };
+    try {
+      return { exists: true, tip: await this.git.revParse(this.repoDir, branch) };
+    } catch (error) {
+      const retiredMeanwhile = !(await this.git.branchExists(this.repoDir, branch));
+      if (retiredMeanwhile) return { exists: false, tip: null };
+      throw error;
+    }
   }
 
   private escalate(target: EpicIntegrateTarget, reason: string): EpicIntegrateOutcome {
@@ -508,6 +531,21 @@ export class EpicCoordinator {
     return { status: 'integrated', oid: tip };
   }
 
+  private async unmergedRepos(defaultBranch: string, children: readonly EpicRepo[], branch: string): Promise<EpicRepo[]> {
+    const unmerged: EpicRepo[] = (await this.git.isAncestor(this.repoDir, defaultBranch, branch)) ? [] : [{ path: HOME_REPO_PATH, dir: this.repoDir, baseBranch: defaultBranch }];
+    await forEachYielding(children, async (repo) => {
+      if (await hasUnmergedEpicWork(repo, branch)) unmerged.push(repo);
+    });
+    return unmerged;
+  }
+
+  private async addNothing(repos: readonly EpicRepo[], branch: string): Promise<boolean> {
+    for (const { dir, baseBranch } of repos) {
+      if (baseBranch === null || !(await this.git.isContentContained(dir, baseBranch, branch))) return false;
+    }
+    return true;
+  }
+
   private async retireContained(target: EpicIntegrateTarget, branch: string): Promise<EpicIntegrateOutcome> {
     const tip = await this.git.revParse(this.repoDir, branch);
     this.settledEscalated.delete(target.ref);
@@ -545,11 +583,11 @@ export class EpicCoordinator {
   }
 }
 
-/** A live integration branch that must follow one observed default-branch advance. */
 export interface EpicRefreshTarget {
   ref: TrackerRef;
   workspaceId?: number | undefined;
   repoDir: string;
+  childPath?: string;
   defaultBranch: string;
 }
 
@@ -572,13 +610,16 @@ export type EpicRefreshResolveDispatchOutcome =
 export const REFRESH_ESCALATION_BACKOFF_MS = 5 * 60_000;
 
 type EpicRefreshState =
-  | { phase: 'resolving'; baseOid: string }
+  | { phase: 'resolving'; baseOid: string; target: EpicRefreshTarget }
+  | { phase: 'settling-turn'; target: EpicRefreshTarget }
   | { phase: 'turn-completed' }
   | { phase: 'backing-off'; baseOid: string; until: number };
 
+const refreshKey = ({ ref, repoDir }: Pick<EpicRefreshTarget, 'ref' | 'repoDir'>): string => `${repoDir}\0${ref}`;
+
 /** Refreshes a live integration branch after the default branch advances. */
 export class EpicRefresh {
-  private readonly states = new Map<TrackerRef, EpicRefreshState>();
+  private readonly states = new Map<string, EpicRefreshState>();
 
   constructor(private readonly deps: {
     git?: Pick<EpicGit, 'revParse'>;
@@ -587,45 +628,61 @@ export class EpicRefresh {
     escalate: (epicRef: TrackerRef, reason: string) => void;
     now?: () => number;
     backoffMs?: number;
+    isIntegrating?: (epicRef: TrackerRef) => boolean;
+    onResolvingChanged?: (epicRef: TrackerRef) => void;
   }) {}
+
+  resolving(epicRef: TrackerRef): string | null {
+    for (const state of this.states.values()) {
+      if ((state.phase !== 'resolving' && state.phase !== 'settling-turn') || state.target.ref !== epicRef) continue;
+      const { defaultBranch, childPath } = state.target;
+      const where = childPath === undefined ? '' : ` in Child Repo ${childPath}`;
+      return `Conflict resolution in progress: an agent is merging ${defaultBranch} into ${integrationBranchName(epicRef)}${where}. Integration waits until it finishes.`;
+    }
+    return null;
+  }
 
   refresh(target: EpicRefreshTarget): Promise<EpicRefreshOutcome> {
     return this.attempt(target);
   }
 
   /** The corrective turn for `target` has finished: re-run the refresh, which may now decide it still conflicts. */
-  completeTurn(target: EpicRefreshTarget): Promise<EpicRefreshOutcome> {
-    this.states.set(target.ref, { phase: 'turn-completed' });
-    return this.attempt(target);
+  async completeTurn(target: EpicRefreshTarget): Promise<EpicRefreshOutcome> {
+    this.states.set(refreshKey(target), { phase: 'settling-turn', target });
+    const outcome = await this.attempt(target);
+    this.deps.onResolvingChanged?.(target.ref);
+    return outcome;
   }
 
   /** Escalate on behalf of a corrective turn that could not complete, releasing its in-flight claim. */
-  escalateTurn(epicRef: TrackerRef, reason: string): void {
-    const state = this.states.get(epicRef);
-    this.states.delete(epicRef);
-    this.escalateWithBackoff(epicRef, state?.phase === 'resolving' ? state.baseOid : undefined, reason);
+  escalateTurn(target: Pick<EpicRefreshTarget, 'ref' | 'repoDir'>, reason: string): void {
+    const state = this.states.get(refreshKey(target));
+    this.states.delete(refreshKey(target));
+    this.escalateWithBackoff(target, state?.phase === 'resolving' ? state.baseOid : undefined, reason);
+    this.deps.onResolvingChanged?.(target.ref);
   }
 
-  private armBackoff(epicRef: TrackerRef, baseOid: string): void {
-    this.states.set(epicRef, {
+  private armBackoff(target: Pick<EpicRefreshTarget, 'ref' | 'repoDir'>, baseOid: string): void {
+    this.states.set(refreshKey(target), {
       phase: 'backing-off',
       baseOid,
       until: (this.deps.now ?? Date.now)() + (this.deps.backoffMs ?? REFRESH_ESCALATION_BACKOFF_MS),
     });
   }
 
-  private escalateWithBackoff(epicRef: TrackerRef, baseOid: string | undefined, reason: string): void {
-    if (baseOid !== undefined) this.armBackoff(epicRef, baseOid);
-    else this.states.delete(epicRef);
-    this.deps.escalate(epicRef, reason);
+  private escalateWithBackoff(target: Pick<EpicRefreshTarget, 'ref' | 'repoDir'>, baseOid: string | undefined, reason: string): void {
+    if (baseOid !== undefined) this.armBackoff(target, baseOid);
+    else this.states.delete(refreshKey(target));
+    this.deps.escalate(target.ref, reason);
   }
 
   private attempt(target: EpicRefreshTarget): Promise<EpicRefreshOutcome> {
     const branch = integrationBranchName(target.ref);
+    const key = refreshKey(target);
     return withBaseCheckoutLock(target.repoDir, async () => {
-      if (this.states.get(target.ref)?.phase === 'resolving') return { status: 'resolving', detail: 'corrective turn in flight' };
+      if (this.states.get(key)?.phase === 'resolving') return { status: 'resolving', detail: 'corrective turn in flight' };
       const expectedOid = await (this.deps.git ?? Git).revParse(target.repoDir, target.defaultBranch);
-      const held = this.states.get(target.ref);
+      const held = this.states.get(key);
       if (held?.phase === 'backing-off' && held.baseOid === expectedOid && (this.deps.now ?? Date.now)() < held.until) {
         return { status: 'backing-off', reason: 'after an escalated refresh against this base' };
       }
@@ -639,37 +696,47 @@ export class EpicRefresh {
           mutexHeld: true,
         }),
       );
-      if (outcome.ok) {
-        this.states.delete(target.ref);
-        return { status: 'refreshed', oid: outcome.oid };
-      }
-      if (outcome.reason === 'fallback-pr-manual' || outcome.reason === 'target-advanced') {
-        return { status: 'deferred', reason: outcome.detail };
-      }
-      if (outcome.reason !== 'conflict') {
-        const reason = `integration refresh failed: ${outcome.detail}`;
-        this.escalateWithBackoff(target.ref, expectedOid, reason);
-        return { status: 'escalated', reason };
-      }
-      if (this.states.get(target.ref)?.phase === 'turn-completed') {
-        const reason = `integration refresh still conflicts after corrective turn: ${outcome.detail}`;
-        this.escalateWithBackoff(target.ref, expectedOid, reason);
-        return { status: 'escalated', reason };
-      }
-      this.states.set(target.ref, { phase: 'resolving', baseOid: expectedOid });
-      let dispatch: EpicRefreshResolveDispatchOutcome;
-      try {
-        dispatch = await this.deps.dispatchResolve(target, outcome.detail);
-      } catch (err) {
-        this.states.delete(target.ref);
-        throw err;
-      }
-      if (dispatch.status === 'escalated') {
-        this.armBackoff(target.ref, expectedOid);
-        return dispatch;
-      }
-      return { status: 'resolving', detail: outcome.detail };
+      return this.settleMerge(target, expectedOid, outcome);
     });
+  }
+
+  private async settleMerge(target: EpicRefreshTarget, expectedOid: string, outcome: MergeIntoBaseOutcome): Promise<EpicRefreshOutcome> {
+    const key = refreshKey(target);
+    if (outcome.ok) {
+      this.states.delete(key);
+      return { status: 'refreshed', oid: outcome.oid };
+    }
+    const phase = this.states.get(key)?.phase;
+    const turnDone = phase === 'settling-turn' || phase === 'turn-completed';
+    if (outcome.reason === 'fallback-pr-manual' || outcome.reason === 'target-advanced') {
+      if (turnDone) this.states.set(key, { phase: 'turn-completed' });
+      return { status: 'deferred', reason: outcome.detail };
+    }
+    if (outcome.reason !== 'conflict') {
+      const reason = `integration refresh failed: ${outcome.detail}`;
+      this.escalateWithBackoff(target, expectedOid, reason);
+      return { status: 'escalated', reason };
+    }
+    if (turnDone) {
+      const reason = `integration refresh still conflicts after corrective turn: ${outcome.detail}`;
+      this.escalateWithBackoff(target, expectedOid, reason);
+      return { status: 'escalated', reason };
+    }
+    if (this.deps.isIntegrating?.(target.ref)) return { status: 'deferred', reason: 'the Epic is integrating, which has its branch checked out' };
+    this.states.set(key, { phase: 'resolving', baseOid: expectedOid, target });
+    let dispatch: EpicRefreshResolveDispatchOutcome;
+    try {
+      dispatch = await this.deps.dispatchResolve(target, outcome.detail);
+    } catch (err) {
+      this.states.delete(key);
+      throw err;
+    }
+    if (dispatch.status === 'escalated') {
+      this.armBackoff(target, expectedOid);
+      return dispatch;
+    }
+    this.deps.onResolvingChanged?.(target.ref);
+    return { status: 'resolving', detail: outcome.detail };
   }
 }
 
@@ -683,13 +750,20 @@ export interface EpicRefreshTrigger {
   refresh(target: EpicRefreshTarget): Promise<EpicRefreshOutcome>;
 }
 
+export interface RetiredEpicBranch {
+  epicRef: TrackerRef;
+  branch: string;
+  baseBranch: string;
+  repo?: string;
+}
+
 /** Coordinates integration-branch creation, task bases, and poll-time triggers. */
 export class EpicLifecycle {
   private readyMemberRefs = new Set<TrackerRef>();
   private leafEpicRefs = new Set<TrackerRef>();
   private latestTickets: Ticket[] = [];
   private operations = new EpicOperations();
-  private onIntegrationBranchRetired: ((event: { epicRef: TrackerRef; branch: string; baseBranch: string }) => Promise<void>) | undefined;
+  private onIntegrationBranchRetired: ((event: RetiredEpicBranch) => Promise<void>) | undefined;
   private onIntegrationBranchEvent: ((event: EpicBranchStep) => Promise<void> | void) | undefined;
   private workspaceId: number | undefined;
   private staleByEpic = new Map<TrackerRef, Promise<boolean>>();
@@ -698,7 +772,7 @@ export class EpicLifecycle {
     private readonly tasks: TaskService,
     private readonly workingDir: string,
     private readonly fireAndForget: FireAndForget,
-    private readonly git: Pick<EpicGit, 'symbolicBranch' | 'branchExists' | 'revParse' | 'createBranch' | 'deleteBranch' | 'branchCheckedOutAt' | 'isAncestor'> = Git,
+    private readonly git: Pick<EpicGit, 'symbolicBranch' | 'branchExists' | 'revParse' | 'createBranch' | 'deleteBranch' | 'branchCheckedOutAt' | 'isAncestor' | 'taskMergeCommit'> = Git,
     private readonly onError: (msg: string) => void = logger.error,
     private epicIntegrate?: EpicIntegrateTrigger,
     private epicRefresh?: EpicRefreshTrigger,
@@ -720,7 +794,7 @@ export class EpicLifecycle {
     this.operations = operations;
   }
 
-  attachIntegrationBranchRetired(listener: (event: { epicRef: TrackerRef; branch: string; baseBranch: string }) => Promise<void>): void {
+  attachIntegrationBranchRetired(listener: (event: RetiredEpicBranch) => Promise<void>): void {
     this.onIntegrationBranchRetired = listener;
   }
 
@@ -754,39 +828,47 @@ export class EpicLifecycle {
   private async refreshDriftedEpics(defaultBranch: string, epics: readonly { ref: TrackerRef }[]): Promise<void> {
     if (!this.epicRefresh || epics.length === 0) return;
     const rows = await this.tasks.list(this.workspaceId == null ? undefined : { workspaceId: this.workspaceId });
+    let childPaths: string[] | undefined;
     for (const epic of epics) {
       if (this.isInPlace(epic.ref, rows)) continue;
-      const branch = integrationBranchName(epic.ref);
-      if (!(await this.git.branchExists(this.workingDir, branch))) continue;
-      if (await this.git.isAncestor(this.workingDir, branch, defaultBranch)) continue;
-      try {
-        const outcome = await this.epicRefresh.refresh({ ref: epic.ref, workspaceId: this.workspaceId ?? undefined, repoDir: this.workingDir, defaultBranch });
-        if (outcome.status !== 'refreshed') {
-          const why = 'reason' in outcome ? outcome.reason : outcome.detail;
-          const log = outcome.status === 'resolving' || outcome.status === 'backing-off' ? logger.debug : logger.warn;
-          log(`epic ${epic.ref} still behind ${defaultBranch} after refresh: ${outcome.status} (${why})`);
-        }
-      } catch (err) {
-        this.onError(`epic ${epic.ref} integration refresh failed: ${String(err)}`);
-      } finally {
-        this.staleByEpic.delete(epic.ref);
+      if (!(await this.git.branchExists(this.workingDir, integrationBranchName(epic.ref)))) continue;
+      const membersCompleted = this.membersCompleted(epic.ref, rows);
+      await this.refreshIfBehind({ ref: epic.ref, workspaceId: this.workspaceId ?? undefined, repoDir: this.workingDir, defaultBranch }, membersCompleted);
+      childPaths ??= await childRepoPaths(this.workingDir);
+      await forEachYielding(await epicChildRepos(this.workingDir, epic.ref, childPaths), async ({ path, dir, baseBranch }) => {
+        if (baseBranch !== null) await this.refreshIfBehind({ ref: epic.ref, workspaceId: this.workspaceId ?? undefined, repoDir: dir, childPath: path, defaultBranch: baseBranch }, membersCompleted);
+      });
+    }
+  }
+
+  private membersCompleted(epicRef: TrackerRef, rows: readonly TaskRow[]): boolean {
+    const byRef = new Map(rows.map((row) => [row.trackerRef, row]));
+    return this.membersOf(epicRef).every((ref) => reduceMemberState(byRef.get(ref)) === 'completed');
+  }
+
+  private async refreshIfBehind(target: EpicRefreshTarget, membersCompleted: boolean): Promise<void> {
+    const { ref, repoDir, childPath, defaultBranch } = target;
+    const branch = integrationBranchName(ref);
+    if (await this.git.isAncestor(repoDir, branch, defaultBranch)) return;
+    const where = childPath === undefined ? '' : ` in Child Repo ${childPath}`;
+    try {
+      // After an interrupted publish, moving the branch would hide the merge commit that integration has yet to record.
+      if (membersCompleted && (await this.git.taskMergeCommit(repoDir, defaultBranch, branch)) !== null) return;
+      const outcome = await this.epicRefresh!.refresh(target);
+      if (outcome.status !== 'refreshed') {
+        const why = 'reason' in outcome ? outcome.reason : outcome.detail;
+        const log = outcome.status === 'resolving' || outcome.status === 'backing-off' ? logger.debug : logger.warn;
+        log(`epic ${ref} still behind ${defaultBranch}${where} after refresh: ${outcome.status} (${why})`);
       }
+    } catch (err) {
+      this.onError(`epic ${ref} integration refresh${where} failed: ${String(err)}`);
+    } finally {
+      this.staleByEpic.delete(ref);
     }
   }
 
   async reconcile(tickets: Ticket[], mirrored: TaskRow[]): Promise<void> {
-    this.staleByEpic.clear();
-    this.latestTickets = tickets;
-    const mirroredWithDeps = mirrored.length > 0 ? await this.tasks.listWithDeps({ workspaceId: mirrored[0]!.workspaceId ?? undefined }) : [];
-    const readinessByRef = new Map<TrackerRef, { agentWorkable: boolean }>();
-    for (const task of mirroredWithDeps) {
-      if (task.origin === 'mirrored' && task.trackerRef !== null) readinessByRef.set(task.trackerRef, { agentWorkable: task.agentWorkable });
-    }
-    const epics = deriveLeafEpics(tickets, readinessByRef);
-    this.leafEpicRefs = new Set(epics.map((epic) => epic.ref));
-    const readyRefs = new Set<TrackerRef>();
-    for (const epic of epics) for (const ref of epic.ready) readyRefs.add(ref);
-    this.readyMemberRefs = readyRefs;
+    const { epics, readinessByRef, byRef } = await this.deriveReadyEpics(tickets, mirrored);
 
     let cachedDefault: string | null | undefined;
     const defaultBranchOnce = async (): Promise<string | null> => {
@@ -797,66 +879,98 @@ export class EpicLifecycle {
       const defaultBranch = await defaultBranchOnce();
       if (defaultBranch !== null) await this.refreshDriftedEpics(defaultBranch, epics);
     }
-    if (readyRefs.size === 0 && this.epicIntegrate === undefined) return;
+    if (this.readyMemberRefs.size === 0 && this.epicIntegrate === undefined) return;
 
-    const byRef = new Map<TrackerRef, TaskRow>();
-    for (const task of mirrored) if (task.trackerRef != null) byRef.set(task.trackerRef, task);
     const defaultBranch = await defaultBranchOnce();
     if (defaultBranch === null) return;
 
     for (const epic of epics) {
-      const branch = integrationBranchName(epic.ref);
       const inPlace = this.isInPlace(epic.ref, mirrored, epic.members);
-      if (!inPlace) {
-        const readyWorktreeRefs = epic.ready.filter((ref) => byRef.get(ref)?.isolationMode === 'worktree');
-        if (readyWorktreeRefs.length > 0) {
-          try {
-            await this.operations.run({
-              repoDir: this.workingDir,
-              epicRef: epic.ref,
-              epicTitle: epic.title,
-              type: 'cut',
-              attributes: { 'epic.integration_branch': branch },
-              work: () => this.ensureIntegrationBranch(branch, defaultBranch),
-            });
-            for (const memberRef of readyWorktreeRefs) {
-              const task = byRef.get(memberRef);
-              if (!task) continue;
-              const live = await this.tasks.get(task.id);
-              if (PRE_SPAWN.has(live.state) && live.baseBranch !== branch) await this.tasks.setBaseBranch(live.id, branch);
-            }
-          } catch (err) {
-            const reason = `integration branch reconcile failed: ${String(err)}`;
-            this.operations.fail({ repoDir: this.workingDir, epicRef: epic.ref, reason });
-            this.onError(`epic ${epic.ref} ${reason}`);
-          }
-        }
-        for (const memberRef of epic.members) {
-          const task = byRef.get(memberRef);
-          if (!task || task.isolationMode !== 'direct') continue;
-          const live = await this.tasks.get(task.id);
-          if (PRE_SPAWN.has(live.state) && live.baseBranch === branch) await this.tasks.setBaseBranch(live.id, null);
-        }
-      }
+      if (!inPlace) await this.syncMemberBases(epic, byRef, defaultBranch);
       await this.submitWholeEpicIntegrate(epic, byRef, inPlace);
     }
+    await this.integrateClosedEpics(tickets, readinessByRef, mirrored, byRef);
+  }
 
-    // Closed-but-unintegrated Epics: a leaf Epic whose ticket was closed while its
-    // integration branch still holds unmerged work would otherwise strand forever
-    // (the open-only derivation above never surfaces it). Offer any closed leaf
-    // with a live integration branch to the same integrate; the whole-Epic verify
-    // gate inside `submit` is what protects against folding abandoned or broken
-    // work — an already-merged branch short-circuits to integrated, an
-    // unverifiable one escalates.
-    if (this.epicIntegrate) {
-      const closed = deriveLeafEpics(tickets, readinessByRef, { includeClosed: true }).filter(
-        (epic) => !this.leafEpicRefs.has(epic.ref),
-      );
-      for (const epic of closed) {
-        const inPlace = this.isInPlace(epic.ref, mirrored, epic.members);
-        if (!inPlace && !(await this.git.branchExists(this.workingDir, integrationBranchName(epic.ref)))) continue;
-        await this.submitWholeEpicIntegrate(epic, byRef, inPlace);
+  private async deriveReadyEpics(tickets: Ticket[], mirrored: TaskRow[]): Promise<{
+    epics: DerivedEpic[];
+    readinessByRef: Map<TrackerRef, { agentWorkable: boolean }>;
+    byRef: Map<TrackerRef, TaskRow>;
+  }> {
+    this.staleByEpic.clear();
+    this.latestTickets = tickets;
+    const mirroredWithDeps = mirrored.length > 0 ? await this.tasks.listWithDeps({ workspaceId: mirrored[0]!.workspaceId ?? undefined }) : [];
+    const readinessByRef = new Map<TrackerRef, { agentWorkable: boolean }>();
+    for (const task of mirroredWithDeps) {
+      if (task.origin === 'mirrored' && task.trackerRef !== null) readinessByRef.set(task.trackerRef, { agentWorkable: task.agentWorkable });
+    }
+    const epics = deriveLeafEpics(tickets, readinessByRef);
+    this.leafEpicRefs = new Set(epics.map((epic) => epic.ref));
+    const byRef = new Map<TrackerRef, TaskRow>();
+    for (const task of mirrored) if (task.trackerRef != null) byRef.set(task.trackerRef, task);
+    const isHumanOnlyDueNow = (t: (typeof mirroredWithDeps)[number]) => t.humanOnly && t.openBlockerCount === 0 && t.state === 'ready' && t.trackerRef !== null;
+    const humanOnlyDueNowRefs = new Set(mirroredWithDeps.filter(isHumanOnlyDueNow).map((t) => t.trackerRef));
+    for (const epic of epics) epic.ready = epic.members.filter((ref) => epic.ready.includes(ref) || humanOnlyDueNowRefs.has(ref));
+    const readyRefs = new Set<TrackerRef>();
+    for (const epic of epics) for (const ref of epic.ready) readyRefs.add(ref);
+    this.readyMemberRefs = readyRefs;
+    return { epics, readinessByRef, byRef };
+  }
+
+  private async syncMemberBases(epic: DerivedEpic, byRef: ReadonlyMap<TrackerRef, TaskRow>, defaultBranch: string): Promise<void> {
+    const branch = integrationBranchName(epic.ref);
+    const unfinishedReadyWorktreeRefs = epic.ready.filter((ref) => byRef.get(ref)?.isolationMode === 'worktree' && reduceMemberState(byRef.get(ref)) !== 'completed');
+    if (unfinishedReadyWorktreeRefs.length > 0) await this.cutAndAssignBranch(epic, unfinishedReadyWorktreeRefs, byRef, defaultBranch);
+    else if (epic.members.some((ref) => reduceMemberState(byRef.get(ref)) !== 'completed')) await this.cutLateChildBranches(epic.ref, branch);
+    for (const memberRef of epic.members) {
+      const task = byRef.get(memberRef);
+      if (!task || task.isolationMode !== 'direct') continue;
+      const live = await this.tasks.get(task.id);
+      if (PRE_SPAWN.has(live.state) && live.baseBranch === branch) await this.tasks.setBaseBranch(live.id, null);
+    }
+  }
+
+  private async cutAndAssignBranch(epic: DerivedEpic, memberRefs: readonly TrackerRef[], byRef: ReadonlyMap<TrackerRef, TaskRow>, defaultBranch: string): Promise<void> {
+    const branch = integrationBranchName(epic.ref);
+    try {
+      await this.operations.run({
+        repoDir: this.workingDir,
+        epicRef: epic.ref,
+        epicTitle: epic.title,
+        type: 'cut',
+        attributes: { 'epic.integration_branch': branch },
+        work: async () => {
+          await this.ensureIntegrationBranch(branch, defaultBranch);
+          await this.ensureChildBranches(branch);
+        },
+      });
+      for (const memberRef of memberRefs) {
+        const task = byRef.get(memberRef);
+        if (!task) continue;
+        const live = await this.tasks.get(task.id);
+        if (PRE_SPAWN.has(live.state) && live.baseBranch !== branch) await this.tasks.setBaseBranch(live.id, branch);
       }
+    } catch (err) {
+      const reason = `integration branch reconcile failed: ${String(err)}`;
+      this.operations.fail({ repoDir: this.workingDir, epicRef: epic.ref, reason });
+      this.onError(`epic ${epic.ref} ${reason}`);
+    }
+  }
+
+  private async integrateClosedEpics(
+    tickets: Ticket[],
+    readinessByRef: ReadonlyMap<TrackerRef, { agentWorkable: boolean }>,
+    mirrored: TaskRow[],
+    byRef: ReadonlyMap<TrackerRef, TaskRow>,
+  ): Promise<void> {
+    if (!this.epicIntegrate) return;
+    const closed = deriveLeafEpics(tickets, readinessByRef, { includeClosed: true }).filter(
+      (epic) => !this.leafEpicRefs.has(epic.ref),
+    );
+    for (const epic of closed) {
+      const inPlace = this.isInPlace(epic.ref, mirrored, epic.members);
+      if (!inPlace && !(await this.git.branchExists(this.workingDir, integrationBranchName(epic.ref)))) continue;
+      await this.submitWholeEpicIntegrate(epic, byRef, inPlace);
     }
   }
 
@@ -928,7 +1042,11 @@ export class EpicLifecycle {
     if (!(await this.tasks.epicHasEpicBlockers(workspaceId, epicRef))) return false;
     const base = await this.git.symbolicBranch(this.workingDir);
     if (base === null) return false;
-    return !(await this.git.isAncestor(this.workingDir, branch, base));
+    if (!(await this.git.isAncestor(this.workingDir, branch, base))) return true;
+    for (const { dir, baseBranch } of await epicChildRepos(this.workingDir, epicRef)) {
+      if (baseBranch !== null && !(await this.git.isAncestor(dir, branch, baseBranch))) return true;
+    }
+    return false;
   }
 
   private async isLeafEpic(epicRef: TrackerRef, workspaceId: number | null): Promise<boolean> {
@@ -942,20 +1060,58 @@ export class EpicLifecycle {
     return this.leafEpicRefs.has(epicRef);
   }
 
-  private async ensureIntegrationBranch(branch: string, defaultBranch: string): Promise<{ oid: string } | null> {
-    if (await this.git.branchExists(this.workingDir, branch)) return null;
+  /** Covers a Child Repo switched on mid-Epic when no ready Member would cut its branch. */
+  private async cutLateChildBranches(epicRef: TrackerRef, branch: string): Promise<void> {
     try {
-      await this.git.createBranch(this.workingDir, branch, defaultBranch);
-      const oid = await this.git.revParse(this.workingDir, branch);
-      await this.onIntegrationBranchEvent?.({ step: 'branch-created', branch, fromBranch: defaultBranch, oid });
-      return { oid };
+      // The Home Repo's lock keeps this from bringing back a branch that is being retired.
+      await withRepoLock(this.workingDir, async () => {
+        if (await this.git.branchExists(this.workingDir, branch)) await this.ensureChildBranches(branch);
+      });
     } catch (err) {
-      await this.onIntegrationBranchEvent?.({ step: 'branch-create-failed', branch, fromBranch: defaultBranch, error: errorMessage(err) });
-      throw err;
+      this.onError(`epic ${epicRef} could not cut ${branch} in every Child Repo: ${String(err)}`);
     }
   }
 
+  private async ensureChildBranches(branch: string): Promise<void> {
+    const paths = await this.tasks.workContexts.childRepoPaths({ workspaceId: this.workspaceId ?? null, workingDir: this.workingDir });
+    await forEachYielding(paths, (path) => ensureChildEpicBranch(this.workingDir, path, branch, (step) => this.onIntegrationBranchEvent?.(step)));
+  }
+
+  private ensureIntegrationBranch(branch: string, defaultBranch: string): Promise<void> {
+    return withRepoLock(this.workingDir, async () => {
+      if (await this.git.branchExists(this.workingDir, branch)) return;
+      try {
+        await this.git.createBranch(this.workingDir, branch, defaultBranch);
+        const oid = await this.git.revParse(this.workingDir, branch);
+        await this.onIntegrationBranchEvent?.({ step: 'branch-created', branch, fromBranch: defaultBranch, oid });
+      } catch (err) {
+        await this.onIntegrationBranchEvent?.({ step: 'branch-create-failed', branch, fromBranch: defaultBranch, error: errorMessage(err) });
+        throw err;
+      }
+    });
+  }
+
+  /** The Home Repo's branch goes last, so an interrupted retirement is picked up again. */
   async retireIntegrationBranch(epicRef: TrackerRef): Promise<boolean> {
+    return withRepoLock(this.workingDir, async () => {
+      await retireChildEpicBranches(
+        this.workingDir,
+        epicRef,
+        (repo) => this.unpublish(repo, integrationBranchName(epicRef)),
+        async ({ path, baseBranch }) => {
+          await this.onIntegrationBranchRetired?.({ epicRef, branch: integrationBranchName(epicRef), baseBranch: baseBranch ?? 'HEAD', repo: path });
+        },
+        ({ path }, error) => this.onError(`epic ${epicRef} integration branch retire failed in Child Repo ${path}: ${errorMessage(error)}`),
+      );
+      return this.retireHomeBranch(epicRef);
+    });
+  }
+
+  private unpublish(repo: { path: string; dir: string }, branch: string): Promise<void> {
+    return unpublishEpicBranch(repo, branch, (step) => this.onIntegrationBranchEvent?.(step));
+  }
+
+  private async retireHomeBranch(epicRef: TrackerRef): Promise<boolean> {
     const branch = integrationBranchName(epicRef);
     const defaultBranch = await this.git.symbolicBranch(this.workingDir);
     if (defaultBranch === null || !(await this.git.branchExists(this.workingDir, branch))) return false;
@@ -979,6 +1135,7 @@ export class EpicLifecycle {
         if (!(await this.git.branchExists(worktreeDir, branch))) return;
         if ((await this.git.branchCheckedOutAt(worktreeDir, branch)) !== null) return;
         if (!(await this.git.isAncestor(worktreeDir, defaultBranch, branch))) return;
+        await this.unpublish({ path: HOME_REPO_PATH, dir: this.workingDir }, branch);
         await withRepoLock(this.workingDir, () => this.git.deleteBranch(worktreeDir, branch));
         retired = true;
       },

@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildApp } from './server/app.js';
-import { defaultDataDir, verifyChannelsUnconfigured } from './config.js';
+import { defaultDataDir } from './config.js';
 import { acquireLock, releaseLock } from './daemon.js';
 import { initializeTelemetry, resolveTelemetryOptions } from './telemetry.js';
 import { logger } from './logger.js';
@@ -22,6 +22,12 @@ import { startOperation } from './telemetry/operations.js';
 import { displayUrl, type CliOutcome } from './cli-commands.js';
 import { parseCorsOrigins } from './server/cors.js';
 import { createServiceManager, CURRENT_UNIT_REVISION, unitRevision } from './service-manager.js';
+
+/** A launch via `npx`/npm scripts exports user-level `allow-scripts`, which `npm i --prefix` rejects (EALLOWSCRIPTS). */
+function installEnv(): NodeJS.ProcessEnv {
+  const { npm_config_allow_scripts: _, ...env } = process.env;
+  return env;
+}
 
 export interface SystemdGuardRevisionDeps {
   systemUnitPath: string;
@@ -249,7 +255,7 @@ export async function runServer(values: ServeValues, rest: string[]): Promise<Cl
               await installManagedUpgrade({
                 dataDir,
                 target,
-                run: async (file, args) => execFileAsync(file, args),
+                run: async (file, args) => execFileAsync(file, args, { env: installEnv() }),
               });
             },
             verify: async (target) => {
@@ -333,12 +339,6 @@ export async function runServer(values: ServeValues, rest: string[]): Promise<Cl
       `No operator password set — Harmonic is running ungated${loopback ? '' : ` and reachable on ${host}`}.\n` +
         (loopback ? '' : '  Anyone who can reach this address has full access. Bind to 127.0.0.1 or set a password.\n') +
         '  Set one any time: harmonic serve --password <password>   (or HARMONIC_PASSWORD)',
-    );
-  }
-  const { verify } = app.ctx.settingsStore.getGlobal();
-  if (verifyChannelsUnconfigured(verify)) {
-    logger.warn(
-      'No command verifier and no critic review are configured — merges will proceed with no verification at all. Configure one in Settings → Verification, or add commands/enable review for a workspace.',
     );
   }
   await app.listen({ port, host });

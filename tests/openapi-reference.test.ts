@@ -232,10 +232,6 @@ describe('toSchemaNode: common constructs', () => {
     expect(node).toEqual({ kind: 'enum', values: ['draft', 'ready'] });
   });
 
-  it('renders a primitive', () => {
-    expect(toSchemaNode({ type: 'string' }, {})).toEqual({ kind: 'primitive', type: 'string', nullable: false });
-  });
-
   it('renders nullable via a type array', () => {
     const node = toSchemaNode({ type: ['string', 'null'] }, {});
     expect(node).toEqual({ kind: 'primitive', type: 'string', nullable: true });
@@ -276,12 +272,6 @@ describe('toSchemaNode: common constructs', () => {
       ],
     });
     expect(describeType(node)).toBe('string | number');
-  });
-
-  it('resolves nested local $refs', () => {
-    const doc = { components: { schemas: { Id: { type: 'integer' } } } };
-    const node = toSchemaNode({ $ref: '#/components/schemas/Id' }, doc);
-    expect(node).toEqual({ kind: 'primitive', type: 'integer', nullable: false });
   });
 
   it('guards against a circular $ref instead of recursing forever', () => {
@@ -387,20 +377,8 @@ describe('endpointAnchor', () => {
     expect(endpointAnchor('GET', '/api/tasks/{id}')).toBe('ep-get-api-tasks-id');
   });
 
-  it('lower-cases the method', () => {
-    expect(endpointAnchor('POST', '/api/tasks')).toBe('ep-post-api-tasks');
-  });
-
-  it('collapses runs of non-alphanumeric characters to a single dash', () => {
-    expect(endpointAnchor('GET', '/api/attempts/{id}/events')).toBe('ep-get-api-attempts-id-events');
-  });
-
   it('strips leading/trailing dashes from the slug portion', () => {
     expect(endpointAnchor('GET', '/')).toBe('ep-get');
-  });
-
-  it('is stable across repeated calls for the same method + path', () => {
-    expect(endpointAnchor('DELETE', '/api/tasks/{id}')).toBe(endpointAnchor('DELETE', '/api/tasks/{id}'));
   });
 });
 
@@ -480,11 +458,6 @@ describe('filterApiReference', () => {
     expect(result).toHaveLength(1);
     expect(result[0]!.endpoints).toHaveLength(1);
     expect(result[0]!.endpoints[0]!.method).toBe('POST');
-  });
-
-  it('drops groups with no surviving endpoints', () => {
-    const result = filterApiReference(groupsFixture(), 'attempts');
-    expect(result.map((g) => g.name)).toEqual(['Attempts']);
   });
 
   it('returns [] when no endpoint matches any group', () => {

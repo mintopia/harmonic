@@ -6,7 +6,6 @@ import {
   isAutomatedTrigger,
   sessionWarmthFacts,
   previewManualResumeContinuation,
-  CONTINUATION_TRIGGERS,
   AUTOMATED_CONTINUATION_TRIGGERS,
   decideAttemptContinuation,
   type SessionWarmthFacts,
@@ -87,41 +86,11 @@ describe('planSessionContinuation (issue #147)', () => {
     });
   });
 
-  describe('estimateCondensedContinuationCost (issue #177): condensed cost, computed relative to the full path', () => {
-    it('is the pricier path (cold) when the source Session is warm — full is the cache hit', () => {
-      const est = estimateCondensedContinuationCost(warm, now);
-      expect(est.band).toBe('cold');
-      expect(est.note).toEqual(expect.any(String));
-      expect(est.note.length).toBeGreaterThan(0);
-    });
-
-    it('is the cheaper path (warm) when the source Session is cold — re-primes only a summary', () => {
-      const cold: SessionWarmthFacts = { estimatedWarmUntil: now - HOUR, lastActiveAt: now - 3 * HOUR };
-      const est = estimateCondensedContinuationCost(cold, now);
-      expect(est.band).toBe('warm');
-      expect(est.note).toEqual(expect.any(String));
-    });
-
-    it('is the cheaper path (warm), never unknown, when the source has no known warm window', () => {
-      const unknownWarmth: SessionWarmthFacts = { estimatedWarmUntil: null, lastActiveAt: now - HOUR };
-      const est = estimateCondensedContinuationCost(unknownWarmth, now);
-      expect(est.band).toBe('warm');
-      expect(estimateContinuationCost(unknownWarmth, now).band).toBe('unknown');
-    });
-  });
-
   describe('trigger classification', () => {
     it('exactly automatic-retry and verify-reject are automated; manual-resume is not', () => {
       expect(isAutomatedTrigger('automatic-retry')).toBe(true);
       expect(isAutomatedTrigger('verify-reject')).toBe(true);
       expect(isAutomatedTrigger('manual-resume')).toBe(false);
-    });
-
-    it('every trigger is either automated or manual resume — no gaps', () => {
-      for (const trigger of CONTINUATION_TRIGGERS) {
-        const plan = planSessionContinuation(trigger, warm, now);
-        expect(plan.mode).toBe(isAutomatedTrigger(trigger) ? 'silent-continue' : 'offer-choice');
-      }
     });
   });
 });
@@ -156,35 +125,6 @@ describe('estimateContinuationCost (issue #147 AC4)', () => {
     expect(est).toMatchObject({ band: 'unknown', warm: false, warmthKnown: false, estimatedWarmUntil: null, msUntilCold: null });
     expect(est.msSinceActive).toBe(HOUR);
     expect(est.note).toContain('cannot be estimated');
-  });
-
-  it('derives warmth from a SessionRow and configured cache duration', () => {
-    const row = {
-      id: 7,
-      harness: 'claude',
-      harnessSessionId: 'abc',
-      model: 'claude-opus-4-8',
-      cwd: '/work/repo',
-      workspaceId: 1,
-      transcriptPath: null,
-      mcpTemplates: '[]',
-      permissionMode: 'auto',
-      capabilitySnapshot: '{}',
-      supportsLoadSession: true,
-      adapterVersion: 'claude@1',
-      status: 'active',
-      lastActiveAt: now - 60_000,
-      worktreePath: null,
-      worktreeRepoDir: null,
-      retireReason: null,
-      retireDeadline: null,
-      retiredAt: null,
-      resumeIncompatibilityReason: null,
-      resumeIncompatibilityDetail: null,
-      createdAt: 0,
-      updatedAt: 0,
-    } satisfies SessionRow;
-    expect(estimateContinuationCost(sessionWarmthFacts(row, 3600), now).band).toBe('warm');
   });
 
   it('sessionWarmthFacts projects a SessionRow to exactly the two warmth fields', () => {

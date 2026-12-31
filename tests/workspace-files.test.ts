@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeAll, afterAll, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, fstatSync, readFileSync, statSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -104,8 +104,9 @@ describe('workspace Files API (issue #584)', () => {
   it('closes the file descriptor when the client aborts a raw download mid-stream', async () => {
     const big = join(root, 'big.bin');
     writeFileSync(big, Buffer.alloc(64 * 1024 * 1024));
-    const openFds = () => readdirSync('/proc/self/fd').filter((fd) => {
-      try { return readlinkSync(`/proc/self/fd/${fd}`) === big; } catch { return false; }
+    const { dev, ino } = statSync(big);
+    const openFds = () => Array.from({ length: 4096 }, (_, fd) => fd).filter((fd) => {
+      try { const s = fstatSync(fd); return s.dev === dev && s.ino === ino; } catch { return false; }
     }).length;
     await new Promise<void>((resolve, reject) => {
       const req = request(`${server.baseUrl}/api/fs/raw?workspaceId=1&path=big.bin`, { headers: { cookie: `harmonic_session=${server.sessionToken}` } }, (res) => {
@@ -159,10 +160,11 @@ describe('workspace Files API (issue #584)', () => {
     const response = await server.api('GET', '/api/git/status?workspaceId=1');
     expect(response.status).toBe(200);
     expect(response.body).toEqual({
+      repos: [{ state: 'read', path: '', branch: 'main' }],
       entries: expect.arrayContaining([
-        { path: 'README.md', indexStatus: '.', worktreeStatus: 'M' },
-        { path: 'src/staged.ts', indexStatus: 'A', worktreeStatus: '.' },
-        { path: 'untracked.txt', indexStatus: '?', worktreeStatus: '?' },
+        { path: 'README.md', repo: '', indexStatus: '.', worktreeStatus: 'M' },
+        { path: 'src/staged.ts', repo: '', indexStatus: 'A', worktreeStatus: '.' },
+        { path: 'untracked.txt', repo: '', indexStatus: '?', worktreeStatus: '?' },
       ]),
     });
     expect(readFileSync(join(root, '.git', 'index'))).toEqual(indexBefore);
@@ -182,13 +184,13 @@ describe('workspace Files API (issue #584)', () => {
     const stage = await server.api('POST', '/api/git/stage', { workspaceId: 1, paths: ['README.md'] });
     expect(stage.status).toBe(200);
     expect((await server.api('GET', '/api/git/status?workspaceId=1')).body.entries).toEqual(expect.arrayContaining([
-      { path: 'README.md', indexStatus: 'M', worktreeStatus: '.' },
+      { path: 'README.md', repo: '', indexStatus: 'M', worktreeStatus: '.' },
     ]));
 
     const unstage = await server.api('POST', '/api/git/unstage', { workspaceId: 1, paths: ['README.md'] });
     expect(unstage.status).toBe(200);
     expect((await server.api('GET', '/api/git/status?workspaceId=1')).body.entries).toEqual(expect.arrayContaining([
-      { path: 'README.md', indexStatus: '.', worktreeStatus: 'M' },
+      { path: 'README.md', repo: '', indexStatus: '.', worktreeStatus: 'M' },
     ]));
 
     const discard = await server.api('POST', '/api/git/discard', { workspaceId: 1, paths: ['untracked.txt'] });
@@ -201,7 +203,7 @@ describe('workspace Files API (issue #584)', () => {
     writeFileSync(join(root, 'README.md'), '# Changed again\n');
     await server.api('POST', '/api/git/discard', { workspaceId: 1, paths: ['README.md'] });
     expect((await server.api('GET', '/api/git/status?workspaceId=1')).body.entries).toEqual(expect.arrayContaining([
-      { path: 'README.md', indexStatus: 'M', worktreeStatus: '.' },
+      { path: 'README.md', repo: '', indexStatus: 'M', worktreeStatus: '.' },
     ]));
     const commit = await server.api('POST', '/api/git/commit', { workspaceId: 1, message: 'Update readme' });
     expect(commit.status).toBe(200);

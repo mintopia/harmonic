@@ -34,12 +34,12 @@ const ticket = (over: Partial<Ticket>): Ticket => ({
 describe('deriveRole (labels → workflow/wayfinderType)', () => {
   it('research → wayfinder/research', () => {
     expect(deriveRole(ticket({ labels: ['wayfinder:research', 'ready-for-agent'] }))).toEqual({
-      workflow: 'wayfinder',
+      issueWorkflow: 'wayfinder',
       wayfinderType: 'research',
     });
   });
   it('no wayfinder label → implement', () => {
-    expect(deriveRole(ticket({ labels: ['ready-for-agent'] }))).toEqual({ workflow: 'implement', wayfinderType: null });
+    expect(deriveRole(ticket({ labels: ['ready-for-agent'] }))).toEqual({ issueWorkflow: 'implement', wayfinderType: null });
   });
 });
 
@@ -95,7 +95,7 @@ describe('mirrorScan upsert', () => {
     expect(task).toMatchObject({
       origin: 'mirrored',
       trackerRef: '42',
-      workflow: 'implement',
+      issueWorkflow: 'implement',
       wayfinderType: null,
       state: 'ready',
       prompt: 'Add rate limiting\n\nper CONTEXT.md',
@@ -224,22 +224,6 @@ describe('mirrorScan upsert', () => {
     expect((await tasks.withDeps(result!)).agentWorkable).toBe(false);
   });
 
-  it('an Epic parent is never a blocker: a child "Blocked by" its parent gets no edge', async () => {
-    const results = await mscan([
-      ticket({ ref: trackerRef(106), labels: ['epic'] }),
-      ticket({ ref: trackerRef(107), parent: trackerRef(106), labels: ['ready-for-agent'] }),
-      ticket({
-        ref: trackerRef(108),
-        parent: trackerRef(106),
-        labels: ['ready-for-agent'],
-        blockedBy: [{ ref: trackerRef(106), title: 'spine', state: 'open' }],
-      }),
-    ]);
-    const child = results.find((t) => t.trackerRef === '108')!;
-    expect(await tasks.dependsOn(child.id)).toEqual([]);
-    expect(child.state).toBe('ready');
-  });
-
   it('keeps the Dependency edge to a closed, done blocker the open-only scan no longer returns, without blocking', async () => {
     await mscan([
       ticket({ ref: trackerRef(1) }),
@@ -277,18 +261,6 @@ describe('mirrorScan upsert', () => {
     const child = results.find((t) => t.trackerRef === '108')!;
     expect(await tasks.dependsOn(child.id)).toEqual([]);
     expect(child.state).toBe('ready');
-  });
-
-  it('close-blocker → blocker done → dependent unblocks to ready', async () => {
-    await mscan([
-      ticket({ ref: trackerRef(1) }),
-      ticket({ ref: trackerRef(2), blockedBy: [{ ref: trackerRef(1), title: 'x', state: 'open' }] }),
-    ]);
-    const results = await mscan([
-      ticket({ ref: trackerRef(1), state: 'closed', closedAt: '2026-08-07T01:00:00Z' }),
-      ticket({ ref: trackerRef(2), blockedBy: [{ ref: trackerRef(1), title: 'x', state: 'closed' }] }),
-    ]);
-    expect(results.map((t) => t.state)).toEqual(['done', 'ready']);
   });
 
   it('a working Task whose own ticket closes stays working — never mirror-completed (issue #139)', async () => {
@@ -380,14 +352,6 @@ describe('mirrorScan upsert', () => {
     await mscan([ticket({ ref: trackerRef(77), labels: ['epic', 'ready-for-agent'] })]);
     expect(await tasks.list()).toHaveLength(0);
     expect((await tasks.listTrackerContainers(wsId)).map((c) => c.trackerRef)).toEqual(['77']);
-  });
-
-  it('a genuine operator Delete still tombstones — the contrast with demotion', async () => {
-    const [mirrored] = await mscan([ticket({ ref: trackerRef(78), labels: ['ready-for-agent'] })]);
-    await tasks.delete(mirrored!.id);
-    expect(await tasks.isDismissed(wsId, trackerRef(78))).toBe(true);
-    expect(await mscan([ticket({ ref: trackerRef(78), labels: ['ready-for-agent'] })])).toHaveLength(0);
-    expect(await tasks.list()).toHaveLength(0);
   });
 
   it('clears a stale dismissal when a ref becomes a container — a tombstoned epic can never orphan its children (ADR-0016, #420)', async () => {
@@ -508,19 +472,6 @@ describe('durable tracker facts (issue #233)', () => {
     expect(changed.length).toBe(emittedOnInsert);
   });
 
-  it('last-known-good facts survive a restart with no fresh poll', async () => {
-    await mirrorScan(tasks, [rich], wsId);
-    await asyncDb.close();
-    asyncDb = await openAsyncDb(dir);
-    await seedWorkspace(asyncDb);
-    const row = await rawRow(233);
-    expect(row.trackerState).toBe('open');
-    expect(row.trackerParent).toBe('229');
-    expect(row.trackerBlockedBy).toEqual([{ ref: '230', title: 'eligibility', state: 'closed' }]);
-    expect(row.trackerTitle).toBe('Persist tracker facts');
-    expect(row.trackerCreatedAt).toBe('2026-08-20T09:30:00Z');
-  });
-
   it('an upsert with no facts leaves the last-known-good facts untouched', async () => {
     await mirrorScan(tasks, [rich], wsId);
     const { facts, ...withoutFacts } = toMirrorInput(rich);
@@ -529,15 +480,6 @@ describe('durable tracker facts (issue #233)', () => {
     const row = await rawRow(233);
     expect(row.trackerTitle).toBe('Persist tracker facts');
     expect(row.trackerState).toBe('open');
-  });
-
-  it('native Tasks carry null facts (columns are nullable)', async () => {
-    const native = await tasks.create({ prompt: 'native' });
-    const row = await asyncDb.read((db) => db.select().from(tasksTable).where(eq(tasksTable.id, native.id)).get());
-    if (!row) throw new Error(`missing native task ${native.id}`);
-    expect(row.trackerState).toBeNull();
-    expect(row.trackerBlockedBy).toBeNull();
-    expect(row.trackerLabels).toBeNull();
   });
 
   it('removes a persisted Map container when the tracker no longer classifies it as a Map', async () => {

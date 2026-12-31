@@ -17,18 +17,16 @@ import {
   type WorkspaceRow,
   type WorkspaceIdentityRow,
 } from '../db/schema.js';
-import { PROMPT_FRAGMENT_OVERRIDE_KEYS, unknownWorkspaceFragmentIssues, type PromptFragmentOverrides } from './prompt-fragments.js';
-import { EXPORT_STATES, exportDirectoryPathSchema, exportS3EndpointSchema, promptFragmentOverrideShape, redactPatternsSchema } from '../config.js';
+import { CLASSIFIER_BACKENDS, classifierEndpointSchema, EXPORT_STATES, excludedDirectorySchema, modelOptionOverrideSchema, exportDirectoryPathSchema, exportS3EndpointSchema, redactPatternsSchema } from '../config.js';
 import { DomainError } from './errors.js';
+import { secretNameSchema } from '../secrets/secret-service.js';
 import { WORKSPACE_COLORS, WORKSPACE_BADGE_INK } from './workspace-colors.js';
 import { deleteAttemptsAndChildrenAsync, deleteEpicAttemptsAndChildrenAsync } from './attempt-cascade.js';
+import { workspaceWorkflowVarsSchema } from './workflow-vars.js';
 import {
-  verificationCommandOverrideSchema,
   routingLabelOverrideSchema,
-  taskVerificationCriticOverrideSchema,
-  epicVerificationCriticOverrideSchema,
+  workflowLabelOverrideSchema,
   budgetGuardrailSchema,
-  MERGE_FATES,
 } from '../config.js';
 import { configuredTrackerSchema } from '../tracker/configured.js';
 import { triageLabelsOverrideSchema } from '../tracker/triage-labels.js';
@@ -44,11 +42,6 @@ const workspaceColorSchema = z.string().regex(/^#[0-9a-fA-F]{6}$/, 'color must b
     .reduce((sum, channel, index) => sum + channel * [0.2126, 0.7152, 0.0722][index]!, 0);
   return (luminance + 0.05) / 0.05 >= 4.5;
 }, 'color must provide AA contrast with the badge initial');
-
-const excludedDirectorySchema = z.string().min(1).refine(
-  (path) => path === path.split('/').filter(Boolean).join('/') && !path.includes('\\') && !path.split('/').includes('.') && !path.split('/').includes('..'),
-  'excluded directory must be a canonical relative path within the workspace',
-);
 
 export const createWorkspaceInputSchema = z.object({
   name: z.string().min(1, 'name is required').meta({ example: 'Harmonic' }),
@@ -83,44 +76,44 @@ export const workspaceOverridesSchema = z.object({
   agentMessagesSendCap: z.number().int().min(1).nullable().optional().meta({ example: 10 }),
   maxAttempts: z.number().int().min(1).nullable().optional().meta({ example: 2 }),
   contextReuseTokenLimit: z.number().int().min(0).nullable().optional().meta({ example: 200_000 }),
-  taskPreMergeCommands: verificationCommandOverrideSchema.nullable().optional(),
-  taskPreMergeCritics: taskVerificationCriticOverrideSchema.nullable().optional(),
-  taskPostMergeCommands: verificationCommandOverrideSchema.nullable().optional(),
-  taskPostMergeCritics: taskVerificationCriticOverrideSchema.nullable().optional(),
-  epicPreMergeCommands: verificationCommandOverrideSchema.nullable().optional(),
-  epicPreMergeCritics: epicVerificationCriticOverrideSchema.nullable().optional(),
   /** Routing Label overlay; null inherits every global Routing Label in order. */
   routingLabels: routingLabelOverrideSchema.nullable().optional(),
+  /** `local` is always available; null inherits every enabled target. */
+  executionTargets: z.array(z.string().min(1).max(64)).max(100).nullable().optional().meta({ example: ['k8s-prod'] }),
+  workflow: z.string().min(1).nullable().optional().meta({ example: 'implement' }),
+  epicWorkflow: z.string().min(1).nullable().optional().meta({ example: 'epic' }),
+  workflowLabels: workflowLabelOverrideSchema.nullable().optional(),
+  workflowVars: workspaceWorkflowVarsSchema.nullable().optional().meta({ example: { implement: { maxAttempts: 3 } } }),
+  /** Ordered Model Option overlay (ADR-0037); null inherits every global, enabled. */
+  modelOptions: modelOptionOverrideSchema.nullable().optional(),
+  /** Route Classifier on/off override; null inherits off. */
+  classifierEnabled: z.boolean().nullable().optional().meta({ example: true }),
+  /** Workflow classifier on/off override; null inherits off. */
+  workflowClassifierEnabled: z.boolean().nullable().optional().meta({ example: true }),
+  classifierBackend: z.enum(CLASSIFIER_BACKENDS).nullable().optional().meta({ example: 'harness' }),
+  /** Seconds the Route Classifier may take before it abstains; null inherits 30. */
+  classifierTimeoutSeconds: z.number().positive().nullable().optional().meta({ example: 30 }),
+  /** OpenRouter model id for the TypeSafe backend; null inherits the default. */
+  classifierTypesafeModel: z.string().trim().min(1).nullable().optional().meta({ example: 'typesafe/jev-1.13' }),
+  /** Name of the ADR-0046 Secret holding the OpenRouter key; null means none. */
+  classifierTypesafeSecret: secretNameSchema.nullable().optional().meta({ example: 'OPENROUTER_API_KEY' }),
+  /** Harness the `harness` classifier backend runs on; null uses the Workspace default Harness. */
+  classifierHarness: z.string().min(1).nullable().optional().meta({ example: 'claude' }),
+  /** Model for the `harness` classifier backend; null uses that Harness's default or the Workspace default Model. */
+  classifierModel: z.string().min(1).nullable().optional().meta({ example: 'claude-sonnet-5-5' }),
+  /** OpenAI-compatible endpoint for the `openai-compatible` classifier backend; null means none is set. */
+  classifierEndpoint: classifierEndpointSchema.nullable().optional(),
   /** Budget-Guardrail override; null inherits `config.guardrails.budget`. */
   guardrailBudget: budgetGuardrailSchema.nullable().optional(),
   /** Progress-detector toggle override; null inherits `config.guardrails.progress`. */
   guardrailProgress: z.boolean().nullable().optional(),
   /** Tool-timeout bound override; null inherits `config.guardrails.toolTimeoutMinutes`. */
   toolTimeoutMinutes: z.number().positive().nullable().optional().meta({ example: 20 }),
-  /** Drive Prompt override; null inherits `config.drive.prompt`. */
-  drivePrompt: z.string().min(1).nullable().optional(),
-  /** Unattended-reminder override; null inherits `config.drive.unattendedReminder`. */
-  driveUnattendedReminder: z.string().min(1).nullable().optional(),
-  /** Continue-prompt override; null inherits `config.drive.continuePrompt`. */
-  driveContinuePrompt: z.string().min(1).nullable().optional(),
-  /** Merge Fate override; null inherits `config.drive.mergeFate`. */
-  driveMergeFate: z.enum(MERGE_FATES).nullable().optional().meta({ example: 'auto-merge' }),
-  /** Continue-attempts override; null inherits `config.drive.continueAttempts`. */
-  driveContinueAttempts: z.number().int().min(0).nullable().optional().meta({ example: 1 }),
-  /** Task Prompt override; null inherits `config.taskPrompt`. */
-  taskPrompt: z.string().min(1).nullable().optional(),
   pauseMessage: z.string().min(1).nullable().optional(),
-  ...promptFragmentOverrideShape,
-  /** Commit nudge override; null inherits `config.drive.commitNudge`. */
-  driveCommitNudge: z.string().min(1).nullable().optional(),
-  /** Task merge-conflict prompt override; null inherits `config.merge.conflictPrompt`. */
-  mergeConflictPrompt: z.string().min(1).meta({ example: '## Merge conflict resolution (turn {turn})' }).nullable().optional(),
   /** Epic integration merge-conflict prompt override; null inherits `config.merge.epicConflictPrompt`. */
   mergeEpicConflictPrompt: z.string().min(1).meta({ example: '## Epic integration merge conflict resolution (turn {turn})' }).nullable().optional(),
   /** Epic integration refresh prompt override; null inherits `config.merge.epicRefreshPrompt`. */
   mergeEpicRefreshPrompt: z.string().min(1).meta({ example: '## Epic integration refresh' }).nullable().optional(),
-  /** Epic verification resolver suffix override; null inherits `config.verify.epic.resolveSuffix`. */
-  verifyEpicResolveSuffix: z.string().min(1).meta({ example: 'Work in the checked-out integration branch `{branch}`.' }).nullable().optional(),
   /** Export-on-terminal toggle override; null inherits `config.export.enabled`. */
   exportEnabled: z.boolean().nullable().optional(),
   /** Export directory override (absolute); null inherits `config.export.directory.path`. */
@@ -140,13 +133,15 @@ export const workspaceOverridesSchema = z.object({
   configuredTracker: configuredTrackerSchema.nullable().optional(),
   /** Code-repository kind override; null detects it from the git remote. */
   codeRepository: codeRepositorySchema.nullable().optional().meta({ example: 'github' }),
+  /** Child Repos (Working Directory-relative, `/`-separated) switched off; null leaves every detected Child Repo on. */
+  disabledChildRepos: z.array(excludedDirectorySchema).nullable().optional().meta({ example: ['services/api'] }),
+  /** Code Repository kind per Child Repo path; null detects every Child Repo's from its origin. */
+  childCodeRepositories: z.record(excludedDirectorySchema, codeRepositorySchema).nullable().optional().meta({ example: { 'services/api': 'gitlab' } }),
   /** Triage Label overrides per role; null inherits the repo's role table, then the defaults. */
   triageLabels: triageLabelsOverrideSchema.nullable().optional(),
   /** Archive retention overrides; a null field inherits `config.archive.retain`. */
   archiveRetentionDays: z.number().int().positive().nullable().optional().meta({ example: 90 }),
   archiveRetentionMaxTotalMB: z.number().positive().nullable().optional().meta({ example: 2048 }),
-}).superRefine((overrides, ctx) => {
-  for (const issue of unknownWorkspaceFragmentIssues(overrides)) ctx.addIssue({ code: 'custom', ...issue });
 });
 export type WorkspaceOverrides = z.infer<typeof workspaceOverridesSchema>;
 
@@ -166,29 +161,28 @@ export const OVERRIDE_KEYS = [
   'agentMessagesSendCap',
   'maxAttempts',
   'contextReuseTokenLimit',
-  'taskPreMergeCommands',
-  'taskPreMergeCritics',
-  'taskPostMergeCommands',
-  'taskPostMergeCritics',
-  'epicPreMergeCommands',
-  'epicPreMergeCritics',
   'routingLabels',
+  'workflow',
+  'epicWorkflow',
+  'workflowLabels',
+  'workflowVars',
+  'modelOptions',
+  'executionTargets',
+  'workflowClassifierEnabled',
+  'classifierEnabled',
+  'classifierBackend',
+  'classifierTimeoutSeconds',
+  'classifierTypesafeModel',
+  'classifierTypesafeSecret',
+  'classifierHarness',
+  'classifierModel',
+  'classifierEndpoint',
   'guardrailBudget',
   'guardrailProgress',
   'toolTimeoutMinutes',
-  'drivePrompt',
-  'driveUnattendedReminder',
-  'driveContinuePrompt',
-  'driveMergeFate',
-  'driveContinueAttempts',
-  'taskPrompt',
   'pauseMessage',
-  ...PROMPT_FRAGMENT_OVERRIDE_KEYS,
-  'driveCommitNudge',
-  'mergeConflictPrompt',
   'mergeEpicConflictPrompt',
   'mergeEpicRefreshPrompt',
-  'verifyEpicResolveSuffix',
   'exportEnabled',
   'exportDirectoryPath',
   'exportS3Endpoint',
@@ -202,6 +196,8 @@ export const OVERRIDE_KEYS = [
   'exportIncludeStates',
   'configuredTracker',
   'codeRepository',
+  'disabledChildRepos',
+  'childCodeRepositories',
   'triageLabels',
   'archiveRetentionDays',
   'archiveRetentionMaxTotalMB',
@@ -219,10 +215,7 @@ export interface WorkspaceSettingsStore {
 
 export const updateWorkspaceInputSchema = createWorkspaceInputSchema
   .partial()
-  .extend({ ...workspaceOverridesSchema.shape, color: workspaceColorSchema.optional() })
-  .superRefine((input, ctx) => {
-    for (const issue of unknownWorkspaceFragmentIssues(input)) ctx.addIssue({ code: 'custom', ...issue });
-  });
+  .extend({ ...workspaceOverridesSchema.shape, color: workspaceColorSchema.optional() });
 export type UpdateWorkspaceInput = z.infer<typeof updateWorkspaceInputSchema>;
 
 /** The given Workspace, or the earliest-created one when `id` is omitted — the default-Workspace fallback. */
@@ -246,13 +239,14 @@ export class WorkspaceService {
   constructor(
     private readonly db: AsyncDbHandle,
     private readonly settings: WorkspaceSettingsStore,
+    private readonly defaultExcludedDirectories: () => readonly string[] = () => DEFAULT_EXCLUDED_DIRECTORIES,
   ) {}
 
   private compose(row: WorkspaceIdentityRow): WorkspaceRow {
     const o = this.settings.getOverrides(row.id);
     return {
       ...row,
-      excludedDirectories: o.excludedDirectories ?? [...DEFAULT_EXCLUDED_DIRECTORIES],
+      excludedDirectories: o.excludedDirectories ?? [...this.defaultExcludedDirectories()],
       harness: o.harness,
       model: o.model,
       chatHarness: o.chatHarness,
@@ -266,29 +260,28 @@ export class WorkspaceService {
       agentMessagesSendCap: o.agentMessagesSendCap,
       maxAttempts: o.maxAttempts,
       contextReuseTokenLimit: o.contextReuseTokenLimit,
-      taskPreMergeCommands: o.taskPreMergeCommands != null ? JSON.stringify(o.taskPreMergeCommands) : null,
-      taskPreMergeCritics: o.taskPreMergeCritics != null ? JSON.stringify(o.taskPreMergeCritics) : null,
-      taskPostMergeCommands: o.taskPostMergeCommands != null ? JSON.stringify(o.taskPostMergeCommands) : null,
-      taskPostMergeCritics: o.taskPostMergeCritics != null ? JSON.stringify(o.taskPostMergeCritics) : null,
-      epicPreMergeCommands: o.epicPreMergeCommands != null ? JSON.stringify(o.epicPreMergeCommands) : null,
-      epicPreMergeCritics: o.epicPreMergeCritics != null ? JSON.stringify(o.epicPreMergeCritics) : null,
       routingLabels: o.routingLabels != null ? JSON.stringify(o.routingLabels) : null,
+      workflow: o.workflow,
+      epicWorkflow: o.epicWorkflow,
+      workflowLabels: o.workflowLabels != null ? JSON.stringify(o.workflowLabels) : null,
+      workflowVars: o.workflowVars != null ? JSON.stringify(o.workflowVars) : null,
+      modelOptions: o.modelOptions != null ? JSON.stringify(o.modelOptions) : null,
+      executionTargets: o.executionTargets,
+      workflowClassifierEnabled: o.workflowClassifierEnabled,
+      classifierEnabled: o.classifierEnabled,
+      classifierBackend: o.classifierBackend,
+      classifierTimeoutSeconds: o.classifierTimeoutSeconds,
+      classifierTypesafeModel: o.classifierTypesafeModel,
+      classifierTypesafeSecret: o.classifierTypesafeSecret,
+      classifierHarness: o.classifierHarness,
+      classifierModel: o.classifierModel,
+      classifierEndpoint: o.classifierEndpoint != null ? JSON.stringify(o.classifierEndpoint) : null,
       guardrailBudget: o.guardrailBudget != null ? JSON.stringify(o.guardrailBudget) : null,
       guardrailProgress: o.guardrailProgress,
       toolTimeoutMinutes: o.toolTimeoutMinutes,
-      drivePrompt: o.drivePrompt,
-      driveUnattendedReminder: o.driveUnattendedReminder,
-      driveContinuePrompt: o.driveContinuePrompt,
-      driveMergeFate: o.driveMergeFate,
-      driveContinueAttempts: o.driveContinueAttempts,
-      taskPrompt: o.taskPrompt,
       pauseMessage: o.pauseMessage,
-      ...(Object.fromEntries(PROMPT_FRAGMENT_OVERRIDE_KEYS.map((key) => [key, o[key]])) as PromptFragmentOverrides),
-      driveCommitNudge: o.driveCommitNudge,
-      mergeConflictPrompt: o.mergeConflictPrompt,
       mergeEpicConflictPrompt: o.mergeEpicConflictPrompt,
       mergeEpicRefreshPrompt: o.mergeEpicRefreshPrompt,
-      verifyEpicResolveSuffix: o.verifyEpicResolveSuffix,
       exportEnabled: o.exportEnabled,
       exportDirectoryPath: o.exportDirectoryPath,
       exportS3Endpoint: o.exportS3Endpoint,
@@ -302,6 +295,8 @@ export class WorkspaceService {
       exportIncludeStates: o.exportIncludeStates != null ? JSON.stringify(o.exportIncludeStates) : null,
       configuredTracker: o.configuredTracker != null ? JSON.stringify(o.configuredTracker) : null,
       codeRepository: o.codeRepository,
+      disabledChildRepos: o.disabledChildRepos,
+      childCodeRepositories: o.childCodeRepositories,
       triageLabels: o.triageLabels != null ? JSON.stringify(o.triageLabels) : null,
       archiveRetentionDays: o.archiveRetentionDays,
       archiveRetentionMaxTotalMB: o.archiveRetentionMaxTotalMB,
@@ -354,7 +349,7 @@ export class WorkspaceService {
         .returning()
         .get();
     });
-    await this.settings.setOverrides(inserted.id, { excludedDirectories: [...DEFAULT_EXCLUDED_DIRECTORIES] });
+    await this.settings.setOverrides(inserted.id, { excludedDirectories: [...this.defaultExcludedDirectories()] });
     return this.compose(inserted);
   }
 

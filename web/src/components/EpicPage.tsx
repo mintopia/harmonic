@@ -4,7 +4,7 @@ import { api, ApiError } from '../api';
 import { subscribe } from '../ws';
 import { useLiveEffect } from '../useLiveEffect';
 import { useScrollToPanel } from '../useScrollToPanel';
-import type { DiffFile, EpicAttempt, Task, ModelUsage, VerificationAttempt } from '../types';
+import type { DiffFile, EpicAttempt, Task, ModelUsage, WorkflowStepsResponse } from '../types';
 import type { Epic, EpicStage, IntegrationStepState } from '../epic-model';
 import { epicLifecycleSteps } from '../epic-model';
 import type { Stats } from '../stats-model';
@@ -40,12 +40,10 @@ import { TokenTypeBar, TokenTypeLegend } from './TokenTypeBar';
 import { formatModelKey, ModelLabel, ProviderChip } from './TaskIdentity';
 import { ChangedFilesNav, changedFileKind } from './ticket/ChangedFilesNav';
 import { Fact } from './Fact';
-import { CriticSessions } from './ticket/Verification';
 import { ExportPanel } from './ticket/ExportPanel';
 import { epicExportTarget } from '../export-targets';
 import { EpicTimeline } from './EpicTimeline';
-import { ResolvedPromptInline } from './ticket/ResolvedPromptInline';
-import { EPIC_RESOLVER_LABEL } from '../epic-timeline-model';
+import { EpicAttemptView } from './EpicAttemptView';
 
 const sectionCaps = 'text-label font-bold uppercase tracking-[0.1em] text-faint';
 
@@ -98,9 +96,23 @@ function DependsOn({ refs }: { refs: TrackerRef[] }) {
   );
 }
 
+export function EpicWorkflowLine({ workflow }: { workflow: Epic['workflow'] }) {
+  if (!workflow) return null;
+  return (
+    <dl className="mt-3.5 border-t border-hairline pt-3">
+      <Fact label="Workflow">
+        <span className="whitespace-nowrap">
+          <strong>{workflow.name}</strong> <span className="font-data text-faint">v{workflow.version}</span>{' '}
+          <span className="text-muted">— {workflow.chosen === 'workspace' ? 'Workspace' : 'global'} Epic workflow</span>
+        </span>
+      </Fact>
+    </dl>
+  );
+}
+
 /** The rail's Epic facts: the header's Properties card moved beside the content,
  * plus the two roll-ups an operator scans for first (Tasks done, Total cost). */
-function EpicMeta({ epic, stats }: { epic: Epic | null; stats: Stats | null }) {
+export function EpicMeta({ epic, stats }: { epic: Epic | null; stats: Stats | null }) {
   const summary = epic && stats ? epicUsageSummary(stats, epic.memberCount) : null;
   return (
     <section className="border-b border-hairline px-3.5 py-3.5">
@@ -222,78 +234,6 @@ function UsageCard({ stats, epic }: { stats: Stats; epic: Epic }) {
     </section>
   );
 }
-
-function EpicVerificationOutput({ attempts }: { attempts: VerificationAttempt[] }) {
-  if (attempts.length === 0) return null;
-  return (
-    <div className="mt-3 w-full border-t border-hairline pt-3">
-      <h4 className={sectionCaps}>Verification output</h4>
-      <div className="mt-2 flex flex-col gap-3">
-        {attempts.filter((attempt) => attempt.mechanism === 'command').map((attempt) => (
-          <div key={attempt.id}>
-            <p className="text-small text-muted">Command · {attempt.verdict} · {attempt.summary}</p>
-            {attempt.output && <pre className="mt-2 max-h-72 overflow-auto rounded-md border border-hairline bg-sunken px-3 py-2 font-data text-[11.5px] leading-[1.55] text-muted">{attempt.output}</pre>}
-          </div>
-        ))}
-        <CriticSessions attempts={attempts} />
-      </div>
-    </div>
-  );
-}
-
-export function EpicAttemptsTimeline({ attempts }: { attempts: EpicAttempt[] }) {
-  return (
-    <section>
-      <div className="mb-3 flex items-center justify-between">
-        <h3 className={sectionCaps}>Epic attempts</h3>
-        <span className="text-data text-muted tabular-nums">{attempts.length}</span>
-      </div>
-      {attempts.length === 0 ? (
-        <EmptyState title="No Epic attempts" className="py-8">
-          A clean Epic verification needs no resolver attempt.
-        </EmptyState>
-      ) : (
-        <ol className={`${card} divide-y divide-hairline`} aria-label="Epic attempt timeline">
-          {attempts.map((attempt) => (
-            <li key={attempt.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
-              <span className="font-data text-muted">Attempt {attempt.number}</span>
-              <span className={`${stateChip(attempt.state === 'passed' ? 'done' : attempt.state === 'running' ? 'working' : attempt.state === 'escalated' ? 'escalated' : 'cancelled')} capitalize`}>{attempt.state}</span>
-              <span className="text-small text-muted">{fmtTime(attempt.startedAt)}</span>
-              <span className="ml-auto text-data text-muted tabular-nums">{rowCost(attempt.cost)}</span>
-              {attempt.usage?.totals?.totalTokens != null && (
-                <span className="text-data text-faint tabular-nums">{attempt.usage.totals.totalTokens.toLocaleString()} tokens</span>
-              )}
-              {attempt.reason && <p className="w-full text-small text-muted">{attempt.reason}</p>}
-              {attempt.resolverPrompts.map((prompt) => (
-                <div key={`${prompt.locator}:${prompt.promptIndex}`} className="w-full">
-                  <ResolvedPromptInline owner={{ attemptId: attempt.id }} locator={prompt.locator} index={prompt.promptIndex} label={EPIC_RESOLVER_LABEL[prompt.kind]} className="mt-1" />
-                </div>
-              ))}
-              <EpicVerificationOutput attempts={attempt.verificationAttempts} />
-            </li>
-          ))}
-        </ol>
-      )}
-    </section>
-  );
-}
-
-function EpicVerificationStages({ epic }: { epic: Epic }) {
-  return (
-    <section className="mb-6">
-      <div className={`${sectionCaps} mb-3`}>Verification</div>
-      <div className={`${card} divide-y divide-hairline`}>
-        {(epic.verification.stages ?? []).map((stage) => (
-          <div key={stage.label} className="px-4 py-3">
-            <div className="flex items-center justify-between gap-3"><span className="text-small font-semibold text-ink">{stage.label}</span><span className="text-data text-muted">{stage.status ?? 'planned'}</span></div>
-            <div className="mt-2 flex flex-wrap gap-2">{stage.verifiers.length > 0 ? stage.verifiers.map((verifier) => <span key={verifier} className="rounded bg-raised px-2 py-1 font-data text-[11px] text-muted">{verifier}</span>) : <span className="text-small text-faint">No verifiers configured.</span>}</div>
-          </div>
-        ))}
-      </div>
-    </section>
-  );
-}
-
 
 /** The whole-Epic diff (ADR-0018): what `epic/<ref>` changes over base, fetched
  * once — unlike the live Attempt ChangesPane on TicketPage, an Epic's diff is
@@ -605,6 +545,7 @@ export function EpicPage({
   const [epic, setEpic] = useState<Epic | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
   const [epicAttempts, setEpicAttempts] = useState<EpicAttempt[] | null>(null);
+  const [workflowSteps, setWorkflowSteps] = useState<WorkflowStepsResponse | null>(null);
   const [childTasks, setChildTasks] = useState<Task[] | null>(null);
   const [childTotals, setChildTotals] = useState<Map<number, ModelUsage | null>>(() => new Map());
   const [diffFiles, setDiffFiles] = useState<DiffFile[] | null>(null);
@@ -637,6 +578,10 @@ export function EpicPage({
 
   useLiveEffect((live) => {
     api.epicAttempts(workspaceId, epicRef).then(({ attempts }) => live() && setEpicAttempts(attempts), toastError);
+  }, [workspaceId, epicRef, refreshKey]);
+
+  useLiveEffect((live) => {
+    api.epicWorkflowSteps(workspaceId, epicRef).then((next) => live() && setWorkflowSteps(next), toastError);
   }, [workspaceId, epicRef, refreshKey]);
 
   const childIdsRef = useRef<Set<number>>(new Set());
@@ -731,8 +676,16 @@ export function EpicPage({
               <h1 className="max-w-[680px] flex-1 text-[26px] font-extrabold leading-[1.15] tracking-[-0.03em] max-md:order-last max-md:basis-full max-md:text-[22px]">{cardTitle(title)}</h1>
               {epic && <span className="mt-1.5 max-md:mt-0"><EpicLifecycleChip epic={epic} /></span>}
             </div>
+            {epic && <EpicWorkflowLine workflow={epic.workflow} />}
 
             {epic?.description && <Description text={epic.description} />}
+
+            {epic?.integrate.resolving && (
+              <section role="status" className={`${card} mb-6 border border-running/30 p-4`} aria-label="Epic conflict resolution">
+                <div className={`${sectionCaps} mb-2 text-running`}>Resolving conflict</div>
+                <p className="text-small text-muted">{epic.integrate.resolving}</p>
+              </section>
+            )}
 
             {epic?.integrate.held && (
               <section className={`${card} mb-6 border border-await/30 p-4`} aria-label="Epic escalation actions">
@@ -752,6 +705,7 @@ export function EpicPage({
                     type="button"
                     className={btnAccept}
                     disabled={retrying || !guidance.trim()}
+                    title={guidance.trim() ? undefined : 'Enter guidance first'}
                     onClick={() => retryEpic('continue')}
                   >
                     Continue with guidance
@@ -760,6 +714,7 @@ export function EpicPage({
                     type="button"
                     className={btnRetry}
                     disabled={retrying || !guidance.trim()}
+                    title={guidance.trim() ? undefined : 'Enter guidance first'}
                     onClick={() => retryEpic('fresh')}
                   >
                     {retrying ? 'Requeuing…' : 'Retry and start fresh'}
@@ -796,11 +751,10 @@ export function EpicPage({
                   </div>
 
                   <div className="mb-8">
-                    {epic && !epic.inPlace && <EpicVerificationStages epic={epic} />}
                     {epicAttempts ? (
-                      <EpicAttemptsTimeline attempts={epicAttempts} />
+                      <EpicAttemptView attempts={epicAttempts} workflow={workflowSteps} />
                     ) : (
-                      <p className="text-muted">Loading Epic attempts…</p>
+                      <p className="text-muted">Loading Epic steps…</p>
                     )}
                   </div>
 
@@ -831,7 +785,7 @@ export function EpicPage({
             {!epic?.inPlace && (
               <section className="px-3.5 py-3.5" aria-label="Changed files">
                 <ChangedFilesNav
-                  files={diffFiles ?? []}
+                  changes={{ kind: 'single', files: diffFiles ?? [] }}
                   selectedFile={selectedFile}
                   onSelectFile={(path) => onSelect({ kind: 'file', path })}
                   onSelectChanges={() => onSelect({ kind: 'changes' })}

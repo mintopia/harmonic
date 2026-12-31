@@ -1,7 +1,8 @@
+import type { PodHarnessId } from '../../src/domain/harness.js';
+import type { PromptCategory } from '../../src/domain/prompt-library.js';
+import type { PromptStepKind } from '../../src/execution/prompt-assembly.js';
 import type { TrackerResolveFailureCode } from '../../src/tracker/adapter.js';
-import type { PromptFragmentOverrides, PromptFragments } from '../../src/domain/prompt-fragments.js';
-import type { EscalationCause, TaskRouting } from '../../src/domain/task-routing.js';
-import type { Verdict } from '../../src/verification/critic-schema.js';
+import type { AttemptClassifier, EscalationCause, TaskClassifier, TaskRouting } from '../../src/domain/task-routing.js';
 
 /** The stored Ticket states; blocked-ness and agent-workability are derived, never stored. */
 export const TASK_STATES = ['draft', 'ready', 'working', 'paused', 'escalated', 'done', 'cancelled'] as const;
@@ -34,20 +35,156 @@ export const MERGE_STATUSES = ['verifying', 'merging', 'resolving-conflicts'] as
 export type MergeStatus = (typeof MERGE_STATUSES)[number];
 
 export type AttemptState = 'running' | 'passed' | 'failed' | 'escalated' | 'cancelled';
-export type StepType = 'rebase' | 'implementation' | 'verification' | 'review';
-export type StepState = 'pending' | 'running' | 'passed' | 'failed' | 'skipped' | 'cancelled';
 
-export interface Step {
+export type WorkflowChosen = 'explicit' | 'label' | 'classifier' | 'workspace' | 'global';
+export type WorkflowStepOutcome = 'pass' | 'fail' | 'inconclusive' | 'conflict' | 'skipped';
+
+export interface WorkflowIssue {
+  message: string;
+  line: number;
+  column: number;
+}
+
+export type WorkflowDocument = Pick<WorkflowLibraryEntry, 'name' | 'description' | 'version'> & { text: string };
+
+export interface EpicWorkflowRef {
+  name: string;
+  version: number;
+  chosen: 'workspace' | 'global';
+}
+
+export interface WorkflowTemplate {
+  name: string;
+  description: string;
+  subject: 'ticket' | 'epic';
+  text: string;
+}
+
+export interface WorkflowLibraryEntry {
+  name: string;
+  description: string;
+  subject: 'ticket' | 'epic';
+  version: number;
+  inUse: { tickets: number; running: number; workspaces: number };
+  assignedAs: Array<{ kind: 'global-default' | 'workspace-default' | 'label'; label?: string }>;
+}
+
+export interface TaskWorkflowVars {
+  workflowRef: string | null;
+  workflow: string | null;
+  vars: {
+    name: string;
+    default: string | number | boolean;
+    workspace: string | number | boolean | null;
+    ticket: string | number | boolean | null;
+    value: string | number | boolean;
+    source: 'default' | 'workspace' | 'ticket';
+  }[];
+  snapshot: Record<string, string | number | boolean> | null;
+}
+
+export interface ChildRepoCheckpoint {
+  path: string;
+  sha: string | null;
+  forced: boolean;
+  files?: number;
+  error?: string;
+}
+
+export interface StepCheckpoint {
+  branch: string;
+  sha: string | null;
+  forced: boolean;
+  unchanged?: boolean;
+  files?: number;
+  error?: string;
+  childRepos?: ChildRepoCheckpoint[];
+}
+
+export type StepRunKind = 'rebase' | 'agent' | 'check' | 'critic' | 'publish' | 'tracker' | 'cleanup' | 'marker';
+/** running = no outcome and no end time; interrupted = end time but no outcome (process death). */
+export type StepRunState = WorkflowStepOutcome | 'running' | 'interrupted';
+
+export interface StepRunOutputs {
+  stdout: string;
+  exitCode: number | null;
+  baseSha?: string;
+  conflictedFiles?: string[];
+  url?: string;
+  number?: number;
+  pullRequests?: Array<{ repo: string; url: string; number?: number }>;
+  branch?: string;
+  verdict?: 'pass' | 'fail' | 'inconclusive';
+  reason?: string;
+  findings?: string[];
+  checkpoint?: StepCheckpoint;
+}
+
+/** One execution of one workflow step within an Attempt. */
+export interface StepRun {
   id: number;
-  attemptId: number;
-  type: StepType;
+  attemptId: number | null;
+  stepId: string;
+  action: string;
+  kind: StepRunKind;
+  /** The `attempts:` block Pass, 1-based; null outside the block. */
+  pass: number | null;
   position: number;
-  state: StepState;
-  command: string | null;
-  verdict: string | null;
-  logLocator: string | null;
+  state: StepRunState;
+  outcome: WorkflowStepOutcome | null;
+  summary: string | null;
+  detail: string | null;
+  condition: string | null;
+  outputs: StepRunOutputs;
+  hasPrompt: boolean;
+  sessionRowId: number | null;
+  harness: string | null;
+  model: string | null;
+  cost: Cost | null;
+  startedAt: number;
+  endedAt: number | null;
+}
+
+export interface TaskExecution {
+  target: string;
+  podName: string | null;
+  podState: 'pending' | 'running' | 'deleted' | 'lost';
+  namespace: string;
+  image: string;
+  source: 'workflow' | 'step';
+}
+
+export interface WorkflowStepRun {
+  id: number;
+  attemptId: number | null;
+  kind: StepRunKind;
+  sessionRowId: number | null;
+  stepId: string;
+  action: string;
+  position: number;
+  /** The `attempts:` block pass (1-based); null outside the block. */
+  attempt: number | null;
+  /** null while the step is still running. */
+  outcome: WorkflowStepOutcome | null;
+  summary: string | null;
+  resolvedPrompt: string | null;
+  outputs: StepRunOutputs;
   startedAt: number | null;
   endedAt: number | null;
+}
+
+export interface WorkflowStepsResponse {
+  workflowRef: string | null;
+  workflowChosen: WorkflowChosen | null;
+  outline: { id: string; children: string[] }[];
+  cleanupCount: number;
+  /** What the pinned workflow says each step is, by step id; children and cleanup steps included. */
+  stepInfo?: Record<string, { uses: string; detail: string | null; condition: string | null }>;
+  blockStepIds?: string[];
+  cleanupIds?: string[];
+  maxAttempts?: number | null;
+  latestVersion: number | null;
+  steps: WorkflowStepRun[];
 }
 
 export interface Attempt {
@@ -59,14 +196,10 @@ export interface Attempt {
   endedAt: number | null;
   /** The failure feedback this attempt closed with — what the next attempt was told to fix. */
   feedback: string | null;
-  /** Branch tip this attempt's verification proved; null until verification ran. */
-  verifiedSha: string | null;
   /** Why this attempt handed the ticket to a human; null unless it escalated. */
   escalationReason: string | null;
   /** The folder the agent worked in (its managed worktree); null in direct mode, where the Task's workingDir applies. */
   workingDir: string | null;
-  /** Read-time command and critic outcomes for this Attempt. */
-  verifierStatuses: VerifierStatus[];
   continuation: {
     path: 'continued-session' | 'new-session-condensed';
     reason: 'continued-within-limits' | 'context-tokens' | 'session-cold' | 'missing-context-tokens' | 'missing-warm-window';
@@ -76,7 +209,14 @@ export interface Attempt {
     lastActiveAgeMs: number;
     warmWindowMs: number | null;
   } | null;
-  steps: Step[];
+  /** The Harness and Model this Attempt started on; null for Attempts that predate the record. */
+  harness: string | null;
+  model: string | null;
+  /** The Route Classifier's decision for this Attempt; null when it was not consulted. */
+  classifier: AttemptClassifier | null;
+  /** The Route Classifier call's own Cost and the Models it ran on, separate from the Attempt's Cost; null when the call reported no usage. */
+  routing: { cost: Cost | null; models: string[] } | null;
+  stepRuns: StepRun[];
 }
 
 /** A budget dimension a Guardrail can trip on; mirrors
@@ -102,56 +242,6 @@ export interface GuardrailEvent {
   payload: unknown;
 }
 
-/** A Verification mechanism: a command verifier runs an
- * argv check against a frozen candidate; a critic verifier is a read-only
- * agent reviewer. Mirrors the server's `VERIFICATION_MECHANISMS`. */
-export type VerificationMechanism = 'critic' | 'command';
-
-/** One verifier category's current read-time status, including categories that did not run. */
-export interface VerifierStatus {
-  mechanism: VerificationMechanism;
-  verifier?: string;
-  state: 'passed' | 'failed' | 'inconclusive' | 'skipped' | 'disabled' | 'unrunnable' | 'planned' | 'running';
-  reason: string | null;
-  /** The ordered command plan; `command` mechanism only. */
-  commands?: string[];
-  /** The resolved review harness that will drive the critic; `critic` mechanism
-   * only. Labels the running critic before its persisted attempt row exists. */
-  harness?: string | null;
-}
-
-/** One persisted Verification-attempt event, as
- * `GET /api/attempts/:id/verification-attempts` serves it — mirrors the server's
- * `VerificationAttemptRow` (`domain/verification-attempts.ts`). A Task's
- * self-heal retries append further attempts for the same `mechanism`, so the
- * log is append-only and `seq`-ordered; the latest attempt per mechanism is
- * the one that currently governs the Verification outcome (see
- * `verification-attempts-model.ts`). */
-export interface VerificationAttempt {
-  id: number;
-  /** The Attempt this row is keyed to. */
-  attemptId: number;
-  seq: number;
-  ts: number;
-  mechanism: VerificationMechanism;
-  inputOid: string;
-  verdict: Verdict;
-  summary: string;
-  output: string;
-  /** Archive locator of the critic's Resolved Prompt — read it with
-   * `api.resolvedPrompt(attemptId, promptLocator)`; null for a command verifier
-   * and for rows with no archived prompt. */
-  promptLocator: string | null;
-  /** The critic harness that drove this attempt (may differ from the builder's);
-   * null for a command verifier or a pre-feature row. */
-  harness: string | null;
-  /** Whether a critic-session transcript can be read for this attempt
-   * — fetch it with `api.criticLog(id)`. */
-  hasTranscript: boolean;
-  /** The command output was capped; the full text is served by `api.verificationOutputUrl(id)`. */
-  outputTruncated: boolean;
-}
-
 export type ExportDestinationKind = 'directory' | 's3';
 
 export interface ExportDestinationStatus {
@@ -163,6 +253,17 @@ export interface ExportDestinationStatus {
   error: string | null;
   retry: { count: number; max: number; nextRetryAt: string | null; exhausted: boolean } | null;
 }
+
+export interface ExportDelivery {
+  status: 'succeeded' | 'failed';
+  at: string;
+  error: string | null;
+  retry: number;
+  nextRetryAt: string | null;
+}
+
+/** `GET /api/export/destinations`: the last delivery per Destination; absent when it never delivered. */
+export type ExportDeliveryState = Partial<Record<ExportDestinationKind, ExportDelivery>>;
 
 export interface ExportSummary {
   name: string | null;
@@ -191,7 +292,7 @@ export type TicketTimelineKind =
   | 'attempt-started'
   | 'attempt-finished'
   | 'lifecycle'
-  | 'verification'
+  | 'step-run'
   | 'guardrail'
   | 'operator-retry'
   | 'agent-message'
@@ -255,7 +356,7 @@ export interface AgentMessageThread {
 
 /** Tracker mirroring: a Task is authored here or a 1:1 projection of a tracker issue. */
 export type TaskOrigin = 'native' | 'mirrored';
-export type Workflow = 'wayfinder' | 'implement';
+export type IssueWorkflow = 'wayfinder' | 'implement';
 export type WayfinderType = 'research' | 'prototype' | 'grilling' | 'task';
 
 /** Dollar value of Usage, computed server-side on read — never stored. */
@@ -300,6 +401,20 @@ export interface FsListing {
   entries: FsEntry[];
 }
 
+export interface ClassifierEndpoint {
+  baseUrl: string;
+  model: string;
+  apiKeySecret: string;
+}
+
+export interface ModelOption {
+  id: string;
+  harness: string;
+  model: string;
+  description: string;
+  disabled?: boolean;
+}
+
 export interface WorkspaceFileEntry {
   name: string;
   path: string;
@@ -341,9 +456,21 @@ export interface Notification {
 export type GitStatusCode = '.' | 'M' | 'T' | 'A' | 'D' | 'R' | 'C' | 'U' | '?';
 
 export interface GitStatusEntry {
+  repo: string;
   path: string;
   indexStatus: GitStatusCode;
   worktreeStatus: GitStatusCode;
+}
+
+export type DetachedHead = null;
+
+export type GitRepoState =
+  | { state: 'read'; path: string; branch: string | DetachedHead }
+  | { state: 'failed'; path: string; error: string };
+
+export interface GitStatusSnapshot {
+  entries: GitStatusEntry[];
+  repos: GitRepoState[];
 }
 
 /**
@@ -385,6 +512,16 @@ export type CodeRepositoryKind = 'github' | 'gitlab' | 'forgejo' | 'git';
 export interface TrackerDetection {
   detectedTracker: { name: string; kind: string | null } | null;
   detectedCodeRepository: CodeRepositoryKind | null;
+  repoDocTriageLabels: NonNullable<Workspace['triageLabels']>;
+}
+
+export type ChildRepoProblem = { kind: 'not-ignored'; ignoreLine: string } | { kind: 'detached-head' } | { kind: 'whitespace-in-path' };
+
+export interface ChildRepo {
+  path: string;
+  branch: string | null;
+  problems: ChildRepoProblem[];
+  detectedCodeRepository: CodeRepositoryKind | null;
 }
 
 export type VerifyResult = { ok: true; identity: string } | { ok: false; reason: string };
@@ -392,7 +529,7 @@ export type VerifyResult = { ok: true; identity: string } | { ok: false; reason:
 export type TrackerSource = 'configured' | 'detected' | 'code-repository';
 
 /** A Workspace: a named Working Directory, unique by absolute path. */
-export interface Workspace extends PromptFragmentOverrides {
+export interface Workspace {
   id: number;
   name: string;
   workingDir: string;
@@ -422,14 +559,27 @@ export interface Workspace extends PromptFragmentOverrides {
   /** Per-workspace attempt cap; null inherits `config.maxAttempts`. */
   maxAttempts: number | null;
   contextReuseTokenLimit: number | null;
-  taskPreMergeCommands: CommandOverlayEntry[] | null;
-  taskPreMergeCritics: TaskCriticOverlayEntry[] | null;
-  taskPostMergeCommands: CommandOverlayEntry[] | null;
-  taskPostMergeCritics: TaskCriticOverlayEntry[] | null;
-  epicPreMergeCommands: CommandOverlayEntry[] | null;
-  epicPreMergeCritics: EpicCriticOverlayEntry[] | null;
   /** Routing Label overlay; `null` inherits every global Routing Label in order. */
   routingLabels: RoutingLabelOverlayEntry[] | null;
+  /** `local` is always available; null inherits every enabled target. */
+  executionTargets: string[] | null;
+  workflow: string | null;
+  epicWorkflow?: string | null;
+  workflowLabels: WorkflowLabelOverlayEntry[] | null;
+  workflowVars?: Record<string, Record<string, string | number | boolean>> | null;
+  /** Model Option overlay; `null` inherits every global Model Option in order, enabled. */
+  modelOptions: ModelOptionOverlayEntry[] | null;
+  classifierEnabled: boolean | null;
+  workflowClassifierEnabled?: boolean | null;
+  classifierBackend: 'typesafe' | 'openai-compatible' | 'harness' | null;
+  classifierTimeoutSeconds: number | null;
+  classifierTypesafeModel: string | null;
+  classifierTypesafeSecret: string | null;
+  /** Harness and Model the Harness backend runs on; `null` uses the Workspace default. */
+  classifierHarness: string | null;
+  classifierModel: string | null;
+  /** OpenAI-compatible endpoint for the Route Classifier; the API key lives in a Secret named by `apiKeySecret`. */
+  classifierEndpoint: ClassifierEndpoint | null;
   /** Guardrail overrides; `null` inherits
    * `config.guardrails.{budget,progress}`. The budget reads back as the parsed
    * object shape it was PATCHed as. */
@@ -448,27 +598,19 @@ export interface Workspace extends PromptFragmentOverrides {
   exportIncludeStates: ExportState[] | null;
   configuredTracker: { kind: string; settings?: Record<string, unknown> } | null;
   codeRepository: 'github' | 'gitlab' | 'forgejo' | 'git' | null;
+  /** Relative `/`-separated Child Repo paths switched off; `null` leaves every Child Repo on. */
+  disabledChildRepos: string[] | null;
+  /** Code Repository override per Child Repo path; `null` detects every Child Repo's from its origin. */
+  childCodeRepositories: Record<string, CodeRepositoryKind> | null;
   triageLabels: Partial<Record<'readyForAgent' | 'readyForHuman' | 'epic' | 'wayfinderMap', string>> | null;
   archiveRetentionDays: number | null;
   archiveRetentionMaxTotalMB: number | null;
   /** Tool-timeout override; `null` inherits `config.guardrails.toolTimeoutMinutes`. */
   toolTimeoutMinutes: number | null;
-  /** Drive overrides, decomposed into independently-inheritable
-   * fields; each `null` inherits the matching global `config.drive.*`. */
-  drivePrompt: string | null;
-  driveUnattendedReminder: string | null;
-  driveContinuePrompt: string | null;
-  driveCommitNudge: string | null;
-  driveMergeFate: 'auto-merge' | 'open-PR' | 'artifact' | null;
-  driveContinueAttempts: number | null;
-  /** Task Prompt override; `null` inherits `config.taskPrompt`. */
-  taskPrompt: string | null;
   /** Pause message override; `null` inherits `config.pauseMessage`. */
   pauseMessage: string | null;
-  mergeConflictPrompt: string | null;
   mergeEpicConflictPrompt: string | null;
   mergeEpicRefreshPrompt: string | null;
-  verifyEpicResolveSuffix: string | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -485,21 +627,6 @@ export interface VerificationCommand {
   timeoutSeconds: number;
 }
 
-/** An agent critic verifier: a read-only reviewer with
- * its own prompt and model. Mirrors `verificationCriticSchema`. */
-export interface TaskVerificationCritic {
-  /** Stable identity, independent of `name` (not guaranteed unique). */
-  id: string;
-  /** Operator-facing label; the critic's row title in settings. */
-  name: string;
-  issuePrompt: string;
-  noIssuePrompt: string;
-  model: string;
-  harness: string;
-  /** Hard timeout in seconds for the critic's review turn (default 300). */
-  timeoutSeconds: number;
-}
-
 export interface EpicVerificationCritic {
   /** Stable identity, independent of `name` (not guaranteed unique). */
   id: string;
@@ -512,39 +639,24 @@ export interface EpicVerificationCritic {
   timeoutSeconds: number;
 }
 
-export interface TaskVerificationStage {
-  commands: VerificationCommand[];
-  critics: TaskVerificationCritic[];
-}
-
 export interface EpicVerificationStage {
   commands: VerificationCommand[];
   critics: EpicVerificationCritic[];
 }
 
-/**
- * A Workspace's additive command overlay entry (ADR-0037): a `global` entry
- * reorders/disables a global command by `ref` (its id) without editing it; a
- * `local` entry inlines a Workspace-owned command, fully editable.
- */
-export type CommandOverlayEntry =
-  | { kind: 'global'; ref: string; enabled: boolean }
-  | { kind: 'local'; enabled: boolean; command: VerificationCommand };
-
-/** The task-critic counterpart of {@link CommandOverlayEntry}. */
-export type TaskCriticOverlayEntry =
-  | { kind: 'global'; ref: string; enabled: boolean }
-  | { kind: 'local'; enabled: boolean; critic: TaskVerificationCritic };
-
-/** The epic-critic counterpart of {@link CommandOverlayEntry}. */
-export type EpicCriticOverlayEntry =
-  | { kind: 'global'; ref: string; enabled: boolean }
-  | { kind: 'local'; enabled: boolean; critic: EpicVerificationCritic };
-
 /** A Workspace Routing Label overlay entry; a `global` entry's `ref` is the global label, lowercased. */
 export type RoutingLabelOverlayEntry =
   | { kind: 'global'; ref: string; enabled: boolean }
   | { kind: 'local'; enabled: boolean; routingLabel: { label: string; harness: string; model: string } };
+
+export type WorkflowLabelOverlayEntry =
+  | { kind: 'global'; ref: string; enabled: boolean }
+  | { kind: 'local'; enabled: boolean; workflowLabel: { label: string; workflow: string } };
+
+/** A Workspace Model Option overlay entry; a `global` entry's `ref` is the global option's code. */
+export type ModelOptionOverlayEntry =
+  | { kind: 'global'; ref: string; enabled: boolean }
+  | { kind: 'local'; enabled: boolean; modelOption: ModelOption };
 
 /** The budget Guardrail: a mandatory wall-clock bound per afk Attempt
  * plus optional token and cost caps (`null` = that cap is off). */
@@ -571,6 +683,8 @@ export interface EpicBlocker {
 
 export interface Task {
   id: number;
+  /** Where the Ticket runs when it is not local; null for a local Ticket. */
+  execution?: TaskExecution | null;
   /** The full prompt is served only on the item GET (`GET /api/tasks/:id`) and
    * the WS `task_changed` broadcast, never on a lean list row
    * — hence optional. List surfaces render {@link Task.summary} instead. */
@@ -579,6 +693,8 @@ export interface Task {
    * every list surface renders, so the Board never processes the full prompt.
    * Present on both list rows and the item GET. */
   summary: string;
+  /** Ticket-scoped Model Option overrides (Ticket > Workspace > global); empty when none. */
+  modelOptionOverrides: { id: string; harness: string; model: string }[];
   /** The owning Workspace. */
   workspaceId: number;
   /** Effective (resolved) Task defaults: a pinned override, else the
@@ -607,6 +723,8 @@ export interface Task {
   };
   /** The Routing Label matching a mirrored Ticket; `applied` is false when an operator's Harness/Model override wins. */
   routing: TaskRouting | null;
+  /** What the Route Classifier did for this Ticket; null when it did not decide. */
+  classifier: TaskClassifier | null;
   state: TaskState;
   /** Why the ticket is `escalated` — the trigger's recorded reason; null in every other state. */
   escalationReason: string | null;
@@ -639,8 +757,14 @@ export interface Task {
   origin: TaskOrigin;
   /** The mirrored issue's number; null on native Tasks. */
   trackerRef: TrackerRef | null;
-  /** Mirrored role: which workflow the tracker labelled it; null on native Tasks. */
-  workflow: Workflow | null;
+  /** Mirrored role: which Issue Workflow the tracker labelled it; null on native Tasks. */
+  issueWorkflow: IssueWorkflow | null;
+  /** `name@version` of the workflow pinned when the Ticket started; null on Tickets on today's path. */
+  workflowRef: string | null;
+  workflowChosen: WorkflowChosen | null;
+  workflowLabel?: string | null;
+  /** The Workflow classifier's one-line reason when workflowChosen is 'classifier'; otherwise null. */
+  workflowReason?: string | null;
   /** Mirrored role: the wayfinder decision kind; null on native/implement Tasks. */
   wayfinderType: WayfinderType | null;
   /** The parent Map's tracker ref; null when unmapped or native. */
@@ -655,16 +779,15 @@ export interface Task {
   branch: string | null;
   /** The latest run's `git diff --stat`, snapshotted at merging; null until then or in direct mode. */
   stat: string | null;
+  repoDiffs: RepoDiff[] | null;
   /** The running run's `startedAt`; null unless the Task is working. */
   runStartedAt: number | null;
   /** Total tool-call count of the running run; null unless the Task is working. */
   toolCount: number | null;
   /** The running run's id, so the board can match the `attempt_usage` firehose to this card; null unless the Task is working. */
   attemptId: number | null;
-  /** The running run's current Attempt Step, for the
-   * Board's Active-card status badge; null unless the Task is working, or
-   * between Steps (e.g. mid-merge). */
-  currentStep: StepType | null;
+  /** The running Attempt's running step run; null unless a step is executing. */
+  currentStep: { stepId: string; action: string; kind: StepRunKind } | null;
   /** The running run's context-window occupancy in tokens; null unless running (or unreported). Live via the attempt_usage firehose. */
   contextTokens: number | null;
   /** The model's effective context window; null when unknown. The board card shows `ctx %` = contextTokens/contextWindow. */
@@ -679,6 +802,8 @@ export interface Task {
    * Context is already occupied (e.g. "Work Context held by task
    * 12 (working)"); null normally, including once the Task starts working. */
   skipReason: string | null;
+  /** The Kubernetes Execution Target this Ticket waits for; null when it waits on none. */
+  targetWait: { target: string; disabled: boolean; running: number; limit: number | null; position: number } | null;
   /** Epoch ms; null unless working with a budgeted running Attempt. */
   wallClockDeadline: number | null;
 }
@@ -710,6 +835,7 @@ export interface AttemptSummary {
   baseBranch: string | null;
   /** The PR/MR the open-PR Merge Fate opened for this Attempt; null when none was opened. */
   pullRequestUrl: string | null;
+  pullRequests: Array<{ repo: string; url: string }>;
   usage: {
     totals: AttemptUsageTotals | null;
     models: Record<string, ModelUsage>;
@@ -749,9 +875,7 @@ export interface EpicAttempt {
   contextTokens: number | null;
   startedAt: number;
   endedAt: number | null;
-  steps: Step[];
-  /** Every command and critic record from this whole-Epic verification. */
-  verificationAttempts: VerificationAttempt[];
+  stepRuns: StepRun[];
   /** Resolved Prompts this Attempt sent to Epic resolvers, oldest first. */
   resolverPrompts: EpicResolverPrompt[];
 }
@@ -824,12 +948,22 @@ export interface DiffLine {
   text: string;
 }
 
+export interface RepoDiff {
+  path: string;
+  baseBranch: string | null;
+  stat: string | null;
+}
+
 export interface DiffFile {
   path: string;
   status: 'M' | 'A' | 'D';
   additions: number;
   deletions: number;
   lines: DiffLine[];
+}
+
+export interface RepoDiffFile extends DiffFile {
+  repo: string;
 }
 
 export interface AttemptEvent {
@@ -847,6 +981,8 @@ export interface AttemptLogEvent {
   id: number;
   /** Present for live WebSocket events; REST transcript hydration is already scoped by URL. */
   attemptId?: number;
+  /** Set once the server tags live events with their step run. */
+  stepRunId?: number;
   seq: number;
   ts: number;
   type: 'session_update';
@@ -1016,6 +1152,7 @@ export interface ModelCatalogEntry {
   id: string;
   price?: ModelPrice;
   contextWindow?: number;
+  subagentOnly?: boolean;
 }
 
 export interface ModelPrice {
@@ -1172,6 +1309,8 @@ export interface AppConfig {
     priority: 'high' | 'normal' | 'low';
     /** Conflict-resolve bound. */
     conflictResolveTurns: number;
+    workflow: string | null;
+    epicWorkflow: string | null;
   };
   /** The default Harness and model a new Conversation ("chat") starts with,
    * separate from the Task defaults. Global-default with a per-Workspace
@@ -1180,12 +1319,26 @@ export interface AppConfig {
     harness: string;
     model: string;
   };
+  /** Folders hidden from the Files browser and directory pickers; seeds each new Workspace. */
+  excludedDirectories: string[];
   routingLabels: { label: string; harness: string; model: string }[];
+  workflowLabels: { label: string; workflow: string }[];
+  modelOptions: ModelOption[];
   autoRunner: { enabled: boolean; maxConcurrentAttempts: number };
   agentMessages: { enabled: boolean; sendCap: number };
+  /** Global classifier defaults; a Workspace's own `classifier*` values win. */
+  classifier: {
+    workflowEnabled: boolean;
+    enabled: boolean;
+    backend: 'typesafe' | 'openai-compatible' | 'harness';
+    timeoutSeconds: number;
+    typesafeModel: string;
+    typesafeSecret: string | null;
+    harness: string | null;
+    model: string | null;
+  };
   /** Per-stage command and critic verifier lists. */
   verify: {
-    task: { preMerge: TaskVerificationStage; postMerge: TaskVerificationStage };
     epic: { preMerge: EpicVerificationStage; resolvePrompt: string; resolveSuffix: string };
   };
   /** Attempt Guardrails: the global-default budget bounds, progress
@@ -1201,14 +1354,9 @@ export interface AppConfig {
     continuePrompt: string;
     /** Sent when an Attempt ends its turn with uncommitted changes. No placeholders. */
     commitNudge: string;
-    mergeFate: 'auto-merge' | 'open-PR' | 'artifact';
-    /** How many times an Attempt that ended its turn without finish/escalate is re-prompted to continue before it is treated as unresolved and verified. 0 keeps single-turn behaviour. */
-    continueAttempts: number;
   };
-  /** Merge-conflict resolver prompts, with {turn}/{taskBranch}/{baseBranch}/{paths}/{fragment.conflictResolution} placeholders. */
+  /** Merge-conflict resolver prompts, with {turn}/{taskBranch}/{baseBranch}/{paths}/${{ prompts.conflictResolution }} placeholders. */
   merge: { postMergeCheck: boolean; conflictPrompt: string; epicConflictPrompt: string; epicRefreshPrompt: string };
-  /** Maximum implementation attempts before the ticket is escalated. */
-  maxAttempts: number;
   /** Reuse a warm Session into the next attempt while its context occupancy stays
    * below this many tokens; at or above it, start a condensed new Session. */
   contextReuseTokenLimit: number;
@@ -1218,8 +1366,6 @@ export interface AppConfig {
   /** The Task Prompt template for native Attempts, with {prompt}/{id}/{workingDir}/{harness}/{model} placeholders. */
   taskPrompt: string;
   pauseMessage: string;
-  /** Shared Prompt Fragments, referenced from prompts as `{fragment.<name>}`. */
-  promptFragments: PromptFragments;
   archive: { retain: { days: number | null; maxTotalMB: number | null } };
   /** S3 credentials arrive masked (`********`) when set; writing the mask back keeps the stored value. */
   export: {
@@ -1252,4 +1398,116 @@ export interface ConfigLayers {
   baseline: AppConfig;
   global: AppConfig;
   harnessPermissionModes: Record<string, { modes: Record<string, string>; defaultMode: string }>;
+}
+
+export type CredentialKind = 'oauth-token' | 'api-key';
+
+export interface TargetCredential {
+  harness: PodHarnessId;
+  kind: CredentialKind;
+  harnessConfigured: boolean;
+  set: boolean;
+  secretName: string;
+  updatedAt: string | null;
+}
+
+export interface ExecutionTarget {
+  name: string;
+  builtIn: boolean;
+  enabled: boolean;
+  authMethod: 'kubeconfig' | 'in-cluster' | null;
+  namespace: string | null;
+  defaultImage: string | null;
+  cpu: string | null;
+  memory: string | null;
+  concurrencyLimit: number | null;
+  repositoryProxyUrl: string | null;
+  kubeconfig: { set: boolean; secretName: string | null; updatedAt: number | null } | null;
+  proxyKey: { set: boolean; secretName: string; rotatedAt: number | null } | null;
+  credentials: TargetCredential[];
+  running: number;
+  waiting: number;
+  createdAt: number | null;
+  updatedAt: number | null;
+}
+
+export type ExecutionTargetFields = Pick<ExecutionTarget, 'enabled' | 'authMethod' | 'namespace' | 'defaultImage' | 'cpu' | 'memory' | 'concurrencyLimit' | 'repositoryProxyUrl'>;
+
+export interface ExecutionTargetBody {
+  name: string;
+  enabled: boolean;
+  authMethod: 'kubeconfig' | 'in-cluster';
+  namespace: string;
+  defaultImage: string;
+  cpu: string;
+  memory: string;
+  concurrencyLimit: number;
+  repositoryProxyUrl: string;
+}
+
+export interface ProxyKeyRotation {
+  key: string;
+  rotatedAt: number;
+  revokedRunning: number;
+}
+
+export type ProxyKeyCheck = 'agrees' | 'rejected' | 'unreachable';
+
+export interface DeletionImpact {
+  running: number;
+  waiting: number;
+  total: number;
+}
+
+export type ConnectionOutcome = 'connected' | 'unauthorized' | 'namespace-not-found' | 'unreachable' | 'invalid-kubeconfig';
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  outcome: ConnectionOutcome;
+  message: string;
+  podCount?: number;
+  namespace: string;
+  secretName: string | null;
+}
+
+export interface ConnectionTestRequest {
+  name?: string;
+  authMethod: 'kubeconfig' | 'in-cluster';
+  namespace: string;
+  kubeconfig?: string;
+}
+
+export interface WorkspaceTargetItem {
+  name: string;
+  builtIn: boolean;
+  globallyEnabled: boolean;
+  allowed: boolean;
+  effective: boolean;
+  ineffectiveReason: string | null;
+  refusal: string | null;
+}
+
+export interface WorkspaceTargets {
+  restricted: boolean;
+  codeRepository: string | null;
+  isolationMode: 'direct' | 'worktree';
+  targets: WorkspaceTargetItem[];
+}
+
+export interface Prompt {
+  code: string;
+  description: string;
+  text: string;
+  bundled: boolean;
+  category: PromptCategory;
+  resolved: string;
+  usedBy: string[];
+  usedBySteps: PromptStepUse[];
+  updatedAt: string | null;
+}
+
+export interface PromptStepUse {
+  workflow: string;
+  stepId: string;
+  uses: PromptStepKind;
 }

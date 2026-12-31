@@ -3,7 +3,6 @@ import { describeRoutingLabelIssue, routingLabelOverlayIssues, routingLabelRef, 
 import type { AppConfig, RoutingLabelOverlayEntry } from '../types';
 import { chip, codeChip } from '../ui';
 import {
-  Precedence,
   RemoveButton,
   RouteCells,
   RoutingListFrame,
@@ -16,7 +15,8 @@ import {
 } from './RoutingLabelsEditor';
 import { isIssueVisible, issuesByIndex, newLocalEntry, overlayRows } from './routing-label-overlay-model';
 import { Switch } from './Switch';
-import { formatModelLabel, providerLabel } from './TaskIdentity';
+import { formatModelLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
 
 const globalChip = `${chip} bg-raised text-muted`;
 
@@ -48,7 +48,6 @@ export function RoutingLabelOverlayEditor({
 
   return (
     <div>
-      <Precedence />
       <RoutingListFrame
         count={rows.length}
         onMove={(from, to) => onChange(arrayMove(rows, from, to))}
@@ -94,7 +93,7 @@ export function RoutingLabelOverlayEditor({
               {arrowCell}
               {global ? (
                 <>
-                  <span className={`${stackedCell} text-ink ${dim}`}>{providerLabel(global.harness)}</span>
+                  <span className={`${stackedCell} text-ink ${dim}`}>{harnessLabel(global.harness)}</span>
                   <span className={`${stackedCell} min-w-0 truncate font-data text-data text-ink ${dim}`} title={global.model}>
                     {formatModelLabel(global.model)}
                   </span>

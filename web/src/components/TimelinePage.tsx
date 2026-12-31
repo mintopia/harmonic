@@ -1,4 +1,5 @@
-import { formatModelLabel, providerLabel } from './TaskIdentity';
+import { formatModelLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api';
 import type { Attempt, TimelineAttempt } from '../types';
@@ -57,9 +58,12 @@ const styleFor = (state: string) => STATE_STYLE[state] ?? STATE_STYLE.cancelled!
 
 const STEP_LANES: { type: string; label: string }[] = [
   { type: 'rebase', label: 'Rebase' },
-  { type: 'implementation', label: 'Implement' },
-  { type: 'verification', label: 'Verify' },
-  { type: 'review', label: 'Review' },
+  { type: 'agent', label: 'Agent' },
+  { type: 'check', label: 'Checks' },
+  { type: 'critic', label: 'Critic' },
+  { type: 'publish', label: 'Publish' },
+  { type: 'tracker', label: 'Tracker' },
+  { type: 'cleanup', label: 'Cleanup' },
 ];
 const STEP_STYLE: Record<string, { bar: string; dot: string; text: string; label: string }> = {
   running: { bar: 'border-running bg-running-tint', dot: 'bg-running', text: 'text-running', label: 'Running' },
@@ -451,7 +455,7 @@ export function TimelinePage({
               const st = active ? styleFor(active.state) : null;
               return (
                 <div key={lane.harness} className="flex min-w-0 items-center gap-2.5 text-small">
-                  <span className="w-16 shrink-0 font-data text-data text-faint">{providerLabel(lane.harness)}</span>
+                  <span className="w-16 shrink-0 font-data text-data text-faint">{harnessLabel(lane.harness)}</span>
                   <span className={`size-2 shrink-0 rounded-full ${st ? st.dot : 'bg-edge'}`} aria-hidden="true" />
                   <span className="min-w-0 truncate font-medium text-ink" title={active ? active.title : 'idle'}>
                     {active ? (
@@ -530,7 +534,7 @@ export function TimelinePage({
                   style={{ gridTemplateColumns: `${LABEL_W}px 1fr` }}
                 >
                   <div className="flex flex-col justify-center gap-0.5 border-r border-hairline bg-shell/40 px-3 py-2">
-                    <span className="font-data text-data font-medium text-ink">{providerLabel(lane.harness)}</span>
+                    <span className="font-data text-data font-medium text-ink">{harnessLabel(lane.harness)}</span>
                     <span className="text-label text-faint">
                       {lane.spans.length} {lane.spans.length === 1 ? 'attempt' : 'attempts'}
                     </span>
@@ -620,7 +624,7 @@ function HoverCard({ hover, now }: { hover: NonNullable<Hover>; now: number }) {
       <div className="mt-1 text-small font-semibold leading-snug text-ink">{span.title}</div>
       <dl className="mt-2.5 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-small">
         <dt className="text-muted">Harness</dt>
-        <dd className="text-right font-data text-data text-ink">{providerLabel(span.harness)}</dd>
+        <dd className="text-right font-data text-data text-ink">{harnessLabel(span.harness)}</dd>
         <dt className="text-muted">Model</dt>
         <dd className="truncate text-right font-data text-data text-ink" title={span.model}>{formatModelLabel(span.model)}</dd>
         <dt className="text-muted">Duration</dt>
@@ -677,7 +681,11 @@ function AttemptInspector({
   const pctOf = (ms: number) => ((Math.min(to, Math.max(from, ms)) - from) / span2) * 100;
   const st = styleFor(span.state);
 
-  const stepsWithTime = (attempt?.steps ?? []).filter((s) => s.startedAt !== null);
+  const stepsWithTime = (attempt?.stepRuns ?? []).flatMap((s) => {
+    if (s.kind === 'marker') return [];
+    const state = s.state === 'pass' ? 'passed' : s.state === 'running' ? 'running' : s.state === 'skipped' ? 'skipped' : s.state === 'interrupted' ? 'cancelled' : 'failed';
+    return [{ id: s.id, type: s.kind as string, stepId: s.stepId, state, command: s.kind === 'check' ? s.detail : null, startedAt: s.startedAt as number | null, endedAt: s.endedAt }];
+  });
   const activeStep = stepsWithTime.find((s) => cursorMs >= s.startedAt! && cursorMs <= (s.endedAt ?? now));
 
   return (
@@ -707,7 +715,7 @@ function AttemptInspector({
             <span aria-hidden="true">·</span>
             <span>attempt #{span.number}</span>
             <span aria-hidden="true">·</span>
-            <span className="font-data text-data">{providerLabel(span.harness)} / {formatModelLabel(span.model)}</span>
+            <span className="font-data text-data">{harnessLabel(span.harness)} / {formatModelLabel(span.model)}</span>
             <span aria-hidden="true">·</span>
             <span className="tabular-nums">{fmtDuration(to - from)}</span>
             {formatCost(span.cost) && (
@@ -738,7 +746,7 @@ function AttemptInspector({
             <span className="flex items-center gap-2.5 text-small">
               <span className={`size-2 rounded-full ${stepStyleFor(activeStep.state).dot}`} aria-hidden="true" />
               <span className="font-medium text-ink">
-                {STEP_LANES.find((l) => l.type === activeStep.type)?.label ?? activeStep.type}
+                {activeStep.stepId}
               </span>
               <span className={stepStyleFor(activeStep.state).text}>{stepStyleFor(activeStep.state).label.toLowerCase()}</span>
               {activeStep.command && <span className="truncate font-data text-data text-muted">{activeStep.command}</span>}
@@ -783,14 +791,14 @@ function AttemptInspector({
                       return (
                         <div
                           key={step.id}
-                          title={`${lane.label} · ${style.label} · ${fmtClockSec(step.startedAt!)}–${step.endedAt ? fmtClockSec(step.endedAt) : 'now'}${step.command ? ` · ${step.command}` : ''}`}
+                          title={`${step.stepId} · ${style.label} · ${fmtClockSec(step.startedAt!)}–${step.endedAt ? fmtClockSec(step.endedAt) : 'now'}${step.command ? ` · ${step.command}` : ''}`}
                           className={`absolute flex items-center overflow-hidden whitespace-nowrap rounded-md border-l-[3px] px-2 text-small font-medium text-ink ${style.bar}`}
                           style={{ left: `${left}%`, width: `${width}%`, top: 5, height: ROW_H - 8 }}
                         >
                           {step.state === 'running' && (
                             <span className="mr-1.5 size-1.5 shrink-0 animate-pulse rounded-full bg-running motion-reduce:animate-none" aria-hidden="true" />
                           )}
-                          <span className="truncate">{step.verdict ?? style.label}</span>
+                          <span className="truncate">{step.stepId}</span>
                         </div>
                       );
                     })}

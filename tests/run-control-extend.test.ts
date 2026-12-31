@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { RunControl, type RunControlDeps } from '../src/execution/run-control.js';
 import { ActiveRuns } from '../src/execution/active-runs.js';
 import type { TaskAttemptRow, AttemptEventRow } from '../src/db/schema.js';
+import { bundledEnginePrompts } from '../src/domain/bundled-prompts.js';
 
 const guardrailConfig = (wallClockMinutes: number) =>
   JSON.stringify({ budget: { wallClockMinutes }, progress: false, toolTimeoutMinutes: 10 });
@@ -29,12 +30,19 @@ function runningAttempt(over: Partial<TaskAttemptRow> = {}): TaskAttemptRow {
     diffBaseOid: null,
     diffHeadOid: null,
     stat: null,
+    repoDiffs: null,
     verifiedHeadOid: null,
-    verifiedRef: null,
-    pullRequestUrl: null,
+    pullRequestUrl: null, pullRequests: [],
     startOid: null,
     usage: null,
     cost: null,
+    routingUsage: null,
+    routingCost: null,
+    routeKind: null,
+    routeOption: null,
+    routeReason: null,
+    routeOptionPosition: null,
+    routeOptionCount: null,
     liveUsage: null,
     guardrailConfig: guardrailConfig(60),
     priceTable: null,
@@ -75,6 +83,7 @@ describe('RunControl.extendGuardrail — between-turns (no ActiveRun)', () => {
       events: { onAttemptEvent } as unknown as RunControlDeps['events'],
       getWorkspace: undefined,
       getConfig: vi.fn() as unknown as RunControlDeps['getConfig'],
+      prompts: bundledEnginePrompts,
       isGloballyPaused: undefined,
       onGloballyPaused: undefined,
       sessionContinuation: {} as unknown as RunControlDeps['sessionContinuation'],
@@ -109,6 +118,7 @@ describe('RunControl.extendGuardrail — between-turns (no ActiveRun)', () => {
       events: {} as unknown as RunControlDeps['events'],
       getWorkspace: undefined,
       getConfig: vi.fn() as unknown as RunControlDeps['getConfig'],
+      prompts: bundledEnginePrompts,
       isGloballyPaused: undefined,
       onGloballyPaused: undefined,
       sessionContinuation: {} as unknown as RunControlDeps['sessionContinuation'],

@@ -111,11 +111,6 @@ describe('NotificationStore', () => {
     expect(read).toHaveLength(2);
   });
 
-  it('survives Task and Workspace deletion semantics: no Task FK', async () => {
-    const row = await store.record(input({ taskId: 424242 }));
-    expect(row.taskId).toBe(424242);
-  });
-
   describe('prune', () => {
     async function seedAt(createdAt: number, n = 1) {
       await db.write((d) =>

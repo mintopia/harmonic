@@ -1,7 +1,7 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { trackerRef } from '../src/tracker/adapter.js';
 import { type AppConfig, type DeepPartial } from '../src/config.js';
-import { startServer, stubHarness, type TestServer, waitFor, withArchivedPrompt } from './helpers.js';
+import { cancelRunningTasks, startServer, stubHarness, type TestServer, waitFor, withArchivedPrompt } from './helpers.js';
 import type { ActiveRuns } from '../src/execution/active-runs.js';
 
 /**
@@ -23,11 +23,13 @@ describe('operator seed on an Attempt that opens with a warm, opportunistically-
     overrides.drive = {
       prompt: JSON.stringify({
         updates: [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'thinking' } }],
+        mcpEscalate: { reason: 'need a human' },
         stopReason: 'end_turn',
       }),
     };
     server = await startServer(overrides);
   });
+  afterEach(() => cancelRunningTasks(server));
   afterAll(async () => {
     await server.close();
   });
@@ -36,7 +38,7 @@ describe('operator seed on an Attempt that opens with a warm, opportunistically-
     const seed = (await server.api('POST', '/api/tasks', { prompt: 'workspace seed' })).body;
     const workspaceId = (await server.app.ctx.tasks.get(seed.id)).workspaceId ?? undefined;
     const mirrored = await server.app.ctx.tasks.upsertMirrored(
-      { trackerRef: trackerRef(77001), prompt: 'ticket 77001\n\nfix the parser', workflow: 'implement', wayfinderType: null, mapRef: null, closed: false },
+      { trackerRef: trackerRef(77001), prompt: 'ticket 77001\n\nfix the parser', issueWorkflow: 'implement', wayfinderType: null, mapRef: null, closed: false },
       workspaceId,
     );
     await server.api('POST', `/api/tasks/${mirrored.id}/run`);
@@ -72,13 +74,13 @@ describe('operator seed on an Attempt that opens with a warm, opportunistically-
     expect((await server.app.ctx.attempts.get(latest.id)).prompt).toBeNull();
   });
 
-  it('renders the operator message through the edited Prompt Fragment', async () => {
+  it('renders the operator message through the edited Library prompt', async () => {
     const seed = (await server.api('POST', '/api/tasks', { prompt: 'workspace seed' })).body;
     const workspaceId = (await server.app.ctx.tasks.get(seed.id)).workspaceId!;
-    await server.app.ctx.workspaces.update(workspaceId, { promptFragmentOperatorMessage: 'BOSS SAYS >> {seed}' });
+    await server.app.ctx.promptLibrary.create('operatorMessage-edited', 'edited', 'BOSS SAYS >> {seed}');
     try {
       const mirrored = await server.app.ctx.tasks.upsertMirrored(
-        { trackerRef: trackerRef(77002), prompt: 'ticket 77002\n\nfix the lexer', workflow: 'implement', wayfinderType: null, mapRef: null, closed: false },
+        { trackerRef: trackerRef(77002), prompt: 'ticket 77002\n\nfix the lexer', issueWorkflow: 'implement', wayfinderType: null, mapRef: null, closed: false },
         workspaceId,
       );
       const activeRuns = (server.app.ctx.runner as unknown as { activeRuns: ActiveRuns }).activeRuns;
@@ -91,7 +93,7 @@ describe('operator seed on an Attempt that opens with a warm, opportunistically-
       expect(latest.prompt).toContain('BOSS SAYS >> start with {braces}');
       expect(latest.prompt).not.toContain('## Operator message');
     } finally {
-      await server.app.ctx.workspaces.update(workspaceId, { promptFragmentOperatorMessage: null });
+      await server.app.ctx.promptLibrary.delete('operatorMessage-edited');
     }
   });
 });

@@ -77,7 +77,7 @@ describe('derived-rollup pagination (epics, maps)', () => {
     ready: [],
     integration: { branch: `epic/${ref}`, exists: true, tip: null },
     verification: { status: null, configured: false },
-    integrate: { inFlight: false, held: null, phase: null },
+    integrate: { inFlight: false, held: null, phase: null, resolving: null },
     mergeSteps: [],
     timelineEvents: [],
     foldedCount: 0,

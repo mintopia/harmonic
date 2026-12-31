@@ -19,7 +19,7 @@ export default defineConfig({
         dark: './src/assets/harmonic-mark-dark.svg',
       },
       description:
-        'Point Harmonic at your issue tracker and it works through your backlog on its own — driving Claude Code, Codex, Copilot, and OpenCode over ACP.',
+        'Point Harmonic at your issue tracker and it works through your backlog on its own — driving Claude Code, Codex, Copilot, OpenCode, and Antigravity over ACP.',
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/mintopia/harmonic' },
       ],
@@ -50,8 +50,10 @@ export default defineConfig({
             { label: 'Steering the fleet', link: '/work/steering-the-fleet/' },
             { label: 'The fleet dashboard', link: '/work/fleet-dashboard/' },
             { label: 'Review & merge', link: '/work/reviewing-and-merging/' },
+            { label: 'Workflows', link: '/work/workflows/' },
             { label: 'Branches & worktrees', link: '/work/branches-and-worktrees/' },
             { label: 'Epics', link: '/work/epics/' },
+            { label: 'Home Repos', link: '/work/home-repos/' },
             { label: 'Browsing & editing files', link: '/work/files/' },
             { label: 'Conversations', link: '/work/conversations/' },
             { label: 'Agent Messages', link: '/work/agent-messages/' },

@@ -8,22 +8,7 @@ describe('decideTaskDeletion (issue #162)', () => {
     origin: 'native',
     trackerRef: null,
     workspaceId: 1,
-    mergeStatus: null,
   };
-
-  it.each(['merging', 'resolving-conflicts'] as const)('rejects a task whose mergeStatus is %s', (mergeStatus) => {
-    const decision = decideTaskDeletion({ ...base, state: 'escalated', mergeStatus });
-    expect(decision.ok).toBe(false);
-    expect(decision.reason).toMatch(/merging/);
-    expect(decision.tombstone).toBeNull();
-  });
-
-  it('rejects a working native task', () => {
-    const decision = decideTaskDeletion({ ...base, state: 'working' });
-    expect(decision.ok).toBe(false);
-    expect(decision.reason).toMatch(/working/);
-    expect(decision.tombstone).toBeNull();
-  });
 
   it('rejects a working mirrored task', () => {
     const decision = decideTaskDeletion({
@@ -35,13 +20,6 @@ describe('decideTaskDeletion (issue #162)', () => {
     expect(decision.ok).toBe(false);
     expect(decision.reason).toMatch(/working/);
     expect(decision.tombstone).toBeNull();
-  });
-
-  it('allows a ready native task with no tombstone', () => {
-    expect(decideTaskDeletion({ ...base, state: 'ready' })).toEqual({
-      ok: true,
-      tombstone: null,
-    });
   });
 
   it.each(['done', 'escalated', 'cancelled', 'draft', 'ready'] as const)(

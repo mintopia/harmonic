@@ -7,44 +7,44 @@ import type { LiveUsageTailer } from './live-usage-tailer.js';
 import type { UsageSampler } from './usage-sampler.js';
 import { GuardrailSupervisor } from './guardrail-supervisor.js';
 import { ActiveRuns, type ActiveRun } from './active-runs.js';
-import { promptForTask } from './prompt-template.js';
 import { indexWorktree } from './code-index.js';
-import type { VerificationCoordinator } from './verification-coordinator.js';
 import type { AutoDrive } from './auto-drive.js';
 import type { AppConfig, HarnessConfig } from '../config.js';
 import type { TaskRow, AttemptRow } from '../db/schema.js';
-import { AcpDriver } from '../acp/driver.js';
+import { AcpDriver, AcpTurnFailedError } from '../acp/driver.js';
+import { maskValues } from '../secrets/mask.js';
 import type { SessionStore } from '../domain/sessions.js';
-import { type DeterministicContinuation } from '../domain/session-continuation.js';
 import { repoKey } from './repo-lock.js';
 import type { AttemptStore } from '../domain/attempts.js';
 import type { SettleProjection, DispositionKind } from '../domain/attempt-settle.js';
 import type { TaskService } from '../domain/tasks.js';
-import type { PromptFragments } from '../domain/prompt-fragments.js';
-import { resolvePromptFragments, resolveScoped, resolveTaskPrompt } from '../domain/setting-override.js';
+import type { EnginePrompts } from '../domain/bundled-prompts.js';
 import { messageText, resolveAgentMessages } from '../domain/agent-messages.js';
 import { SessionContinuation, type PersistSessionContext } from './session-continuation.js';
-import { MergeCoordinator, BaseBranchUnresolved, EpicBaseNotReady } from './merge-coordinator.js';
+import { BaseBranchUnresolved, EpicBaseNotReady } from './merge-coordinator.js';
+import { ChildRepoUnusable } from './task-worktree.js';
+import { WorktreeKeptError } from './unsaved-clones.js';
 import type { RunBoundaryResult } from './run-control.js';
 import type { GuardrailEventStore } from '../domain/guardrail-events.js';
 import { logger } from '../logger.js';
-import type { SpanContext } from '@opentelemetry/api';
 import type { AgentMessageRow } from '../db/schema.js';
-import { composeAttemptPrompt, composePeerContext, planAttemptContext, placePriorContext } from './prompt-assembly.js';
+import { composeAttemptPrompt, composePeerContext } from './prompt-assembly.js';
 import type { RunnerEvents, RunnerOptions, Workspace } from './runner.js';
 import { TurnListeners, TurnState } from './turn-listeners.js';
-import type { TaskArchive } from '../archive/task-archive.js';
-import { TurnCompletion, noteModelMismatch, type TurnOutcome, type RunEventRecorder, type TurnCompletionDeps } from './turn-completion.js';
+import type { StepRunArchiveRef, TaskArchive } from '../archive/task-archive.js';
+import { TurnCompletion, noteModelMismatch, type RunEventRecorder, type TurnCompletionDeps } from './turn-completion.js';
+import type { PromptResult } from '../acp/driver.js';
+import type { AgentDriveRequest, AgentDriveResult } from './workflow-engine.js';
 
 const STDERR_TAIL_CAP = 8000;
 
-interface HealContext {
-  reason: string;
-  output: string;
-  attempt: number;
-  continuation: DeterministicContinuation;
-  condensedContext: string | null;
-}
+const haltResult = (halt: 'paused' | 'settled'): AgentDriveResult => ({ output: '', permissionRequests: [], halt });
+
+const emptyDrive = (turn: TurnState, sessionId: string): AgentDriveResult => ({
+  output: turn.output,
+  permissionRequests: [],
+  sessionId: sessionId || null,
+});
 
 interface TurnRuntime {
   active: ActiveRun;
@@ -61,9 +61,34 @@ interface StderrTail {
   flushed: Promise<void>;
 }
 
+interface TurnContext {
+  task: TaskRow;
+  run: AttemptRow;
+  harness: HarnessConfig;
+  workspace: Workspace;
+  turn: TurnState;
+  driver: AcpDriver;
+  listeners: TurnListeners;
+  guardrails: GuardrailSupervisor;
+  active: ActiveRun;
+  finalize: () => Promise<void>;
+  record: RunEventRecorder;
+}
+
+type DrivenTurn = Awaited<ReturnType<TurnCompletion['drivePromptCycle']>>;
+
+const STDERR_DRAIN_TIMEOUT_MS = 500;
+
+async function withStderrTail(err: unknown, stderr: StderrTail): Promise<Error> {
+  const base = err instanceof Error ? err.message : String(err);
+  await Promise.race([stderr.flushed, new Promise((r) => setTimeout(r, STDERR_DRAIN_TIMEOUT_MS))]);
+  const tail = stderr.tail.trim();
+  return new Error(tail ? `${base}\n\nharness stderr:\n${tail}` : base);
+}
+
 type SpawnTurnResult =
-  | { ok: true; workspace: Workspace; mcpServers: unknown[]; child: ChildProcess; stderr: StderrTail; rebaseConflict: boolean }
-  | { ok: false; outcome: TurnOutcome };
+  | { ok: true; workspace: Workspace; mcpServers: unknown[]; child: ChildProcess; stderr: StderrTail }
+  | { ok: false };
 
 export interface TurnDriverDeps {
   taskService: TaskService;
@@ -74,10 +99,9 @@ export interface TurnDriverDeps {
   usage: UsageSampler;
   tailer: LiveUsageTailer;
   getConfig: () => AppConfig;
+  prompts: () => EnginePrompts;
 
   activeRuns: ActiveRuns;
-  mergeCoordinator: MergeCoordinator;
-  verification: VerificationCoordinator;
   sessionContinuation: SessionContinuation;
   archive?: TaskArchive | undefined;
 
@@ -86,7 +110,6 @@ export interface TurnDriverDeps {
   keys: RunnerOptions['keys'];
   getWorkspace: RunnerOptions['getWorkspace'];
   agentMessages: RunnerOptions['agentMessages'];
-  postMerge: RunnerOptions['postMerge'];
   gitBreaker: GitCircuitBreaker | undefined;
   onGloballyPaused: ((taskId: number) => Promise<void>) | undefined;
   spendPollMs: number;
@@ -100,9 +123,6 @@ export interface TurnDriverDeps {
     task: TaskRow, harness: HarnessConfig, cwd: string,
     extraEnv: Record<string, string>, unattended: boolean,
   ) => ChildProcess;
-  updateStep: (
-    taskId: number, id: number, patch: Parameters<AttemptStore['updateStep']>[1],
-  ) => Promise<Awaited<ReturnType<AttemptStore['updateStep']>>>;
   checkRunBoundary: (taskId: number) => Promise<RunBoundaryResult>;
   latestAttemptFor: (task: Pick<TaskRow, 'id'>) => Promise<AttemptRow>;
   recordRunEvent: (
@@ -114,11 +134,6 @@ export interface TurnDriverDeps {
     projection: SettleProjection, patch?: Partial<AttemptRow>,
   ) => Promise<void>;
   settleEscalated: (task: TaskRow, run: AttemptRow, reason: string, patch: Partial<AttemptRow>) => Promise<void>;
-  settleAutoCompleted: (task: TaskRow, run: AttemptRow, patch: Partial<AttemptRow>) => Promise<void>;
-  diffSnapshotFor: (
-    task: TaskRow, attemptId: number,
-  ) => Promise<Pick<AttemptRow, 'stat' | 'diffBaseOid' | 'diffHeadOid'>>;
-  worktreePathForTask: (task: TaskRow) => string;
   kill: (active: ActiveRun) => void;
 }
 
@@ -126,104 +141,23 @@ export class TurnDriver {
   private readonly completion: TurnCompletion;
 
   constructor(private readonly deps: TurnDriverDeps) {
-    const completionDeps: TurnCompletionDeps = {
-      attempts: deps.attempts,
-      usage: deps.usage,
-      activeRuns: deps.activeRuns,
-      mergeCoordinator: deps.mergeCoordinator,
-      verification: deps.verification,
-      autoDrive: deps.autoDrive,
-      taskService: deps.taskService,
-      getConfig: deps.getConfig,
-      getWorkspace: deps.getWorkspace,
-      postMerge: deps.postMerge,
-      isShuttingDown: deps.isShuttingDown,
-      settleEscalated: deps.settleEscalated,
-      settleAutoCompleted: deps.settleAutoCompleted,
-      diffSnapshotFor: deps.diffSnapshotFor,
-      worktreePathForTask: deps.worktreePathForTask,
-      updateStep: deps.updateStep,
-    };
+    const completionDeps: TurnCompletionDeps = { attempts: deps.attempts };
     this.completion = new TurnCompletion(completionDeps);
   }
 
-  /** @see {@link TurnCompletion.advanceAccepted} */
-  async driveAccept(input: {
-    task: TaskRow;
-    run: AttemptRow;
-    record: RunEventRecorder;
-    parent: SpanContext;
-    signal: AbortSignal;
-    startAt: 'commands' | 'critics';
-  }): Promise<void> {
-    return this.completion.advanceAccepted(input);
-  }
-
-  async drive(task: TaskRow, run: AttemptRow, harness: HarnessConfig, parent: SpanContext): Promise<void> {
-    const workspace = await this.deps.getWorkspace?.(task.workspaceId);
-    const maxAttempts = resolveScoped('maxAttempts', workspace?.maxAttempts, this.deps.getConfig().maxAttempts);
-    let attemptNumber = run.number;
-    const budgetBase = await this.deps.attempts.budgetBase(task.id);
-    let healCtx: HealContext | undefined;
-    try {
-      for (;;) {
-      const outcome = await this.driveOnce(task, run, harness, parent, healCtx, attemptNumber);
-      if (outcome.kind === 'terminal') return;
-      run = await this.deps.attempts.get(run.id);
-      const feedback = [outcome.reason, outcome.output].filter(Boolean).join('\n\n');
-      if (attemptNumber - budgetBase >= maxAttempts) {
-        await this.deps.settleEscalated(task, run, `attempt ${attemptNumber - budgetBase} of ${maxAttempts} failed: ${outcome.reason}`, { feedback });
-        return;
-      }
-      await this.deps.attempts.finish(run.id, 'failed', Date.now(), feedback);
-      const continuation = await this.deps.sessionContinuation.decideContinuation(task, run, workspace);
-      attemptNumber += 1;
-      const closedRunId = run.id;
-      this.deps.activeRuns.releaseAttempt(closedRunId);
-      const nextAttempt = await this.deps.attempts.ensureForRun(task.id, attemptNumber, Date.now());
-      run = await this.deps.attempts.update(nextAttempt.id, {
-        branch: run.branch,
-        baseBranch: run.baseBranch,
-        sessionRowId: run.sessionRowId,
-        sessionId: run.sessionId,
-        verifiedHeadOid: run.verifiedHeadOid,
-      });
-      await this.deps.attempts.setContinuation(run.id, continuation);
-      healCtx = {
-        reason: outcome.reason,
-        output: outcome.output,
-        attempt: attemptNumber - 1,
-        continuation,
-        condensedContext: continuation.path === 'new-session-condensed' ? await this.deps.sessionContinuation.condensedContext(run, resolvePromptFragments(await this.deps.getWorkspace?.(task.workspaceId), this.deps.getConfig())) : null,
-      };
-      }
-    } finally {
-      this.deps.activeRuns.releaseAttempt(run.id);
-      // A pending pause only ever gets consumed at the next driveOnce boundary; if
-      // this drive loop instead ended some other way (settled done/escalated,
-      // cancelled, completed) that marker would otherwise leak onto whatever this
-      // Task's id is next used for.
-      this.deps.activeRuns.clearPendingPause(task.id);
-    }
-  }
-
-  private async driveOnce(
-    task: TaskRow,
-    run: AttemptRow,
-    harness: HarnessConfig,
-    parent: SpanContext,
-    healCtx?: HealContext,
-    attemptNumber = run.number,
-  ): Promise<TurnOutcome> {
+  async runAgentTurn(req: AgentDriveRequest): Promise<AgentDriveResult> {
+    const { task, run } = req;
+    if (!task || !run) throw new Error('runAgentTurn requires a task and run');
+    const harness = req.harness;
     const record = (type: 'permission_request' | 'lifecycle', payload: unknown) => {
       this.deps.recordRunEvent(task, run, type, payload);
     };
     const boundary = await this.deps.checkRunBoundary(task.id);
     if (boundary.stop) {
       if (boundary.reason !== 'settled') record('lifecycle', { event: 'paused' });
-      return { kind: 'terminal' };
+      return haltResult(boundary.reason === 'settled' ? 'settled' : 'paused');
     }
-    const attemptAtStart = await this.deps.attempts.ensureForRun(task.id, attemptNumber, run.startedAt);
+    const attemptAtStart = await this.deps.attempts.ensureForRun(task.id, run.number, run.startedAt);
     const toolCalls = this.deps.activeRuns.getToolCallTotals(run.id) ?? (await this.deps.attempts.listToolCalls(attemptAtStart.id));
     this.deps.activeRuns.setToolCallTotals(run.id, toolCalls);
     const progressEvents = this.deps.activeRuns.getProgressTrace(run.id) ?? [];
@@ -232,144 +166,25 @@ export class TurnDriver {
     const flushToolCalls = async () => {
       await this.deps.attempts.replaceToolCalls(turn.attemptAtStart.id, turn.toolCalls);
     };
-
-    const opensAttempt = (await this.deps.attempts.listSteps(turn.attemptAtStart.id)).length === 0;
-
-    const advanceTask = async (to: 'verifying' | 'merging') => {
-      const attempt = await this.deps.attempts.ensureForRun(task.id, attemptNumber, run.startedAt);
-      const rows = await this.deps.attempts.listSteps(attempt.id);
-      const implementation = rows.find((row) => row.type === 'implementation' && row.state === 'running');
-      if (to === 'verifying' && implementation) {
-        await this.deps.updateStep(task.id, implementation.id, { state: 'passed', verdict: 'pass', endedAt: Date.now() });
-      }
-    };
-
-    let escalating: string | null = null;
     const autoDriven = this.deps.autoDrive?.handles(task) ?? false;
+    const continueSessionId = req.continueSessionId ?? (task.continuationChoice !== 'condensed' ? run.sessionId : null);
 
-    const spawned = await this.spawnTurn({ task, run, harness, healCtx, attemptNumber, opensAttempt, turn, autoDriven, record });
-    if (!spawned.ok) return spawned.outcome;
-    const { workspace, mcpServers, child, stderr, rebaseConflict } = spawned;
+    const spawned = await this.spawnTurn({ task, run, harness, resume: continueSessionId != null, turn, autoDriven, stepRun: req.stepRunId === undefined ? undefined : { pass: req.pass ?? null, stepId: req.stepId ?? '_', stepRunId: req.stepRunId } });
+    if (!spawned.ok) return haltResult('settled');
+    const { workspace, mcpServers, child, stderr } = spawned;
 
     const { active, driver, guardrails, listeners, finalize } = this.createTurnRuntime({
-      task,
-      run,
-      harness,
-      workspace,
-      turn,
-      autoDriven,
-      attemptNumber,
-      record,
-      flushToolCalls,
-      child,
+      task, run, harness, workspace, turn, autoDriven, attemptNumber: run.number, record, flushToolCalls, child, stepRunId: req.stepRunId,
     });
 
+    const ctx: TurnContext = { task, run, harness, workspace, turn, driver, listeners, guardrails, active, finalize, record };
     try {
-      const boundary = await this.deps.checkRunBoundary(task.id);
-      if (boundary.stop) {
-        if (boundary.reason !== 'settled') {
-          const reason = boundary.reason === 'global-pause' ? 'global pause' : boundary.pauseReason;
-          const pausedEvent = await this.deps.attempts.appendEvent(run.id, { type: 'lifecycle', payload: { event: 'paused', reason } });
-          this.deps.events.onAttemptEvent?.(pausedEvent);
-        }
-        await finalize();
-        return { kind: 'terminal' };
-      }
-      const { promptText, operatorSeed, heldMessages } = await this.initializeTurn({
-        task,
-        run,
-        harness,
-        workspace,
-        mcpServers,
-        turn,
-        driver,
-        listeners,
-        guardrails,
-        autoDriven,
-        healCtx,
-        rebaseConflict,
-        opensAttempt,
-        record,
-      });
-      const messageStore = this.deps.agentMessages;
-      const driven = await this.completion.drivePromptCycle({
-        task, driver, active, guardrails, listeners, autoDriven, promptText, operatorSeed, record,
-        onFirstPrompt: messageStore && heldMessages.length > 0 ? () => messageStore.markDelivered(heldMessages, task.id) : undefined,
-      });
-      escalating = driven.escalating;
-      if (active.externallySettled) {
-        await finalize();
-        return { kind: 'terminal' };
-      }
-
-      if (active.pauseRequested) {
-        // A pause requested before drivePromptCycle ever sent a prompt already
-        // consumed the seed out of the pending map (see initializeTurn); put it
-        // back for the resumed turn rather than lose it (ADR-0005 §6).
-        if (operatorSeed !== undefined && !driven.operatorSeedDelivered) {
-          this.deps.activeRuns.setPendingOperatorSeed(task.id, operatorSeed);
-        }
-        if ((await this.deps.taskService.get(task.id)).state === 'working') await this.deps.taskService.pause(task.id);
-        const usage = await this.deps.usage.collectUsageSafe({
-          harnessId: task.harness,
-          harness,
-          cwd: workspace.cwd,
-          attemptId: run.id,
-          promptResult: driven.result,
-        });
-        if (usage?.contextTokens != null) this.deps.activeRuns.setLastTurnContextTokens(run.id, usage.contextTokens);
-        noteModelMismatch(task, usage, record);
-        await this.deps.attempts.update(run.id, { stopReason: driven.result.stopReason ?? null, usage: usage ? JSON.stringify(usage) : null });
-        record('lifecycle', { event: 'finished', stopReason: driven.result.stopReason ?? null });
-        if (!active.pauseFactRecorded) {
-          const pausedEvent = await this.deps.attempts.appendEvent(run.id, {
-            type: 'lifecycle',
-            payload: { event: 'paused', reason: active.pauseReason ?? 'operator request' },
-          });
-          this.deps.events.onAttemptEvent?.(pausedEvent);
-        }
-        await finalize();
-        if (active.globalPauseRequested) await this.deps.onGloballyPaused?.(task.id);
-        return { kind: 'terminal' };
-      }
-
-      return await this.completion.finishDrivenTurn({
-        task,
-        run,
-        harness,
-        parent,
-        workspace,
-        active,
-        listeners,
-        autoDriven,
-        attemptNumber,
-        driven,
-        record,
-        finalize,
-        advanceTask,
-      });
+      return await this.driveSpawnedTurn(ctx, { req, mcpServers, autoDriven, continueSessionId });
     } catch (err) {
-      const base = err instanceof Error ? err.message : String(err);
-      await Promise.race([stderr.flushed, new Promise((r) => setTimeout(r, 500))]);
-      const tail = stderr.tail.trim();
-      const reason = tail ? `${base}\n\nharness stderr:\n${tail}` : base;
       await finalize();
-      if (active.externallySettled) return { kind: 'terminal' };
-      if (this.deps.isShuttingDown()) return { kind: 'terminal' };
-      const usage = await this.deps.usage.collectUsageSafe({ harnessId: task.harness, harness, cwd: workspace.cwd, attemptId: run.id, promptResult: undefined });
-      noteModelMismatch(task, usage, record);
-      const patch = { usage: usage ? JSON.stringify(usage) : null };
-      if (escalating) {
-        record('lifecycle', { event: 'escalated', reason: escalating });
-        await this.deps.settleEscalated(task, run, escalating, patch);
-        return { kind: 'terminal' };
-      }
-      if ((await this.deps.attempts.get(run.id)).state !== 'running') {
-        await this.deps.attempts.update(run.id, patch);
-        return { kind: 'terminal' };
-      }
-      await this.deps.attempts.update(run.id, patch);
-      return { kind: 'actionable-fail', reason, output: '' };
+      if (active.externallySettled || this.deps.isShuttingDown()) return haltResult('settled');
+      if (err instanceof AcpTurnFailedError) throw err;
+      throw await withStderrTail(err, stderr);
     } finally {
       guardrails.disarm();
       driver.fail(new Error('run finished'));
@@ -379,39 +194,114 @@ export class TurnDriver {
     }
   }
 
-  /** Prepare the workspace, rebase if needed, and spawn the harness process. On
-   * failure, settles the run appropriately and returns the outcome to bubble up. */
+  private async driveSpawnedTurn(
+    ctx: TurnContext,
+    opts: { req: AgentDriveRequest; mcpServers: unknown[]; autoDriven: boolean; continueSessionId: string | null },
+  ): Promise<AgentDriveResult> {
+    const { task, run, harness, workspace, turn, driver, listeners, guardrails, active, finalize, record } = ctx;
+    const halted = await this.haltAtSpawnedBoundary(ctx);
+    if (halted) return halted;
+    const { promptText, operatorSeed, heldMessages } = await this.initializeTurn({
+      task, run, harness, workspace, mcpServers: opts.mcpServers, turn, driver, listeners, guardrails, autoDriven: opts.autoDriven,
+      continueSessionId: opts.continueSessionId, opening: opts.req.prompt, record, stepRunId: opts.req.stepRunId,
+    });
+    const messageStore = this.deps.agentMessages;
+    const driven = await this.completion.drivePromptCycle({
+      driver, active, guardrails, listeners, promptText, operatorSeed, record,
+      onFirstPrompt: messageStore && heldMessages.length > 0 ? () => messageStore.markDelivered(heldMessages, task.id) : undefined,
+    });
+    if (active.externallySettled) {
+      await finalize();
+      return haltResult('settled');
+    }
+    if (active.pauseRequested) return this.finishPausedTurn(ctx, driven, operatorSeed);
+    return this.finishCompletedTurn(ctx, driven);
+  }
+
+  private async haltAtSpawnedBoundary(ctx: TurnContext): Promise<AgentDriveResult | null> {
+    const { task, run, finalize } = ctx;
+    const boundary = await this.deps.checkRunBoundary(task.id);
+    if (!boundary.stop) return null;
+    if (boundary.reason !== 'settled') {
+      const reason = boundary.reason === 'global-pause' ? 'global pause' : boundary.pauseReason;
+      const pausedEvent = await this.deps.attempts.appendEvent(run.id, { type: 'lifecycle', payload: { event: 'paused', reason } });
+      this.deps.events.onAttemptEvent?.(pausedEvent);
+    }
+    await finalize();
+    return haltResult(boundary.reason === 'settled' ? 'settled' : 'paused');
+  }
+
+  private async finishPausedTurn(ctx: TurnContext, driven: DrivenTurn, operatorSeed: string | undefined): Promise<AgentDriveResult> {
+    const { task, run, harness, workspace, active, finalize, record } = ctx;
+    if (operatorSeed !== undefined && !driven.operatorSeedDelivered) {
+      this.deps.activeRuns.setPendingOperatorSeed(task.id, operatorSeed);
+    }
+    if ((await this.deps.taskService.get(task.id)).state === 'working') await this.deps.taskService.pause(task.id);
+    await this.recordTurnUsage({ task, run, harness, workspace, result: driven.result, record });
+    record('lifecycle', { event: 'finished', stopReason: driven.result.stopReason ?? null });
+    if (!active.pauseFactRecorded) {
+      const pausedEvent = await this.deps.attempts.appendEvent(run.id, {
+        type: 'lifecycle',
+        payload: { event: 'paused', reason: active.pauseReason ?? 'operator request' },
+      });
+      this.deps.events.onAttemptEvent?.(pausedEvent);
+    }
+    await finalize();
+    if (active.globalPauseRequested) await this.deps.onGloballyPaused?.(task.id);
+    return haltResult('paused');
+  }
+
+  private async finishCompletedTurn(ctx: TurnContext, driven: DrivenTurn): Promise<AgentDriveResult> {
+    const { task, run, harness, workspace, turn, driver, listeners, finalize, record } = ctx;
+    record('lifecycle', { event: 'finished', stopReason: driven.result.stopReason ?? null });
+    if (!driven.escalating && !listeners.stoppedShort && !driven.failure) {
+      await this.completion.stampVerifiedHead({ run, workspace });
+    }
+    await finalize();
+    await this.recordTurnUsage({ task, run, harness, workspace, result: driven.result, record });
+    if (driven.escalating) {
+      record('lifecycle', { event: 'escalated', reason: driven.escalating });
+      return { ...emptyDrive(turn, driver.sessionId), escalate: driven.escalating };
+    }
+    if (listeners.stoppedShort) {
+      record('lifecycle', { event: 'stopped-short', reason: listeners.stoppedShort });
+      throw new Error(listeners.stoppedShort);
+    }
+    if (driven.failure) throw driven.failure;
+    return emptyDrive(turn, driver.sessionId);
+  }
+
+  private async recordTurnUsage(input: {
+    task: TaskRow;
+    run: AttemptRow;
+    harness: HarnessConfig;
+    workspace: Workspace;
+    result: PromptResult | undefined;
+    record: RunEventRecorder;
+  }): Promise<void> {
+    const { task, run, harness, workspace, result, record } = input;
+    const usage = await this.deps.usage.collectUsageSafe({ harnessId: task.harness, harness, cwd: workspace.cwd, attemptId: run.id, promptResult: result });
+    if (usage?.contextTokens != null) this.deps.activeRuns.setLastTurnContextTokens(run.id, usage.contextTokens);
+    noteModelMismatch(task, usage, record);
+    await this.deps.attempts.update(run.id, { stopReason: result?.stopReason ?? null, ...(usage ? { usage: JSON.stringify(usage) } : {}) });
+  }
+
+  /** Prepares the workspace and spawns the harness; a handled failure settles the run and reports `ok: false`. */
   private async spawnTurn(input: {
     task: TaskRow;
     run: AttemptRow;
     harness: HarnessConfig;
-    healCtx: HealContext | undefined;
-    attemptNumber: number;
-    opensAttempt: boolean;
+    resume: boolean;
     turn: TurnState;
     autoDriven: boolean;
-    record: RunEventRecorder;
+    stepRun: StepRunArchiveRef | undefined;
   }): Promise<SpawnTurnResult> {
-    const { task, run, harness, healCtx, attemptNumber, opensAttempt, turn, autoDriven, record } = input;
+    const { task, run, harness, resume, turn, autoDriven, stepRun } = input;
     const stderr: StderrTail = { tail: '', flushed: Promise.resolve() };
-    let rebaseConflict = false;
+    const apiKey = adapterFor(task.harness).login?.(harness.env).apiKey?.value;
     try {
-      const workspace = await this.deps.prepareWorkspace(task, run, healCtx !== undefined);
-      if (opensAttempt && workspace.worktree) {
-        const baseBranch = (await this.deps.attempts.get(run.id)).baseBranch ?? await this.deps.mergeCoordinator.resolveBaseBranch(task);
-        const rebase = await this.deps.mergeCoordinator.runRebaseTask(task, attemptNumber, run.startedAt, workspace.worktree.path, baseBranch);
-        if (!rebase.ok) {
-          if (!rebase.conflict) throw new Error(`rebase onto ${baseBranch} failed: ${rebase.detail}`);
-          rebaseConflict = true;
-          record('lifecycle', { event: 'rebase-conflict', baseBranch });
-        }
-      }
-      const steps = await this.deps.attempts.listSteps(turn.attemptAtStart.id);
-      if (!steps.some((row) => row.type === 'implementation' && row.state === 'running')) {
-        const implementation = await this.deps.attempts.createStep(turn.attemptAtStart.id, { type: 'implementation', logLocator: 'session:pending' });
-        await this.deps.updateStep(task.id, implementation.id, { state: 'running', startedAt: Date.now() });
-      }
-      turn.archive = this.deps.archive?.implementationStep(task, attemptNumber);
+      const workspace = await this.deps.prepareWorkspace(task, run, resume);
+      turn.archive = stepRun ? this.deps.archive?.stepRun(task, run.number, stepRun) : undefined;
       this.deps.gitBreaker?.recordSuccess(repoKey(task.workingDir));
       let mcpServers: unknown[] = [];
       const mcpUrl = this.deps.mcpUrl();
@@ -421,20 +311,20 @@ export class TurnDriver {
         workspace.env.HARMONIC_MCP_URL = mcpUrl;
         mcpServers = adapterFor(task.harness).mcpServers({ url: mcpUrl, token: runKey });
       }
-      if (this.deps.isShuttingDown()) return { ok: false, outcome: { kind: 'terminal' } };
+      if (this.deps.isShuttingDown()) return { ok: false };
       const child = this.deps.spawnHarness(task, harness, workspace.cwd, workspace.env, autoDriven);
       const childStderr = child.stderr;
       if (childStderr) {
         childStderr.setEncoding('utf8');
         childStderr.on('data', (chunk: string) => {
-          stderr.tail = (stderr.tail + chunk).slice(-STDERR_TAIL_CAP);
+          stderr.tail = maskValues(stderr.tail + chunk, apiKey ? [apiKey] : []).slice(-STDERR_TAIL_CAP);
         });
         stderr.flushed = new Promise<void>((resolve) => {
           childStderr.on('end', resolve);
           childStderr.on('error', () => resolve());
         });
       }
-      return { ok: true, workspace, mcpServers, child, stderr, rebaseConflict };
+      return { ok: true, workspace, mcpServers, child, stderr };
     } catch (err) {
       this.deps.fireAndForget(() => this.deps.keys?.revoke(run.id), { op: 'runner.revokeKeyOnStartError', level: 'error', context: { attemptId: run.id, taskId: task.id } });
       if (err instanceof EpicBaseNotReady) {
@@ -443,8 +333,8 @@ export class TurnDriver {
           taskAction: 'ready',
           reason: err.reason,
         });
-      } else if (err instanceof BaseBranchUnresolved) {
-        await this.deps.settleEscalated(task, run, err.reason, {});
+      } else if (err instanceof BaseBranchUnresolved || err instanceof ChildRepoUnusable || err instanceof WorktreeKeptError) {
+        await this.deps.settleEscalated(task, run, err.message, {});
       } else if (err instanceof GitError) {
         const cls = classifyGitFailure([err.stderr, err.message].filter(Boolean).join('\n'));
         const failure = this.deps.gitBreaker?.recordFailure(repoKey(task.workingDir));
@@ -454,9 +344,9 @@ export class TurnDriver {
           await this.deps.coordinateSettle(task, run, 'failed', { runState: 'failed', taskAction: 'ready', reason: err.message });
         }
       } else {
-        return { ok: false, outcome: { kind: 'actionable-fail', reason: err instanceof Error ? err.message : String(err), output: '' } };
+        throw err;
       }
-      return { ok: false, outcome: { kind: 'terminal' } };
+      return { ok: false };
     }
   }
 
@@ -471,6 +361,7 @@ export class TurnDriver {
     record: RunEventRecorder;
     flushToolCalls: () => Promise<void>;
     child: ChildProcess;
+    stepRunId: number | undefined;
   }): TurnRuntime {
     const {
       task,
@@ -483,6 +374,7 @@ export class TurnDriver {
       record,
       flushToolCalls,
       child,
+      stepRunId,
     } = input;
     const listeners = new TurnListeners({
       task,
@@ -490,6 +382,7 @@ export class TurnDriver {
       state: turn,
       autoDriven,
       events: this.deps.events,
+      stepRunId,
       record,
       nextProgressSequence: () => this.deps.activeRuns.nextProgressSequence(run.id),
       outstandingAction: (event) => this.deps.activeRuns.setOutstandingProgressAction(run.id, event),
@@ -504,10 +397,14 @@ export class TurnDriver {
       child,
       listeners,
       this.deps.getConfig().guardrails.promptInactivityTimeoutMinutes * 60_000,
+      undefined,
+      adapterFor(task.harness).login?.(harness.env),
+      adapterFor(task.harness).turnErrorFinder?.(harness),
     );
     const active: ActiveRun = {
       attemptId: run.id,
       taskId: task.id,
+      ...(stepRunId !== undefined ? { stepRunId } : {}),
       child,
       driver,
       harnessId: task.harness,
@@ -611,12 +508,10 @@ export class TurnDriver {
     listeners: TurnListeners;
     guardrails: GuardrailSupervisor;
     autoDriven: boolean;
-    healCtx: HealContext | undefined;
-    rebaseConflict: boolean;
-    /** No Step recorded yet on this Attempt: this is its own opening turn, distinct
-     * from a manual resume/steer-continue reusing an already-open Attempt's row. */
-    opensAttempt: boolean;
+    continueSessionId: string | null;
+    opening: string;
     record: RunEventRecorder;
+    stepRunId: number | undefined;
   }): Promise<{ promptText: string; operatorSeed: string | undefined; heldMessages: AgentMessageRow[] }> {
     const {
       task,
@@ -629,9 +524,8 @@ export class TurnDriver {
       listeners,
       guardrails,
       autoDriven,
-      healCtx,
-      rebaseConflict,
-      opensAttempt,
+      continueSessionId,
+      opening,
       record,
     } = input;
     const modelId = adapterFor(task.harness).sessionModelId?.(task.model);
@@ -641,15 +535,13 @@ export class TurnDriver {
       harness,
       workspace,
       mcpServers,
-      attemptAtStart: turn.attemptAtStart,
+      stepRunId: input.stepRunId,
       getSessionInit: () => turn.sessionInit,
       setSessionRowId: (id) => {
         turn.sessionRowId = id;
       },
     };
     const codeIndexRepoId = workspace.cwd !== task.workingDir ? await indexWorktree(workspace.cwd) : null;
-    const continueSessionId =
-      healCtx === undefined || healCtx.continuation.path === 'continued-session' ? run.sessionId : null;
     if (continueSessionId) {
       const outcome = await driver.load({
         sessionId: continueSessionId,
@@ -733,49 +625,28 @@ export class TurnDriver {
         }
       }
     }
-    const workspaceRow = await this.deps.getWorkspace?.(task.workspaceId);
-    const fragments = resolvePromptFragments(workspaceRow, this.deps.getConfig());
-    const opening = autoDriven
-      ? await this.deps.autoDrive!.prompt(task)
-      : promptForTask(
-          { ...task, workingDir: workspace.cwd },
-          resolveTaskPrompt(workspaceRow, this.deps.getConfig()),
-        );
+    const prompts = this.deps.prompts();
     const operatorSeed = this.deps.activeRuns.takePendingOperatorSeed(task.id);
-    const plan = planAttemptContext({
-      seeded: operatorSeed !== undefined,
-      healing: healCtx !== undefined,
-      continuesOpenAttempt: run.sessionRowId !== null && !opensAttempt,
-      freshSession: run.sessionRowId === null,
-      condensedContinuation: task.continuationChoice === 'condensed',
-    });
-    const prior = plan.priorSlot === null ? null : healCtx ? (healCtx.condensedContext ?? null) : await this.priorSessionContext(task, fragments);
-    const { freshSessionContext, condensed } = placePriorContext(plan.priorSlot, prior);
-    const peer = await this.peerContext(task, fragments);
+    const peer = await this.peerContext(task, prompts);
     const promptText = composeAttemptPrompt(
       {
         opening,
         seed: operatorSeed,
-        seedMode: plan.seedMode,
-        freshSessionContext,
-        heal: healCtx ? { attempt: healCtx.attempt, reason: healCtx.reason, output: healCtx.output } : undefined,
-        condensed,
+        seedMode: 'append',
+        heal: undefined,
+        freshSessionContext: null,
+        condensed: null,
         peerText: peer.text,
-        rebaseConflict,
+        rebaseConflict: false,
         codeIndexRepoId,
       },
-      fragments,
+      prompts,
     );
     return { promptText, operatorSeed, heldMessages: peer.held };
   }
 
-  private async priorSessionContext(task: TaskRow, fragments: PromptFragments): Promise<string | null> {
-    const src = await this.deps.sessionContinuation.resolveContinuationSource(task);
-    return src ? this.deps.sessionContinuation.condensedContext(src.prior, fragments) : null;
-  }
-
   /** Held peer messages from the database (left held until the prompt is sent), plus the peer line, when Agent Messages are on. */
-  private async peerContext(task: TaskRow, fragments: PromptFragments): Promise<{ text: string; held: AgentMessageRow[] }> {
+  private async peerContext(task: TaskRow, prompts: EnginePrompts): Promise<{ text: string; held: AgentMessageRow[] }> {
     const store = this.deps.agentMessages;
     if (!store) return { text: '', held: [] };
     const workspace = await this.deps.getWorkspace?.(task.workspaceId);
@@ -788,7 +659,7 @@ export class TurnDriver {
       if (sender) harnesses.set(id, sender.harness);
     }
     const entries = held.map((m) => ({ taskId: m.senderTaskId, harness: harnesses.get(m.senderTaskId) ?? 'agent', text: messageText(m) }));
-    return { text: composePeerContext(entries, fragments), held };
+    return { text: composePeerContext(entries, prompts), held };
   }
 
 }

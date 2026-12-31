@@ -24,7 +24,7 @@
 // Set STUB_NO_STEERING to simulate a harness without the method (a JSON-RPC
 // "method not found" error), exercising Harmonic's boundary-queue fallback.
 import { createInterface } from 'node:readline';
-import { writeFileSync, mkdirSync, renameSync } from 'node:fs';
+import { existsSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { execFileSync, spawn } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 
@@ -130,11 +130,13 @@ async function handlePrompt(msg) {
   // prompt keeps the echo-scenario fallback.
   const jsonText = rawText
     .split('\n\n## Running unattended')[0]
+    .split('\n\n## Repositories')[0]
     .split('\n\n## Previous attempt failed')[0]
     .split('\n\n## Branch consolidation required')[0]
     .split('\n\n## Rebase conflict')[0]
     .split('\n\n## Feedback from the previous attempt')[0]
-    .split('\n\n## Prior session (condensed)')[0];
+    .split('\n\n## Prior session (condensed)')[0]
+    .split('\n\n## Critic instructions')[0];
   let scenario;
   try {
     scenario = JSON.parse(jsonText);
@@ -214,12 +216,10 @@ async function handlePrompt(msg) {
     notify('session/update', { sessionId: msg.params.sessionId, update });
   }
 
-  // `waitForSteer: true` keeps the turn in flight until a `_session/steering`
-  // injection lands (bounded so a broken test still exits), making the
-  // mid-turn-steer test independent of scheduler timing.
+  // Bounded so a broken test exits; `releaseFile` ends the wait where no steer can land.
   if (scenario.waitForSteer) {
     const deadline = Date.now() + 15_000;
-    while (!steerInjectedThisTurn && !cancelRequested && Date.now() < deadline) {
+    while (!steerInjectedThisTurn && !cancelRequested && Date.now() < deadline && !(scenario.releaseFile && existsSync(scenario.releaseFile))) {
       await sleep(10);
     }
   }
@@ -299,6 +299,14 @@ async function handlePrompt(msg) {
         { optionId: 'reject', name: 'Reject', kind: 'reject_once' },
       ],
     });
+    // `writeIfPermitted` scripts a write that happens only when the permission was granted.
+    if (outcome?.outcome?.outcome === 'selected' && outcome.outcome.optionId !== 'reject') {
+      for (const [rel, content] of Object.entries(scenario.writeIfPermitted ?? {})) {
+        const path = resolve(process.cwd(), rel);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, content);
+      }
+    }
     notify('session/update', {
       sessionId: msg.params.sessionId,
       update: {

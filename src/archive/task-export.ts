@@ -15,6 +15,7 @@ import { exportOwnerKey, type ExportOwner } from './export-owner.js';
 import { hasExportDestination, type ResolvedExportSettings } from './export-settings.js';
 import { uploadToS3 } from './s3-destination.js';
 import { safeSegment, workspaceSlug, type ExportDestination, type ExportRecord, type TaskArchive } from './task-archive.js';
+import { DeliveryLedger, type DeliveryState } from './delivery-ledger.js';
 import { buildExportStatus, type ExportStatus, type PendingRetry } from './export-status.js';
 import { Redactor, type RedactionPattern } from './redact.js';
 import type { GitProvenance } from './git-provenance.js';
@@ -86,6 +87,12 @@ type PendingDestination = { base: string; retries: number; nextRetryAt: string }
   | { destination: 'directory'; dir: string }
   | { destination: 's3'; slug: string }
 );
+
+interface ExportTarget {
+  destination: ExportDestination;
+  deliver: (built: StagedExport) => Promise<string>;
+  pending: (built: StagedExport, nextRetryAt: string) => PendingDestination;
+}
 
 interface PriorAttempt {
   sidecar: string;
@@ -269,7 +276,8 @@ function readme(args: {
     '| `operator-inputs.json` | Guidance and answers the operator gave during the Task |',
     '| `agent-messages.json` | Agent Messages the Task sent or received, with recipients and receipts |',
     '| `archive.json` | The Archive identity and its Export history |',
-    '| `attempts/<n>/implementation/` | Prompt, ACP updates and native transcripts for Attempt n |',
+    '| `attempts/<n>/steps/<pass>-<stepId>-<stepRunId>/` | Prompt, ACP updates, native transcripts and `run:` output of one step run of Attempt n |',
+    '| `attempts/<n>/repos.json`, `attempts/<n>/repos/` | Base and head revision of each repo and the diff of each changed one (Home Repo Tasks only) |',
     '',
   ].join('\n');
 }
@@ -324,7 +332,15 @@ export class TaskExporter {
 
   private readonly startedAtMs = Date.now();
 
-  constructor(private readonly deps: TaskExporterDeps) {}
+  private readonly ledger: DeliveryLedger;
+
+  constructor(private readonly deps: TaskExporterDeps) {
+    this.ledger = DeliveryLedger.under(deps.dataDir);
+  }
+
+  deliveryState(): Promise<DeliveryState> {
+    return this.ledger.read();
+  }
 
   async sweepStaging(): Promise<void> {
     const stagingDir = join(this.deps.dataDir, 'archive', '.staging');
@@ -531,76 +547,108 @@ export class TaskExporter {
     prior?: PriorAttempt,
   ): Promise<ExportOutcome[]> {
     const at = this.now();
-    const { directoryPath, s3 } = settings;
     const where = ownerContext(owner);
     const retry = prior === undefined ? 0 : prior.retries + 1;
     const firstFailedAt = prior?.firstFailedAt ?? at.toISOString();
     const retryAt = retryScheduleAt(Date.parse(firstFailedAt), retry);
-    const destinations: { destination: ExportDestination; deliver: (built: StagedExport) => Promise<string>; pending: (built: StagedExport, nextRetryAt: string) => PendingDestination }[] = [];
-    if (directoryPath !== null) {
-      destinations.push({
-        destination: 'directory',
-        deliver: (b) => this.deliver(b.staged, join(directoryPath, b.slug), b.base),
-        pending: (b, nextRetryAt) => ({ destination: 'directory', dir: join(directoryPath, b.slug), base: b.base, retries: retry, nextRetryAt }),
-      });
-    }
-    if (s3 !== null) {
-      destinations.push({
-        destination: 's3',
-        deliver: (b) => uploadToS3(s3, b.staged, b.slug, b.base),
-        pending: (b, nextRetryAt) => ({ destination: 's3', slug: b.slug, base: b.base, retries: retry, nextRetryAt }),
-      });
-    }
-    const outcomes: ExportOutcome[] = [];
-    const retryable: PendingDestination[] = [];
+    const destinations = this.exportTargets(settings, retry);
+    let outcomes: ExportOutcome[] = [];
+    let retryable: PendingDestination[] = [];
     let built: StagedExport | null = null;
     try {
       built = await build(at);
     } catch (err) {
-      for (const { destination } of destinations) {
-        outcomes.push({ destination, status: 'failed', file: null, error: message(err) });
-      }
+      outcomes = destinations.map(({ destination }) => ({ destination, status: 'failed', file: null, error: message(err) }));
       logger.warn('export: failed', { ...where, disposition, error: message(err) });
     }
     if (built !== null) {
       const { name, bytes, partial } = built.meta;
       await this.recordEpicStep(owner, { step: 'export-built', disposition, name, bytes, partial });
-      for (const { destination, deliver, pending } of destinations) {
-        let outcome: ExportOutcome;
-        try {
-          outcome = { destination, status: 'succeeded', file: await deliver(built) };
-        } catch (err) {
-          outcome = { destination, status: 'failed', file: null, error: message(err) };
-          logger.warn('export: failed', { ...where, disposition, destination, error: outcome.error });
-          if (retryAt !== null) retryable.push(pending(built, retryAt));
-        }
-        outcomes.push(outcome);
-      }
+      ({ outcomes, retryable } = await this.deliverAll(built, destinations, { where, disposition, retryAt }));
     }
-    let nextRetryAt: string | null = null;
-    let written: string | null = null;
-    try {
-      if (built !== null && retryable.length > 0) {
-        written = pendingPath(built.staged);
-        await this.writePending(written, { owner, disposition, firstFailedAt, destinations: retryable, meta: built.meta });
-        nextRetryAt = retryAt;
-      } else if (built === null && retryAt !== null) {
-        written = prior?.sidecar ?? (await this.rebuildSidecarPath(owner));
-        const rebuild = { retries: retry, nextRetryAt: retryAt, destinations: destinations.map((d) => d.destination), forcePartial: manual?.forcePartial === true };
-        await this.writePending(written, { owner, disposition, firstFailedAt, destinations: [], rebuild });
-        nextRetryAt = retryAt;
-      }
-    } catch (err) {
-      logger.warn('export: retry not scheduled', { ...where, error: message(err) });
-    }
+    const { nextRetryAt, pendingPathAttempted } = await this.scheduleRetry({ owner, disposition, built, retryable, retryAt, retry, firstFailedAt, destinations, manual, prior, where });
     if (built !== null && nextRetryAt === null) await rm(built.staged, { force: true }).catch(() => undefined);
-    if (prior !== undefined && (nextRetryAt === null || written !== prior.sidecar)) await rm(prior.sidecar, { force: true }).catch(() => undefined);
+    if (prior !== undefined && (nextRetryAt === null || pendingPathAttempted !== prior.sidecar)) await rm(prior.sidecar, { force: true }).catch(() => undefined);
     for (const outcome of outcomes) await this.record(owner, disposition, outcome, at, retry, built?.meta, nextRetryAt);
     for (const outcome of outcomes) {
       if (outcome.status !== 'failed') continue;
       this.notifyFailure({ owner, disposition, destination: outcome.destination, error: outcome.error, retry, nextRetryAt });
     }
     return outcomes;
+  }
+
+  private exportTargets(settings: ResolvedExportSettings, retry: number): ExportTarget[] {
+    const { directoryPath, s3 } = settings;
+    const targets: ExportTarget[] = [];
+    if (directoryPath !== null) {
+      targets.push({
+        destination: 'directory',
+        deliver: (b) => this.deliver(b.staged, join(directoryPath, b.slug), b.base),
+        pending: (b, nextRetryAt) => ({ destination: 'directory', dir: join(directoryPath, b.slug), base: b.base, retries: retry, nextRetryAt }),
+      });
+    }
+    if (s3 !== null) {
+      targets.push({
+        destination: 's3',
+        deliver: (b) => uploadToS3(s3, b.staged, b.slug, b.base),
+        pending: (b, nextRetryAt) => ({ destination: 's3', slug: b.slug, base: b.base, retries: retry, nextRetryAt }),
+      });
+    }
+    return targets;
+  }
+
+  private async deliverAll(
+    built: StagedExport,
+    targets: ExportTarget[],
+    { where, disposition, retryAt }: { where: Record<string, unknown>; disposition: ExportDisposition; retryAt: string | null },
+  ): Promise<{ outcomes: ExportOutcome[]; retryable: PendingDestination[] }> {
+    const outcomes: ExportOutcome[] = [];
+    const retryable: PendingDestination[] = [];
+    for (const { destination, deliver, pending } of targets) {
+      let outcome: ExportOutcome;
+      try {
+        outcome = { destination, status: 'succeeded', file: await deliver(built) };
+      } catch (err) {
+        outcome = { destination, status: 'failed', file: null, error: message(err) };
+        logger.warn('export: failed', { ...where, disposition, destination, error: outcome.error });
+        if (retryAt !== null) retryable.push(pending(built, retryAt));
+      }
+      outcomes.push(outcome);
+    }
+    return { outcomes, retryable };
+  }
+
+  private async scheduleRetry(plan: {
+    owner: ExportOwner;
+    disposition: ExportDisposition;
+    built: StagedExport | null;
+    retryable: PendingDestination[];
+    retryAt: string | null;
+    retry: number;
+    firstFailedAt: string;
+    destinations: ExportTarget[];
+    manual: ManualExportOptions | undefined;
+    prior: PriorAttempt | undefined;
+    where: Record<string, unknown>;
+  }): Promise<{ nextRetryAt: string | null; pendingPathAttempted: string | null }> {
+    const { owner, disposition, built, retryable, retryAt, retry, firstFailedAt, destinations, manual, prior } = plan;
+    let nextRetryAt: string | null = null;
+    let pendingPathAttempted: string | null = null;
+    try {
+      if (built !== null && retryable.length > 0) {
+        pendingPathAttempted = pendingPath(built.staged);
+        await this.writePending(pendingPathAttempted, { owner, disposition, firstFailedAt, destinations: retryable, meta: built.meta });
+        nextRetryAt = retryAt;
+      } else if (built === null && retryAt !== null) {
+        pendingPathAttempted = prior?.sidecar ?? (await this.rebuildSidecarPath(owner));
+        const rebuild = { retries: retry, nextRetryAt: retryAt, destinations: destinations.map((d) => d.destination), forcePartial: manual?.forcePartial === true };
+        await this.writePending(pendingPathAttempted, { owner, disposition, firstFailedAt, destinations: [], rebuild });
+        nextRetryAt = retryAt;
+      }
+    } catch (err) {
+      logger.warn('export: retry not scheduled', { ...plan.where, error: message(err) });
+    }
+    return { nextRetryAt, pendingPathAttempted };
   }
 
   private async rebuildSidecarPath(owner: ExportOwner): Promise<string> {
@@ -761,6 +809,17 @@ export class TaskExporter {
   private async record(owner: ExportOwner, disposition: ExportDisposition, outcome: ExportOutcome, at: Date, retry: number, meta: ExportMeta | undefined, nextRetryAt: string | null): Promise<void> {
     const entry: ExportRecord = { ...exportRecord(disposition, outcome, at, meta), ...(retry > 0 ? { retry } : {}) };
     const where = ownerContext(owner);
+    try {
+      await this.ledger.note(outcome.destination, {
+        status: outcome.status,
+        at: entry.at,
+        error: outcome.status === 'failed' ? outcome.error : null,
+        retry,
+        nextRetryAt: outcome.status === 'failed' ? nextRetryAt : null,
+      });
+    } catch (err) {
+      logger.warn('export: delivery ledger not updated', { ...where, error: message(err) });
+    }
     if (owner.kind === 'epic') {
       await this.recordEpicStep(
         owner,

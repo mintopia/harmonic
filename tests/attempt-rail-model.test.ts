@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { changedFilesFromNumstat, currentAttemptId, attemptDisplay } from '../web/src/attempt-rail-model.js';
-import type { AttemptSummary, Step } from '../web/src/types.js';
+import { changeSetOf, changeTotals, changedFilesFromNumstat, currentAttemptId, attemptDisplay, diffSections, fileSelected, unchangedLabel } from '../web/src/attempt-rail-model.js';
+import type { AttemptSummary, StepRun } from '../web/src/types.js';
 
 function run(over: Partial<AttemptSummary> = {}): AttemptSummary {
   return {
-    pullRequestUrl: null,
+    pullRequestUrl: null, pullRequests: [],
     id: 1,
     taskId: 7,
     number: 1,
@@ -23,30 +23,21 @@ function run(over: Partial<AttemptSummary> = {}): AttemptSummary {
   };
 }
 
-function step(over: Partial<Step> = {}): Step {
+function step(over: Partial<StepRun> = {}): StepRun {
   return {
-    id: 1,
-    attemptId: 1,
-    type: 'implementation',
-    position: 1,
-    state: 'running',
-    command: null,
-    verdict: null,
-    logLocator: null,
-    startedAt: 1_000,
-    endedAt: null,
-    ...over,
+    id: 1, attemptId: 1, stepId: 'implement', action: 'agent', kind: 'agent', pass: 1, position: 1, state: 'running', outcome: null, summary: null, detail: null, condition: null,
+    outputs: { stdout: '', exitCode: null }, hasPrompt: false, sessionRowId: null, harness: null, model: null, cost: null, startedAt: 1_000, endedAt: null, ...over,
   };
 }
 
 describe('attemptDisplay', () => {
   it('reads a settled terminal state before whatever Step was running when it ended', () => {
-    expect(attemptDisplay(run({ state: 'completed' }), [step({ type: 'review', state: 'passed' })])).toEqual({
-      word: 'merged',
+    expect(attemptDisplay(run({ state: 'completed' }), [step({ stepId: 'review', state: 'pass', outcome: 'pass' })])).toEqual({
+      word: 'done',
       dot: 'merged',
       pulse: false,
     });
-    expect(attemptDisplay(run({ state: 'failed' }), [step({ type: 'verification', state: 'failed' })])).toEqual({
+    expect(attemptDisplay(run({ state: 'failed' }), [step({ stepId: 'verify', state: 'fail', outcome: 'fail' })])).toEqual({
       word: 'failed',
       dot: 'fail',
       pulse: false,
@@ -66,21 +57,13 @@ describe('attemptDisplay', () => {
     });
   });
 
-  it('never reads a running run as anything but live work — there is no parked human gate', () => {
-    for (const type of ['rebase', 'implementation', 'verification', 'review'] as const) {
-      const steps = [step({ type, state: 'running' })];
-      expect(attemptDisplay(run({ state: 'running' }), steps).pulse).toBe(true);
-      expect(attemptDisplay(run({ state: 'running' }), steps).dot).toBe('running');
-    }
-  });
-
-  it('carries the running Step\'s type as the word on a pulsing amber dot for in-flight work', () => {
-    expect(attemptDisplay(run({ state: 'running' }), [step({ type: 'verification', state: 'running' })])).toEqual({
-      word: 'verification',
+  it('carries the running step id as the word on a pulsing amber dot for in-flight work', () => {
+    expect(attemptDisplay(run({ state: 'running' }), [step({ stepId: 'verify', state: 'running' })])).toEqual({
+      word: 'verify',
       dot: 'running',
       pulse: true,
     });
-    expect(attemptDisplay(run({ state: 'running' }), [step({ type: 'review', state: 'running' })])).toEqual({
+    expect(attemptDisplay(run({ state: 'running' }), [step({ stepId: 'review', state: 'running' })])).toEqual({
       word: 'review',
       dot: 'running',
       pulse: true,
@@ -93,15 +76,17 @@ describe('attemptDisplay', () => {
       dot: 'running',
       pulse: true,
     });
-    expect(attemptDisplay(run({ state: 'running' }), [step({ type: 'implementation', state: 'passed' })]).word).toBe('running');
+    expect(attemptDisplay(run({ state: 'running' }), [step({ state: 'pass', outcome: 'pass' })]).word).toBe('running');
   });
 
-  it('reads a completed run as merged whatever Step it ended on', () => {
-    expect(attemptDisplay(run({ state: 'completed' }), [step({ type: 'review', state: 'passed' })])).toEqual({
-      word: 'merged',
-      dot: 'merged',
-      pulse: false,
-    });
+  it('reads a completed run by its publish step run', () => {
+    const publish = (action: string, outcome: StepRun['outcome'] = 'pass') => step({ stepId: 'ship', action, kind: 'publish', state: outcome ?? 'running', outcome });
+    const word = (steps: StepRun[]) => attemptDisplay(run({ state: 'completed' }), steps).word;
+    expect(word([publish('merge')])).toBe('merged');
+    expect(word([publish('open-pr')])).toBe('PR opened');
+    expect(word([publish('artifact')])).toBe('artifact kept');
+    expect(word([step({ state: 'pass', outcome: 'pass' })])).toBe('done');
+    expect(word([publish('merge', 'fail')])).toBe('done');
   });
 });
 
@@ -136,5 +121,96 @@ describe('changedFilesFromNumstat', () => {
   it('treats an unavailable numstat as no files', () => {
     expect(changedFilesFromNumstat(null)).toEqual([]);
     expect(changedFilesFromNumstat('')).toEqual([]);
+  });
+});
+
+describe('changedFilesFromNumstat real git output', () => {
+  it('names renames by their new path and decodes quoted paths', () => {
+    const numstat = [
+      '-\t-\tbin.dat',
+      '1\t0\tdir with space/x y.ts',
+      '0\t0\tsrc/a/g.ts => g.ts',
+      '0\t0\tsrc/{a => b}/f.ts',
+      '0\t0\tsrc/{old.ts => new.ts}',
+      '0\t0\tsrc/{ => sub}/h.ts',
+      '1\t0\t"tab\\tname.ts"',
+      '1\t0\t"\\303\\251.ts"',
+      '',
+    ].join('\n');
+    expect(changedFilesFromNumstat(numstat).map((f) => f.path)).toEqual([
+      'bin.dat',
+      'dir with space/x y.ts',
+      'g.ts',
+      'src/b/f.ts',
+      'src/new.ts',
+      'src/sub/h.ts',
+      'tab\tname.ts',
+      'é.ts',
+    ]);
+  });
+});
+
+describe('changeSetOf (ADR-0060 grouped changes)', () => {
+  const home = { path: '.', baseBranch: 'main', stat: '3\t1\tsrc/a.ts\n2\t0\tREADME.md' };
+  const api = { path: 'services/api', baseBranch: 'develop', stat: '5\t5\tsrc/a.ts' };
+
+  it('is a single ungrouped list when the Task has no Child Repos', () => {
+    const set = changeSetOf(null, '1\t2\tsrc/x.ts');
+    expect(set).toEqual({ kind: 'single', files: [{ path: 'src/x.ts', kind: 'M', additions: 1, deletions: 2 }] });
+  });
+
+  it('groups changed repos in server order, naming the Home Repo and Child Repos', () => {
+    const set = changeSetOf([home, api], null);
+    expect(set.kind).toBe('grouped');
+    if (set.kind !== 'grouped') return;
+    expect(set.groups.map((g) => [g.repo, g.name, g.baseBranch, g.files.length, g.unreadable])).toEqual([
+      ['.', 'Home Repo', 'main', 2, false],
+      ['services/api', 'services/api', 'develop', 1, false],
+    ]);
+    expect(set.unchanged).toBe(0);
+  });
+
+  it('counts empty-stat repos as unchanged and drops them from the groups', () => {
+    const set = changeSetOf([home, { path: 'a', baseBranch: null, stat: '' }, { path: 'b', baseBranch: null, stat: '' }], null);
+    if (set.kind !== 'grouped') throw new Error('expected grouped');
+    expect(set.groups.map((g) => g.repo)).toEqual(['.']);
+    expect(set.unchanged).toBe(2);
+  });
+
+  it('keeps an unreadable repo as a group and never counts it as unchanged', () => {
+    const set = changeSetOf([{ path: 'svc', baseBranch: 'main', stat: null }], null);
+    if (set.kind !== 'grouped') throw new Error('expected grouped');
+    expect(set.groups).toEqual([{ repo: 'svc', name: 'svc', baseBranch: 'main', files: [], unreadable: true }]);
+    expect(set.unchanged).toBe(0);
+  });
+
+  it('totals every repo, including same-path files', () => {
+    expect(changeTotals(changeSetOf([home, api], null))).toEqual({ files: 3, additions: 10, deletions: 6 });
+    expect(changeTotals(changeSetOf(null, '1\t2\tx'))).toEqual({ files: 1, additions: 1, deletions: 2 });
+  });
+
+  it('words the unchanged count in the singular and plural', () => {
+    expect(unchangedLabel(1)).toBe('1 repo unchanged');
+    expect(unchangedLabel(5)).toBe('5 repos unchanged');
+  });
+
+  it('matches a selection on repo and path, defaulting to the Home Repo', () => {
+    expect(fileSelected({ path: 'src/a.ts', repo: 'services/api' }, 'services/api', 'src/a.ts')).toBe(true);
+    expect(fileSelected({ path: 'src/a.ts', repo: 'services/api' }, '.', 'src/a.ts')).toBe(false);
+    expect(fileSelected({ path: 'src/a.ts' }, '.', 'src/a.ts')).toBe(true);
+    expect(fileSelected(null, '.', 'src/a.ts')).toBe(false);
+  });
+
+  it('sections diff files by repo in model order, hiding repos without files', () => {
+    const set = changeSetOf([home, api, { path: 'z', baseBranch: null, stat: '' }], null);
+    const files = [
+      { repo: 'services/api', path: 'src/a.ts' },
+      { repo: '.', path: 'src/a.ts' },
+    ];
+    const sections = diffSections(set, files);
+    expect(sections.map((s) => [s.repo, s.files.map((f) => f.path)])).toEqual([
+      ['.', ['src/a.ts']],
+      ['services/api', ['src/a.ts']],
+    ]);
   });
 });

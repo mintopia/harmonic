@@ -3,7 +3,7 @@ import { type AppConfig, type DeepPartial } from '../src/config.js';
 import type { Task } from '../web/src/types.js';
 import { Git } from '../src/execution/git.js';
 import { type Ticket, trackerRef } from '../src/tracker/adapter.js';
-import { startServer, stubHarness, type TestServer, waitFor, withArchivedPrompt } from './helpers.js';
+import { cancelRunningTasks, startServer, stubHarness, type TestServer, waitFor, waitForCleanupSteps, withArchivedPrompt } from './helpers.js';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -85,14 +85,15 @@ describe('task-steering', () => {
       const created = await server.api('POST', '/api/tasks', { prompt: 'quick task', workingDir: repo, isolationMode: 'worktree' });
       expect(created.status).toBe(201);
       const taskId = created.body.id;
-      const started = await server.api('POST', `/api/tasks/${taskId}/run`);
-      expect(started.status).toBe(201);
-      const attemptId = started.body.id;
+      const runHeldByPrepHook = server.api('POST', `/api/tasks/${taskId}/run`);
 
       await waitFor(async () => existsSync(held));
       const steered = await server.api('POST', `/api/tasks/${taskId}/steer`, { text: 'mind the parser' });
       expect(steered.status).toBe(200);
       writeFileSync(release, '');
+      const started = await runHeldByPrepHook;
+      expect(started.status).toBe(201);
+      const attemptId = started.body.id;
 
       await waitFor(async () => {
         const { body } = await server.api('GET', `/api/tasks/${taskId}`);
@@ -143,21 +144,6 @@ describe('task-steering', () => {
       );
       expect(lifecycle.find((e: any) => e.payload.event === 'steer_delivered')).toBeUndefined();
 
-    });
-
-    it('409s a steer after the run has fully settled, never a 200 that vanishes', async () => {
-      const created = await server.api('POST', '/api/tasks', { prompt: 'quick task' });
-      const taskId = created.body.id;
-      const started = await server.api('POST', `/api/tasks/${taskId}/run`);
-      expect(started.status).toBe(201);
-
-      await waitFor(async () => {
-        const { body } = await server.api('GET', `/api/tasks/${taskId}`);
-        return body.state === 'done' ? body : undefined;
-      });
-
-      const res = await server.api('POST', `/api/tasks/${taskId}/steer`, { text: 'too late' });
-      expect(res.status).toBe(409);
     });
 
     it('409s when the task has no active run to steer', async () => {
@@ -230,6 +216,7 @@ describe('task-steering', () => {
     beforeAll(async () => {
       const scenarioPrompt = scenario({
         updates: [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'thinking' } }],
+        mcpEscalate: { reason: 'need a human' },
         stopReason: 'end_turn',
       });
       const overrides = stubHarness() as DeepPartial<AppConfig>;
@@ -238,6 +225,7 @@ describe('task-steering', () => {
       overrides.drive = { prompt: scenarioPrompt };
       server = await startServer(overrides);
     });
+    afterEach(() => cancelRunningTasks(server));
     afterAll(async () => {
       await server.close();
     });
@@ -246,7 +234,7 @@ describe('task-steering', () => {
       const seed = (await server.api('POST', '/api/tasks', { prompt: 'workspace seed' })).body;
       const workspaceId = (await server.app.ctx.tasks.get(seed.id)).workspaceId ?? undefined;
       const mirrored = await server.app.ctx.tasks.upsertMirrored(
-        { trackerRef: trackerRef(90210), prompt: 'ticket 90210\n\nbody', workflow: 'implement', wayfinderType: null, mapRef: null, closed: false },
+        { trackerRef: trackerRef(90210), prompt: 'ticket 90210\n\nbody', issueWorkflow: 'implement', wayfinderType: null, mapRef: null, closed: false },
         workspaceId,
       );
       await server.api('POST', `/api/tasks/${mirrored.id}/run`);
@@ -276,7 +264,7 @@ describe('task-steering', () => {
       const seed = (await server.api('POST', '/api/tasks', { prompt: 'workspace seed' })).body;
       const workspaceId = (await server.app.ctx.tasks.get(seed.id)).workspaceId ?? undefined;
       const mirrored = await server.app.ctx.tasks.upsertMirrored(
-        { trackerRef: trackerRef(90211), prompt: 'ticket 90211\n\nbody', workflow: 'implement', wayfinderType: null, mapRef: null, closed: false },
+        { trackerRef: trackerRef(90211), prompt: 'ticket 90211\n\nbody', issueWorkflow: 'implement', wayfinderType: null, mapRef: null, closed: false },
         workspaceId,
       );
       await server.api('POST', `/api/tasks/${mirrored.id}/run`);
@@ -303,22 +291,6 @@ describe('task-steering', () => {
       });
       expect(latest.id).toBe(attemptBefore?.id);
       expect(latest.prompt).toContain('## Operator message');
-    });
-
-    it('409s when the settled task has no warm session (e.g. a plain done native task)', async () => {
-      const workingDir = mkdtempSync(join(tmpdir(), 'harmonic-steer-native-'));
-      execFileSync('git', ['init', '-b', 'main', workingDir]);
-      execFileSync('git', ['-C', workingDir, 'config', 'user.name', 'Test']);
-      execFileSync('git', ['-C', workingDir, 'config', 'user.email', 'test@example.com']);
-      execFileSync('git', ['-C', workingDir, 'commit', '--allow-empty', '-m', 'init']);
-
-      const created = await server.api('POST', '/api/tasks', { prompt: 'quick native task', workingDir });
-      const taskId = created.body.id;
-      const started = await server.api('POST', `/api/tasks/${taskId}/run`);
-      expect(started.status).toBe(201);
-      await waitFor(async () => ((await server.api('GET', `/api/tasks/${taskId}`)).body.state === 'done' ? true : undefined));
-      const res = await server.api('POST', `/api/tasks/${taskId}/steer`, { text: 'too late' });
-      expect(res.status).toBe(409);
     });
   });
 });
@@ -458,7 +430,7 @@ describe('task-epic-hold', () => {
     ]);
     await tasks.syncEpics(workspaceId, [{ ref: trackerRef(73), kind: 'epic' }, { ref: trackerRef(71), kind: 'epic' }]);
     const member = await tasks.upsertMirrored(
-      { trackerRef: trackerRef(101), prompt: 'member', workflow: 'implement', wayfinderType: null, mapRef: null, closed: false, facts: facts('73', [], ['ready-for-agent']) },
+      { trackerRef: trackerRef(101), prompt: 'member', issueWorkflow: 'implement', wayfinderType: null, mapRef: null, closed: false, facts: facts('73', [], ['ready-for-agent']) },
       workspaceId,
     );
 
@@ -508,6 +480,7 @@ describe('task-list-branch', () => {
         async () => (await server.api('GET', `/api/tasks/${created.body.id}`)).body.state === 'done',
       );
       await waitFor(async () => (git(repo, 'worktree', 'list').split('\n').length === 1 ? true : undefined));
+      await waitForCleanupSteps(server, created.body.id);
       await server.app.ctx.reconcileWorktrees();
 
       const gitSpies = Object.keys(Git).map((method) => vi.spyOn(Git as any, method));

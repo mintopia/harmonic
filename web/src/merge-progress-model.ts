@@ -1,5 +1,9 @@
-/** Mirrors `MergeStepEvent` in `src/execution/merge-policy.ts`; one observable step of a single merge. */
-export type MergeStepEvent =
+import { repoName } from './attempt-rail-model.js';
+
+/** Mirrors `EpicMergeStep` in `src/domain/epic-merge-events.ts`. */
+export type MergeStepEvent = MergeStepKind & { repo?: string };
+
+type MergeStepKind =
   | { step: 'started'; baseBranch: string; taskBranch: string }
   | { step: 'conflict'; paths: string[] }
   | { step: 'resolve-turn'; turn: number; unmergedCount: number }
@@ -30,6 +34,7 @@ export interface MergeStepRow {
   label: string;
   /** Short one-line detail shown beside the label (a SHA, a count). */
   detail: string | null;
+  repo?: string;
   /** Longer text revealed when the row is expanded — conflict paths, the full
    * escalation reason. `null` when the row has nothing more to show. */
   log: string | null;
@@ -38,7 +43,21 @@ export interface MergeStepRow {
 
 const shortOid = (oid: string): string => oid.slice(0, 7);
 
+export function repoDetail(repo: string | null | undefined, detail: string | null): string | null {
+  return [repo == null ? null : repoName(repo), detail].filter((part) => part !== null).join(' · ') || null;
+}
+
+/** Per-repo post-check-skipped rows are noise when a merge spans repos; a single-repo merge keeps it. */
+export function isRepoPostCheckSkipped(step: { step: string; repo?: string | undefined }): boolean {
+  return step.repo !== undefined && step.step === 'post-check-skipped';
+}
+
 export function mergeStepRow(step: MergeStepEvent, index: number): MergeStepRow {
+  const row = baseMergeStepRow(step, index);
+  return step.repo === undefined ? row : { ...row, repo: repoName(step.repo) };
+}
+
+function baseMergeStepRow(step: MergeStepEvent, index: number): MergeStepRow {
   const key = `${index}:${step.step}`;
   switch (step.step) {
     case 'started':
@@ -130,5 +149,5 @@ export function mergeStepRow(step: MergeStepEvent, index: number): MergeStepRow 
 
 /** Turn an ordered merge-step log into display rows. */
 export function mergeStepRows(steps: readonly MergeStepEvent[]): MergeStepRow[] {
-  return steps.map(mergeStepRow);
+  return steps.filter((step) => !isRepoPostCheckSkipped(step)).map(mergeStepRow);
 }

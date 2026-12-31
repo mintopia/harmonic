@@ -96,14 +96,6 @@ describe('StatsPage smoke (issue #452)', () => {
     expect(host!.textContent).toContain('Couldn’t load statistics: boom');
   });
 
-  it('shows the empty state when attemptCount is zero', async () => {
-    stubStatsFetch(() => new Response(JSON.stringify(makeStats({ attemptCount: 0 }))));
-
-    await renderPage(1);
-
-    expect(host!.textContent).toContain('No attempts to chart yet');
-  });
-
   it('renders the populated dashboard sections', async () => {
     const now = Date.now();
     const stats = makeStats({

@@ -1,7 +1,10 @@
 import { createReadStream } from 'node:fs';
+import { resolveWorkspace } from '../../domain/workspaces.js';
+import { kubernetesWorkflowRefusal, mixedWorkflowRefusal } from '../../execution/workspace-execution-targets.js';
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
+import { logger } from '../../logger.js';
 import type { AppContext } from '../app.js';
 import { createTaskInputSchema, updateTaskInputSchema, taskListQuerySchema, compareListRows } from '../../domain/tasks.js';
 import { previewManualResumeContinuation } from '../../domain/session-continuation.js';
@@ -10,30 +13,57 @@ import {
   TASK_STATES,
   MERGE_STATUSES,
   TASK_ORIGINS,
-  WORKFLOWS,
+  ISSUE_WORKFLOWS,
   WAYFINDER_TYPES,
   GUARDRAIL_DIMENSIONS,
   GUARDRAIL_CONFIG_SOURCES,
-  VERIFICATION_MECHANISMS,
-  STEP_TYPES,
+  TASK_EXECUTION_POD_STATES,
+  WORKFLOW_CHOSEN,
   isEpicAttempt,
   isTaskAttempt,
+  workflowStepRuns,
   type AttemptRow,
+  type WorkflowStepRunRow,
+  HOME_REPO_PATH,
 } from '../../db/schema.js';
+import { eq } from 'drizzle-orm';
+import { safeSegment } from '../../archive/task-archive.js';
 import { DomainError, GitError } from '../../domain/errors.js';
 import { attempted, orFallback } from '../../error-handling.js';
 import { mergeUsage, type AttemptUsage } from '../../execution/usage.js';
 import { readTranscriptLog, withOperatorMessages, type OperatorMessage, type TranscriptLog } from '../../execution/transcript-log.js';
 import { adapterFor } from '../../execution/harness/registry.js';
-import { attemptTimelineToApi, attemptToApi, taskToApi, tasksToApi, ticketTimelineToApi, verifierStatusesToApi } from '../serialize.js';
-import { atRestWorkspaceId, costOfAttempts, epicToListRow, verificationAttemptToApi } from '../dto.js';
+import { attemptTimelineToApi, attemptToApi, taskToApi, tasksToApi, ticketTimelineToApi } from '../serialize.js';
+import { atRestWorkspaceId, costOfAttempts, epicToListRow } from '../dto.js';
 import type { ApiTaskListItem } from '../dto.js';
-import { escalationCauseSchema, taskRoutingSchema } from '../../domain/task-routing.js';
-import { attemptTimelineResponseSchema, errorResponse, idParamsSchema, costSchema, attemptUsageSchema, okResponseSchema, verifierStatusSchema } from '../schemas.js';
+import { escalationCauseSchema, taskClassifierSchema, taskRoutingSchema } from '../../domain/task-routing.js';
+import { attemptTimelineResponseSchema, errorResponse, idParamsSchema, costSchema, attemptUsageSchema, okResponseSchema } from '../schemas.js';
 import { listResponse, paginate, paginationQuerySchema } from '../pagination.js';
-import { diffFilesResponseSchema } from './diff.js';
+import { attemptDiffFilesResponseSchema, repoDiffsSchema } from './diff.js';
 import { deleteTaskKeepingArchive, operatorReasonSchema, recordOperatorActionBestEffort, recordOperatorActionsBestEffort, requestActor } from '../operator-inputs.js';
+import { WorkflowStepRunStore } from '../../domain/workflow-step-runs.js';
+import { resolveTaskWorkflow, resolveWorkflow } from '../../domain/workflow-assignment.js';
+import { resolveVarSources, validateVarOverrides, varOverridesSchema, varValueSchema, workspaceVarsFor } from '../../domain/workflow-vars.js';
+import { parseWorkflowRef } from '../../execution/workflow-engine.js';
+import { pinnedWorkflow, workflowStepsResponse, workflowStepsResponseSchema } from '../workflow-steps-response.js';
+import { attemptRepoDiffFiles, attemptRepoStats, type RepoDiffFile } from '../../execution/repo-diffs.js';
 import { attemptDiffFiles, attemptDiffStat } from '../../execution/worktree-diff.js';
+
+const workflowVarsResponseSchema = z.object({
+  workflowRef: z.string().nullable().meta({ description: 'The pinned workflow, or null while the Ticket is unpinned and `workflow` names the one it would run.', example: 'implement@1' }),
+  workflow: z.string().nullable().meta({ description: 'The workflow whose `vars:` are listed; null when the Ticket has none to run.', example: 'implement' }),
+  vars: z.array(
+    z.object({
+      name: z.string().meta({ example: 'maxAttempts' }),
+      default: varValueSchema.meta({ description: 'The workflow default; its type is the type an override must have.', example: 2 }),
+      workspace: varValueSchema.nullable().meta({ description: 'The Workspace override; null when none.', example: null }),
+      ticket: varValueSchema.nullable().meta({ description: 'The Ticket override; null when none.', example: 5 }),
+      value: varValueSchema.meta({ description: 'The value the workflow runs with: Ticket, then Workspace, then default.', example: 5 }),
+      source: z.enum(['default', 'workspace', 'ticket']).meta({ description: 'Which level `value` came from.', example: 'ticket' }),
+    }),
+  ),
+  snapshot: z.record(z.string(), varValueSchema).nullable().meta({ description: 'The vars frozen when the workflow was pinned; an override set later applies at the next Retry. Null before the pin.', example: null }),
+});
 
 /** A `GitError` whose stderr says the worktree/branch is simply gone — an expected absence, not a failure. */
 const worktreeGone = (err: unknown): boolean =>
@@ -139,7 +169,6 @@ const taskWithDepsSchema = z
     id: z.number().meta({ example: 4821 }),
     prompt: z.string().meta({ example: 'Add rate limiting to POST /api/tasks' }),
     workspaceId: z.number().meta({ example: 1 }),
-    /** One of config.ts's HARNESS_IDS; stored as plain text. */
     harness: z.string().meta({ example: 'claude' }),
     model: z.string().meta({ example: 'sonnet-5' }),
     workingDir: z.string().meta({ example: '/home/dev/harmonic' }),
@@ -168,7 +197,25 @@ const taskWithDepsSchema = z
     /** The mirrored issue's number; null on native Tasks. */
     trackerRef: z.string().nullable().meta({ example: null }),
     /** 'wayfinder' | 'implement'; null on native Tasks. */
-    workflow: z.enum(WORKFLOWS).nullable().meta({ example: null }),
+    issueWorkflow: z.enum(ISSUE_WORKFLOWS).nullable().meta({ example: null }),
+    workflowChosen: z.enum(WORKFLOW_CHOSEN).nullable().describe('How the pinned workflow was chosen: `explicit` (the operator picked it on the Ticket), `label`, `classifier`, `workspace` or `global`; null until the Ticket starts on a workflow.').meta({ example: null }),
+    workflowLabel: z.string().nullable().describe('The Workflow Label that chose the workflow when `workflowChosen` is `label`; null otherwise.').meta({ example: null }),
+    workflowReason: z.string().nullable().describe('The workflow classifier\'s one-line reason when `workflowChosen` is `classifier`, or why it abstained; null when it was not consulted.').meta({ example: null }),
+    execution: z
+      .object({
+        target: z.string().meta({ example: 'k8s-prod' }),
+        podName: z.string().nullable().meta({ example: 'harmonic-task-42-a1b2' }),
+        podState: z.enum(TASK_EXECUTION_POD_STATES).meta({ example: 'running' }),
+        namespace: z.string().meta({ example: 'harmonic-agents' }),
+        image: z.string().meta({ example: 'ghcr.io/mintopia/harmonic-harnesses:2.19.0' }),
+        source: z.enum(['workflow', 'step']).meta({ example: 'workflow' }),
+      })
+      .nullable()
+      .describe('The Kubernetes pod the Ticket\'s workflow ran or runs in; kept after the pod is deleted. Null when the Ticket ran on `local`.')
+      .meta({ example: null }),
+    workflowVarOverrides: z.record(z.string(), varValueSchema).nullable().describe('The Ticket\'s own overrides of the workflow `vars:`; null when none.').meta({ example: null }),
+    workflowVars: z.record(z.string(), varValueSchema).nullable().describe('The vars the pinned workflow runs with, resolved when it was pinned; null before the pin.').meta({ example: null }),
+    workflowRef: z.string().nullable().describe('The Workflow Library version the Ticket is pinned to, as `<name>@<version>`; null until it starts on one.').meta({ example: null }),
     /** 'research'|'prototype'|'grilling'|'task'; null for implement and native. */
     wayfinderType: z.enum(WAYFINDER_TYPES).nullable().meta({ example: null }),
     /** The parent Map issue's number (query-time Map rollup); null off-Map or native. */
@@ -213,9 +260,16 @@ const taskSchema = taskWithDepsSchema
   .extend({
     /** The prompt's first line, bounded: the card title; the full `prompt` is item-GET-only. */
     summary: z.string().meta({ example: 'Add rate limiting to POST /api/tasks' }),
+    /** Ticket-scoped Model Option overrides (Ticket > Workspace > global); empty when none. */
+    modelOptionOverrides: z.array(z.object({ id: z.string(), harness: z.string(), model: z.string() })).meta({ example: [{ id: 'cheap-fix', harness: 'claude', model: 'claude-haiku-5-5' }] }),
     cost: costSchema.nullable(),
     /** The Routing Label matching a mirrored Ticket; `applied` is false when an operator's Harness/Model override wins. Null when none matches or on native Tasks. */
+    workflowRouting: z.object({ cost: costSchema.nullable() }).nullable().describe('Cost of the workflow classifier call, a routing line separate from any Attempt; null when it was not consulted.').meta({ example: null }),
     routing: taskRoutingSchema.nullable().meta({ example: { label: 'reasoning', applied: true } }),
+    /** What the Route Classifier did: `routed` chose a Model Option (`optionId`, `reason`), `abstained` fell to the default (`reason` is the cause), `overridden` was skipped because an operator Harness/Model won. Null when it did not decide. */
+    classifier: taskClassifierSchema
+      .nullable()
+      .meta({ example: { kind: 'routed', optionId: 'opus-deep', reason: 'Cross-cutting refactor; needs deep reasoning.' } }),
     /** The mirrored issue's tracker URL (from the last poll); null on native Tasks or before a poll. */
     url: z.string().nullable().meta({ example: 'https://github.com/mintopia/harmonic/issues/35' }),
     /** The parent Map's title (resolved from mapRef, last poll); null when unmapped or before a poll. */
@@ -227,20 +281,37 @@ const taskSchema = taskWithDepsSchema
     /** The latest Attempt's `git diff --numstat` (additions⇥deletions⇥path per line),
      * snapshotted at merging; null before then or in direct mode. */
     stat: z.string().nullable().meta({ example: '96\t0\tsrc/server/rate-limit.ts' }),
+    repoDiffs: repoDiffsSchema,
     /** The running Attempt's `startedAt`; null unless the Task is running (issue #100). */
     runStartedAt: z.number().nullable().meta({ example: 1784032020000 }),
     /** Total tool-call count of the running attempt; null unless the Task is running. */
     toolCount: z.number().nullable().meta({ example: 12 }),
     /** The running attempt's id, so the board can match the attempt_usage firehose to this card; null unless running. */
     attemptId: z.number().nullable().meta({ example: 41 }),
-    /** The running attempt's current Step; null unless the Task is working, or between Steps. */
-    currentStep: z.enum(STEP_TYPES).nullable().meta({ example: 'verification' }),
+    /** The running Attempt's running step run; null unless the Task is working, or between steps. */
+    currentStep: z
+      .object({
+        stepId: z.string().meta({ example: 'verify' }),
+        action: z.string().meta({ example: 'run' }),
+        kind: z.enum(['rebase', 'agent', 'check', 'critic', 'publish', 'tracker', 'cleanup', 'marker']).meta({ example: 'check' }),
+      })
+      .nullable(),
     /** The running attempt's context-window occupancy in tokens; null unless running (or unreported). */
     contextTokens: z.number().nullable().meta({ example: 48210 }),
     /** The model's effective context window; null when unknown. */
     contextWindow: z.number().nullable().meta({ example: 200000 }),
     /** Why the scheduler is skipping this Task (blocker, capacity, disabled Workspace, missing integration branch); null when not waiting. */
     skipReason: z.string().nullable().meta({ example: 'blocked-by #12' }),
+    /** The Kubernetes Execution Target this Ticket waits for, with its load and the Ticket's place in line; null when not waiting on one. */
+    targetWait: z
+      .object({
+        target: z.string().meta({ example: 'k8s-prod' }),
+        disabled: z.boolean().meta({ example: false }),
+        running: z.number().meta({ example: 1 }),
+        limit: z.number().nullable().meta({ example: 1 }),
+        position: z.number().meta({ example: 2 }),
+      })
+      .nullable(),
     /** The latest attempt's verified head ref; null when no attempt has produced a verified head yet. */
     verifiedRef: z.string().nullable().meta({ example: 'refs/harmonic/direct/attempt-9137' }),
     /** Whether the branch holds commits ahead of base an Accept could merge. */
@@ -281,11 +352,11 @@ const attemptSchema = z
     /** Worktree mode: the attempt's branch and the branch it was cut from. */
     branch: z.string().nullable().meta({ example: 'agent/4821-rate-limiting' }),
     baseBranch: z.string().nullable().meta({ example: 'main' }),
-    /** The verified head OID and the private ref it is pinned to; null when no verified head was produced. */
+    /** The verified head OID; null when no verified head was produced. */
     verifiedHeadOid: z.string().nullable().meta({ example: '0f758cd2200565e7605902a86c2827c65ad25ce0' }),
-    verifiedRef: z.string().nullable().meta({ example: 'refs/harmonic/direct/attempt-9137' }),
     /** The PR/MR the open-PR Merge Fate opened for this Attempt; null when none was opened (other fates, or a Code Repository that opens none). */
     pullRequestUrl: z.string().nullable().meta({ example: 'https://github.com/mintopia/harmonic/pull/812' }),
+    pullRequests: z.array(z.object({ repo: z.string().meta({ example: 'services/api' }), url: z.string().meta({ example: 'https://github.com/mintopia/harmonic/pull/812' }) })).describe("Every PR/MR open for this Attempt, one per changed repo; `repo` is '.' for the Home Repo."),
     usage: attemptUsageSchema.nullable(),
     /** Total tool calls this Attempt's session made. */
     toolCalls: z.number().meta({ example: 63 }),
@@ -317,7 +388,7 @@ const eventsListResponseSchema = listResponse('events', attemptEventSchema);
 const ticketTimelineEventSchema = z.object({
   attemptId: z.number().nullable(),
   ts: z.number(),
-  kind: z.enum(['attempt-started', 'attempt-finished', 'lifecycle', 'verification', 'guardrail', 'operator-retry', 'agent-message', 'fact']),
+  kind: z.enum(['attempt-started', 'attempt-finished', 'lifecycle', 'step-run', 'guardrail', 'operator-retry', 'agent-message', 'fact']),
   data: z.unknown(),
 });
 const ticketTimelineResponseSchema = listResponse('events', ticketTimelineEventSchema);
@@ -347,37 +418,6 @@ const guardrailEventSchema = z.object({
 
 const guardrailEventsListResponseSchema = listResponse('guardrailEvents', guardrailEventSchema);
 
-/** One persisted verification attempt as the REST API serves it. */
-const verificationAttemptSchema = z.object({
-  id: z.number().meta({ example: 4210 }),
-  /** The Attempt this row is keyed to (`verification_attempts.attempt_id`). */
-  attemptId: z.number().meta({ example: 61 }),
-  seq: z.number().meta({ example: 1 }),
-  ts: z.number().meta({ example: 1784032140000 }),
-  /** Which verifier produced this attempt. */
-  mechanism: z.enum(VERIFICATION_MECHANISMS).meta({ example: 'command' }),
-  /** The tree oid the verifier ran against. */
-  inputOid: z.string().meta({ example: 'a1b2c3d4' }),
-  /** This verifier's verdict for the attempt. */
-  verdict: z.enum(['pass', 'fail', 'inconclusive']).meta({ example: 'pass' }),
-  /** Short human summary of the outcome. */
-  summary: z.string().meta({ example: 'all checks passed' }),
-  /** Raw verifier output, capped to a head and tail with the elided middle marked. The full text, when kept, is reported by `outputTruncated`. */
-  output: z.string().meta({ example: '' }),
-  /** Archive locator of the critic's Resolved Prompt, read with `GET /api/attempts/:attemptId/resolved-prompt?locator=`; null for a command verifier or an older row. */
-  promptLocator: z.string().nullable().meta({ example: 'verification/pre-merge/12/prompt.md' }),
-  /** The critic harness that produced the transcript; null for a command verifier or an older row. */
-  harness: z.string().nullable().meta({ example: 'claude' }),
-  /** Whether a critic transcript is available; fetch the parsed log from `GET /api/verification-attempts/:id/log`. */
-  hasTranscript: z.boolean().meta({ example: false }),
-  /** Whether the output above was capped; the full text is at `GET /api/verification-attempts/:id/output`. */
-  outputTruncated: z.boolean().meta({ example: false }),
-});
-
-const verificationAttemptsListResponseSchema = listResponse('verificationAttempts', verificationAttemptSchema).extend({
-  verifierStatuses: z.array(verifierStatusSchema),
-});
-
 const usageResponseSchema = attemptUsageSchema.extend({
   cost: costSchema.nullable(),
   /** How many of the task's Attempts (including failed retries) reported usage. */
@@ -392,6 +432,7 @@ const diffResponseSchema = z.object({
   stat: z.string().nullable().meta({
     example: '96\t0\tsrc/server/rate-limit.ts\n5\t3\tsrc/server/app.ts',
   }),
+  repos: repoDiffsSchema,
 });
 
 const filterEmpty = (value: string | readonly unknown[] | undefined): boolean =>
@@ -429,6 +470,17 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
       },
     },
     async (req, reply) => {
+      if (req.body.workflow !== undefined && !ctx.workflows.list().some((w) => w.name === req.body.workflow && w.subject === 'ticket')) {
+        throw new DomainError('validation', `No workflow is named ${req.body.workflow}`);
+      }
+      const workspace = resolveWorkspace(await ctx.workspaces.list(), req.body.workspaceId);
+      const config = ctx.settingsStore.getGlobal();
+      const isolationMode = req.body.isolationMode ?? (workspace.isolationMode as 'direct' | 'worktree' | null) ?? config.defaults.isolationMode;
+      const workflow = req.body.workflow ?? resolveWorkflow({ requested: null, trackerLabels: null, workspace, config }).name;
+      const refusal = kubernetesWorkflowRefusal(ctx.workflows, workflow, isolationMode);
+      if (refusal) throw new DomainError('validation', refusal);
+      const mixedRefusal = await mixedWorkflowRefusal(ctx.workflows, workflow, workspace);
+      if (mixedRefusal) throw new DomainError('validation', mixedRefusal);
       const task = await ctx.tasks.create(req.body);
       return reply.status(201).send(await withDeps(task));
     },
@@ -452,7 +504,10 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
       const needle = query.q?.trim().toLowerCase();
       const epicTickets = query.workspaceId == null ? [] : await ctx.trackerManager.listEpicTickets(query.workspaceId);
       const epicRefs = new Set(epicTickets.map((ticket) => ticket.ref));
-      const nonDriverTasks = (await ctx.tasks.listWithDeps(query)).filter((task) => task.trackerRef == null || !epicRefs.has(task.trackerRef));
+      const listed = await ctx.tasks.listWithDeps(query);
+      const orphans = listed.filter((task) => task.workspaceId == null);
+      if (orphans.length > 0) logger.warn('GET /tasks: skipping tasks with no workspace', { taskIds: orphans.map((task) => task.id).join(',') });
+      const nonDriverTasks = listed.filter((task) => task.workspaceId != null && (task.trackerRef == null || !epicRefs.has(task.trackerRef)));
       const wantEpics =
         epics === 'true' && query.workspaceId != null && filterEmpty(query.state) && filterEmpty(query.harness) && filterEmpty(query.priority);
       const epicRows = wantEpics
@@ -489,6 +544,102 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
     async (req) => await withDeps({ id: req.params.id }),
   );
 
+  const workflowVarsOf = async (id: number): Promise<z.infer<typeof workflowVarsResponseSchema>> => {
+    const task = await ctx.tasks.get(id);
+    let name: string;
+    let version: number;
+    if (task.workflowRef !== null) {
+      ({ name, version } = parseWorkflowRef(task.workflowRef));
+    } else {
+      const names = new Set(ctx.workflows.list().filter((entry) => entry.subject === 'ticket').map((entry) => entry.name));
+      const workspace = task.workspaceId == null ? null : await ctx.workspaces.get(task.workspaceId);
+      name = resolveTaskWorkflow(task, workspace, ctx.settingsStore.getGlobal(), (n) => names.has(n)).name;
+      version = ctx.workflows.get(name).version;
+    }
+    const definition = await pinnedWorkflow(ctx.workflows, `${name}@${version}`);
+    if (!definition) return { workflowRef: task.workflowRef, workflow: null, vars: [], snapshot: task.workflowVars };
+    const workspace = task.workspaceId == null ? null : await ctx.workspaces.get(task.workspaceId);
+    const workspaceVars = workspaceVarsFor(workspace, name);
+    const ticketVars = task.workflowVarOverrides;
+    const sources = resolveVarSources(definition.vars, workspaceVars, ticketVars);
+    return {
+      workflowRef: task.workflowRef,
+      workflow: name,
+      vars: Object.entries(definition.vars).map(([varName, fallback]) => ({
+        name: varName,
+        default: fallback,
+        workspace: workspaceVars?.[varName] ?? null,
+        ticket: ticketVars?.[varName] ?? null,
+        value: sources[varName]!.value,
+        source: sources[varName]!.source,
+      })),
+      snapshot: task.workflowVars,
+    };
+  };
+
+  app.get(
+    '/tasks/:id/workflow-vars',
+    {
+      schema: {
+        tags: ['Tasks'],
+        description: 'The `vars:` of the Ticket\'s workflow with each level of override and the effective value; the workflow is the pinned one, or the one the Ticket would run.',
+        params: idParamsSchema,
+        response: {
+          200: workflowVarsResponseSchema.describe('The declared vars, their overrides and effective values.'),
+          404: errorResponse('No task has that id.'),
+        },
+      },
+    },
+    async (req) => await workflowVarsOf(req.params.id),
+  );
+
+  app.put(
+    '/tasks/:id/workflow-vars',
+    {
+      schema: {
+        tags: ['Tasks'],
+        description: 'Replace the Ticket\'s overrides of its workflow `vars:`. Each value must have the type of the declared default; undeclared names are refused. An empty object clears them. Takes effect when the workflow is next pinned, which is on Retry.',
+        params: idParamsSchema,
+        body: z.object({ vars: varOverridesSchema.meta({ example: { maxAttempts: 5 } }) }),
+        response: {
+          200: workflowVarsResponseSchema.describe('The vars after the change.'),
+          400: errorResponse('A name is undeclared or a value has the wrong type.'),
+          404: errorResponse('No task has that id.'),
+          409: errorResponse('The Ticket has no workflow to take vars from.'),
+        },
+      },
+    },
+    async (req) => {
+      const current = await workflowVarsOf(req.params.id);
+      if (current.workflow === null) throw new DomainError('invalid_state', `task ${req.params.id} has no workflow to override vars of`);
+      const defaults = Object.fromEntries(current.vars.map((entry) => [entry.name, entry.default]));
+      const problem = validateVarOverrides(defaults, req.body.vars)[0];
+      if (problem) throw new DomainError('validation', `vars.${problem}`);
+      await ctx.tasks.setWorkflowVarOverrides(req.params.id, req.body.vars);
+      return await workflowVarsOf(req.params.id);
+    },
+  );
+
+  app.get(
+    '/tasks/:id/workflow-steps',
+    {
+      schema: {
+        tags: ['Tasks'],
+        description: 'The pinned workflow of a Ticket and every step the engine has executed on it, in execution order.',
+        params: idParamsSchema,
+        response: {
+          200: workflowStepsResponseSchema.describe('The workflow pin and its executed steps; `steps` is empty for a Ticket without a workflow.'),
+          404: errorResponse('No task has that id.'),
+        },
+      },
+    },
+    async (req) => {
+      const task = await ctx.tasks.get(req.params.id);
+      const rows = await new WorkflowStepRunStore(ctx.asyncDb).listForTask(task.id);
+      return await workflowStepsResponse(ctx.workflows, { workflowRef: task.workflowRef, workflowChosen: task.workflowChosen, rows, vars: task.workflowVars });
+    },
+  );
+
   app.patch(
     '/tasks/:id',
     {
@@ -505,7 +656,16 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
         },
       },
     },
-    async (req) => await withDeps(await ctx.tasks.update(req.params.id, req.body)),
+    async (req) => {
+      if (req.body.isolationMode != null) {
+        const task = await ctx.tasks.get(req.params.id);
+        const workspace = resolveWorkspace(await ctx.workspaces.list(), task.workspaceId ?? undefined);
+        const workflow = task.workflowRequested ?? resolveWorkflow({ requested: null, trackerLabels: null, workspace, config: ctx.settingsStore.getGlobal() }).name;
+        const refusal = kubernetesWorkflowRefusal(ctx.workflows, workflow, req.body.isolationMode);
+        if (refusal) throw new DomainError('validation', refusal);
+      }
+      return await withDeps(await ctx.tasks.update(req.params.id, req.body));
+    },
   );
 
   app.post(
@@ -660,7 +820,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
         body: steerInputSchema,
         response: {
           200: okResponseSchema.describe("The message was injected into the running turn or queued at the next boundary of the task's active Attempt, continued its last Attempt's resumable session in a fresh Attempt, resumed a paused task and delivered the message, or relaunched a stranded working task."),
-          409: errorResponse('The task is in a state that cannot be steered (draft, ready, done, or cancelled).'),
+          409: errorResponse('The task is in a state that cannot be steered (draft, ready, done, or cancelled), or it is escalated and another direct-mode Task holds a repository it needs.'),
         },
       },
     },
@@ -737,8 +897,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
       },
     },
     async (req) => {
-      const task = await ctx.tasks.addDependency(req.params.id, req.body.dependsOnId);
-      return { ...task, workspaceId: atRestWorkspaceId(task.workspaceId) };
+      return await taskToApi(ctx, await ctx.tasks.addDependency(req.params.id, req.body.dependsOnId));
     },
   );
 
@@ -753,8 +912,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
       },
     },
     async (req) => {
-      const task = await ctx.tasks.removeDependency(req.params.id, req.params.depId);
-      return { ...task, workspaceId: atRestWorkspaceId(task.workspaceId) };
+      return await taskToApi(ctx, await ctx.tasks.removeDependency(req.params.id, req.params.depId));
     },
   );
 
@@ -768,7 +926,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
         params: idParamsSchema,
         response: {
           200: taskSchema.describe('The task, now done and merged.'),
-          409: errorResponse('The task is not escalated, has no candidate to accept (the branch has no commits ahead of its base), or the merging failed (the detail says why); it stays escalated.'),
+          409: errorResponse('The task is not escalated, has no candidate to accept (the branch has no commits ahead of its base), needs a repository another direct-mode Task holds, or the merging failed (the detail says why); it stays escalated.'),
         },
       },
     },
@@ -792,7 +950,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
         response: {
           200: taskSchema.describe('The task, back in the Attempt loop.'),
           400: errorResponse('Session re-use was requested without `startNow` or with a changed Harness, or only one of `harness`/`model` was sent.'),
-          409: errorResponse('The task is not escalated.'),
+          409: errorResponse('The task is not escalated, or `startNow` was sent while another direct-mode Task holds a repository it needs; it stays escalated.'),
         },
       },
     },
@@ -892,9 +1050,12 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
     {
       schema: {
         tags: ['Attempts'],
-        description: 'Start an attempt for a ready task.',
+        description: 'Start an attempt for a ready task. A direct-mode Task waits its turn: while another Task holds its Working Directory, or a Child Repo they share, it stays `ready` and the request is refused.',
         params: idParamsSchema,
-        response: { 201: attemptSchema.describe('The attempt that just started.') },
+        response: {
+          201: attemptSchema.describe('The attempt that just started.'),
+          409: errorResponse('The task is not ready, or another direct-mode Task (named in the message) holds a repository it needs.'),
+        },
       },
     },
     async (req, reply) => {
@@ -909,7 +1070,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
     {
       schema: {
         tags: ['Attempts'],
-        description: "A ticket's attempt timeline. Steps are ordered exactly as they ran.",
+        description: "A ticket's attempt timeline; each Attempt carries its step runs in execution order.",
         params: idParamsSchema,
         querystring: paginationQuerySchema,
         response: { 200: attemptTimelineResponseSchema },
@@ -918,9 +1079,9 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
     async (req) => {
       await ctx.tasks.assertExists(req.params.id);
       const { limit, offset } = req.query;
-      const { attempts, budgetBase } = await attemptTimelineToApi(ctx, req.params.id);
+      const { attempts } = await attemptTimelineToApi(ctx, req.params.id);
       const { items, total } = paginate(attempts, { limit, offset });
-      return { attempts: items, total, budgetBase };
+      return { attempts: items, total };
     },
   );
 
@@ -1000,6 +1161,49 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
     async (req) => await attemptToApi(ctx, await ctx.attempts.get(req.params.id)),
   );
 
+  const readSessionTranscript = async (
+    run: AttemptRow,
+    sessionRowId: number,
+    range: { startedAt: number; finishedAt: number | null },
+    boundExported: boolean,
+  ): Promise<{ log: TranscriptLog; fromArchive: boolean } | null> => {
+    let session;
+    try {
+      session = await ctx.sessions.get(sessionRowId);
+    } catch {
+      return null;
+    }
+    const adapter = adapterFor(session.harness);
+    let log: TranscriptLog;
+    let nativePath: string | null = null;
+    let fromArchive = false;
+    if (adapter.exportTranscript) {
+      const exported = await adapter.exportTranscript({ sessionId: session.harnessSessionId, cwd: session.cwd });
+      const events = boundExported ? exported?.filter((event) => event.ts >= range.startedAt && event.ts <= (range.finishedAt ?? Infinity)) : exported;
+      log = events && events.length > 0 ? { status: 'available', events } : { status: 'unavailable' };
+    } else {
+      nativePath = session.transcriptPath ?? (await ctx.runner.ensureSessionTranscript(sessionRowId).catch(() => null));
+      log = await readTranscriptLog({ harness: session.harness, path: nativePath, ...range });
+    }
+    if (log.status !== 'available' && !adapter.exportTranscript) {
+      const owner = await archiveOwner(run);
+      const archived = owner ? await ctx.archive.archivedTranscript(owner, run.number, 'implementation', nativePath, session.harness) : null;
+      if (archived) {
+        log = await readTranscriptLog({ harness: session.harness, path: archived, ...range });
+        fromArchive = log.status === 'available';
+      }
+    }
+    return { log, fromArchive };
+  };
+
+  const operatorMessagesOf = async (attemptId: number, range: { startedAt: number; finishedAt: number | null }): Promise<OperatorMessage[]> =>
+    (await ctx.attempts.listEvents(attemptId)).flatMap((e) => {
+      const p = e.payload as { event?: string; text?: unknown } | null;
+      return (p?.event === 'steer_injected' || p?.event === 'steer_queued') && typeof p.text === 'string' && e.ts >= range.startedAt && e.ts <= (range.finishedAt ?? Infinity)
+        ? [{ ts: e.ts, text: p.text, queued: p.event === 'steer_queued' }]
+        : [];
+    });
+
   app.get(
     '/attempts/:id/log',
     {
@@ -1013,47 +1217,105 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
     },
     async (req) => {
       const run = await ctx.attempts.get(req.params.id);
-      if (run.sessionRowId === null) return { status: 'unavailable' as const, liveCursor: ctx.bus.latestAttemptLogSeq({ attemptId: run.id }) };
-      let session;
-      try {
-        session = await ctx.sessions.get(run.sessionRowId);
-      } catch {
-        return { status: 'unavailable' as const, liveCursor: ctx.bus.latestAttemptLogSeq({ attemptId: run.id }) };
-      }
-      const adapter = adapterFor(session.harness);
-      const range = { startedAt: run.startedAt, finishedAt: run.endedAt };
-      let log: TranscriptLog;
-      let nativePath: string | null = null;
-      let fromArchive = false;
-      if (adapter.exportTranscript) {
-        const events = await adapter.exportTranscript({ sessionId: session.harnessSessionId, cwd: session.cwd });
-        log = events && events.length > 0 ? { status: 'available', events } : { status: 'unavailable' };
-      } else {
-        nativePath = session.transcriptPath ?? (await ctx.runner.ensureSessionTranscript(run.sessionRowId).catch(() => null));
-        log = await readTranscriptLog({ harness: session.harness, path: nativePath, ...range });
-      }
-      if (log.status !== 'available' && !adapter.exportTranscript) {
-        const owner = await archiveOwner(run);
-        const archived = owner ? await ctx.archive.archivedTranscript(owner, run.number, 'implementation', nativePath) : null;
-        if (archived) {
-          log = await readTranscriptLog({ harness: session.harness, path: archived, ...range });
-          fromArchive = log.status === 'available';
-        }
-      }
       const liveCursor = ctx.bus.latestAttemptLogSeq({ attemptId: run.id });
+      if (run.sessionRowId === null) return { status: 'unavailable' as const, liveCursor };
+      const range = { startedAt: run.startedAt, finishedAt: run.endedAt };
+      const read = await readSessionTranscript(run, run.sessionRowId, range, false);
+      if (!read) return { status: 'unavailable' as const, liveCursor };
+      const { log, fromArchive } = read;
       if (log.status !== 'available') return { ...log, liveCursor };
-      const operator: OperatorMessage[] = (await ctx.attempts.listEvents(run.id)).flatMap((e) => {
-        const p = e.payload as { event?: string; text?: unknown } | null;
-        return (p?.event === 'steer_injected' || p?.event === 'steer_queued') && typeof p.text === 'string'
-          ? [{ ts: e.ts, text: p.text, queued: p.event === 'steer_queued' }]
-          : [];
-      });
       return {
         status: 'available' as const,
         liveCursor,
         ...(fromArchive ? { fromArchive: true } : {}),
-        events: withOperatorMessages(log.events, operator).map((event) => ({ ...event, attemptId: run.id })),
+        events: withOperatorMessages(log.events, await operatorMessagesOf(run.id, { startedAt: 0, finishedAt: null })).map((event) => ({ ...event, attemptId: run.id })),
       };
+    },
+  );
+
+  const stepRunOf = async (id: number) => {
+    const row = await ctx.asyncDb.read((db) => db.select().from(workflowStepRuns).where(eq(workflowStepRuns.id, id)).get());
+    if (!row) throw new DomainError('not_found', `no step run has id ${id}`);
+    return row;
+  };
+
+  const stepRunArchiveRel = (row: WorkflowStepRunRow) => `steps/${row.attempt ?? '_'}-${safeSegment(row.stepId)}-${row.id}`;
+
+  app.get(
+    '/step-runs/:id/log',
+    {
+      schema: {
+        tags: ['Attempts'],
+        description:
+          "Read one step run's transcript: its Session's native harness transcript bounded to the step run's start and end, falling back to the Archive's copy. Unavailable for steps with no Session (checks, publish) or when neither copy can be read.",
+        params: idParamsSchema,
+        response: {
+          200: attemptLogResponseSchema.describe('The step run transcript events, or an explicit unavailable state.'),
+          404: errorResponse('No step run has that id.'),
+        },
+      },
+    },
+    async (req) => {
+      const row = await stepRunOf(req.params.id);
+      const run = row.attemptId === null ? null : await ctx.attempts.get(row.attemptId).catch(() => null);
+      const liveCursor = run ? ctx.bus.latestAttemptLogSeq({ attemptId: run.id }) : 0;
+      if (!run || row.sessionRowId === null) return { status: 'unavailable' as const, liveCursor };
+      const range = { startedAt: row.startedAt, finishedAt: row.endedAt };
+      const read = await readSessionTranscript(run, row.sessionRowId, range, true);
+      if (!read) return { status: 'unavailable' as const, liveCursor };
+      const { log, fromArchive } = read;
+      if (log.status !== 'available') return { ...log, liveCursor };
+      return {
+        status: 'available' as const,
+        liveCursor,
+        ...(fromArchive ? { fromArchive: true } : {}),
+        events: withOperatorMessages(log.events, await operatorMessagesOf(run.id, range)).map((event) => ({ ...event, attemptId: run.id })),
+      };
+    },
+  );
+
+  app.get(
+    '/step-runs/:id/prompt',
+    {
+      schema: {
+        tags: ['Attempts'],
+        description: 'The prompt an agent or critic step run sent, Prompt Library includes expanded and secrets masked, as text/plain. 404 when the step run sent none.',
+        params: idParamsSchema,
+        response: {
+          200: z.any().describe('The resolved prompt as plain text.'),
+          404: errorResponse('No such step run, or it sent no prompt.'),
+        },
+      },
+    },
+    async (req, reply) => {
+      const row = await stepRunOf(req.params.id);
+      if (row.resolvedPrompt === null) throw new DomainError('not_found', `step run ${row.id} sent no prompt`);
+      return reply.header('content-type', 'text/plain; charset=utf-8').send(row.resolvedPrompt);
+    },
+  );
+
+  app.get(
+    '/step-runs/:id/output',
+    {
+      schema: {
+        tags: ['Attempts'],
+        description: "Stream a `run:` step run's full, uncapped output from the Archive (text/plain). 404 when the Archive holds none.",
+        params: idParamsSchema,
+        response: {
+          200: z.any().describe('The full combined stdout and stderr of the step run command.'),
+          404: errorResponse('No such step run, or no archived full output.'),
+        },
+      },
+    },
+    async (req, reply) => {
+      const row = await stepRunOf(req.params.id);
+      const run = row.attemptId === null ? null : await ctx.attempts.get(row.attemptId).catch(() => null);
+      const owner = run ? await archiveOwner(run) : null;
+      const file = run && owner ? await ctx.archive.archivedVerificationOutput(owner, run.number, `${stepRunArchiveRel(row)}/output.log`) : null;
+      if (!file) throw new DomainError('not_found', `no archived full output for step run ${row.id}`);
+      const stream = createReadStream(file);
+      reply.raw.once('close', () => stream.destroy());
+      return reply.header('content-type', 'text/plain; charset=utf-8').send(stream);
     },
   );
 
@@ -1103,83 +1365,6 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
   );
 
   app.get(
-    '/attempts/:id/verification-attempts',
-    {
-      schema: {
-        tags: ['Attempts'],
-        description:
-          "Replay an attempt's verification-attempt log (per-verifier verdicts + summaries), in sequence order (issue #169, part of #109).",
-        params: idParamsSchema,
-        querystring: paginationQuerySchema,
-        response: {
-          200: verificationAttemptsListResponseSchema.describe("The attempt's verification attempts in sequence order."),
-          404: errorResponse('No attempt has that id.'),
-        },
-      },
-    },
-    async (req) => {
-      const run = await ctx.attempts.get(req.params.id);
-      if (!isTaskAttempt(run)) throw new DomainError('not_found', `Epic Attempt ${run.id} has no task verification status`);
-      const { limit, offset } = req.query;
-      const attempts = await ctx.verificationAttempts.list(run.id);
-      const verifierStatuses = await verifierStatusesToApi(ctx, run, attempts);
-      const { items, total } = paginate(
-        attempts.map(verificationAttemptToApi),
-        { limit, offset },
-      );
-      return { verificationAttempts: items, total, verifierStatuses };
-    },
-  );
-
-  app.get(
-    '/verification-attempts/:id',
-    {
-      schema: {
-        tags: ['Attempts'],
-        description: 'Read a verification task outcome and its captured command output.',
-        params: idParamsSchema,
-        response: {
-          200: z
-            .object({ output: z.string(), summary: z.string(), hasTranscript: z.boolean() })
-            .describe("The verification task's captured command output and summary, and whether a critic transcript exists."),
-        },
-      },
-    },
-    async (req) => {
-      const attempt = await ctx.verificationAttempts.get(req.params.id);
-      if (!attempt) throw new DomainError('not_found', `verification attempt ${req.params.id} not found`);
-      return { output: attempt.output, summary: attempt.summary, hasTranscript: attempt.transcriptPath !== null };
-    },
-  );
-
-  app.get(
-    '/verification-attempts/:id/output',
-    {
-      schema: {
-        tags: ['Attempts'],
-        description:
-          "Stream a command verification attempt's full, uncapped output from the Archive (text/plain). 404 when the attempt's output was not truncated or the Archive no longer holds it.",
-        params: idParamsSchema,
-        response: {
-          200: z.any().describe('The full combined stdout+stderr of the verify command.'),
-          404: errorResponse('No such verification attempt, or no archived full output.'),
-        },
-      },
-    },
-    async (req, reply) => {
-      const attempt = await ctx.verificationAttempts.get(req.params.id);
-      if (!attempt) throw new DomainError('not_found', `verification attempt ${req.params.id} not found`);
-      const run = await ctx.attempts.get(attempt.attemptId).catch(() => null);
-      const owner = run ? await archiveOwner(run) : null;
-      const file = attempt.fullOutputKey && run && owner ? await ctx.archive.archivedVerificationOutput(owner, run.number, attempt.fullOutputKey) : null;
-      if (!file) throw new DomainError('not_found', `no archived full output for verification attempt ${attempt.id}`);
-      const stream = createReadStream(file);
-      reply.raw.once('close', () => stream.destroy());
-      return reply.header('content-type', 'text/plain; charset=utf-8').send(stream);
-    },
-  );
-
-  app.get(
     '/attempts/:id/resolved-prompt',
     {
       schema: {
@@ -1216,40 +1401,6 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
   );
 
   app.get(
-    '/verification-attempts/:id/log',
-    {
-      schema: {
-        tags: ['Attempts'],
-        description:
-          "Read a critic verification attempt's native harness transcript — what the critic itself read, ran, and reasoned. Falls back to the Archive's copy when the native transcript is missing or unreadable; unavailable only when neither can be read.",
-        params: idParamsSchema,
-        response: {
-          200: attemptLogResponseSchema.describe('The critic session transcript events, or an explicit unavailable state.'),
-        },
-      },
-    },
-    async (req) => {
-      const attempt = await ctx.verificationAttempts.get(req.params.id);
-      if (!attempt?.transcriptPath || !attempt.harness) return { status: 'unavailable' as const, liveCursor: 0 };
-      const range = { startedAt: 0, finishedAt: null };
-      let log = await readTranscriptLog({ harness: attempt.harness, path: attempt.transcriptPath, ...range });
-      let fromArchive = false;
-      if (log.status !== 'available') {
-        const run = await ctx.attempts.get(attempt.attemptId).catch(() => null);
-        const owner = run ? await archiveOwner(run) : null;
-        const archived = run && owner ? await ctx.archive.archivedTranscript(owner, run.number, 'verification', attempt.transcriptPath) : null;
-        if (archived) {
-          log = await readTranscriptLog({ harness: attempt.harness, path: archived, ...range });
-          fromArchive = log.status === 'available';
-        }
-      }
-      return log.status === 'available'
-        ? { ...log, liveCursor: 0, ...(fromArchive ? { fromArchive: true } : {}), events: log.events.map((event) => ({ ...event, attemptId: attempt.attemptId })) }
-        : { ...log, liveCursor: 0 };
-    },
-  );
-
-  app.get(
     '/tasks/:id/usage',
     {
       schema: {
@@ -1280,15 +1431,17 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
       schema: {
         tags: ['Attempts'],
         description:
-          'Branch and diffstat for the review inbox (worktree-mode attempts only; other fields are null).',
+          'Branch and diffstat for the review inbox (worktree-mode attempts only; other fields are null). `repos` holds one diffstat per repo when the Task spans Child Repos.',
         params: idParamsSchema,
-        response: { 200: diffResponseSchema.describe('The attempt\'s branch and its diffstat against the base; nulls outside worktree mode.') },
+        response: { 200: diffResponseSchema.describe('The attempt\'s branch and its diffstat against the base; nulls outside worktree mode, except `repos`.') },
       },
     },
     async (req) => {
       const run = await ctx.attempts.get(req.params.id);
-      if (!isTaskAttempt(run) || !run.branch || !run.baseBranch) return { branch: null, baseBranch: null, stat: null };
+      if (!isTaskAttempt(run)) return { branch: null, baseBranch: null, stat: null, repos: null };
       const task = await ctx.tasks.get(run.taskId);
+      const repos = await attemptRepoStats(task, run);
+      if (!run.branch || !run.baseBranch) return { branch: null, baseBranch: null, stat: null, repos };
       const stat = await orFallback(
         () => attemptDiffStat(task.workingDir, run),
         {
@@ -1299,7 +1452,7 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
         },
         null,
       );
-      return { branch: run.branch, baseBranch: run.baseBranch, stat };
+      return { branch: run.branch, baseBranch: run.baseBranch, stat, repos };
     },
   );
 
@@ -1309,10 +1462,10 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
       schema: {
         tags: ['Attempts'],
         description:
-          'Per-file unified-diff hunks for the review pane (worktree-mode attempts only). Empty `files` outside worktree mode or when the branch/worktree is gone.',
+          'Per-file unified-diff hunks for the review pane, each with the repo that owns it. Covers worktree-mode attempts and Tasks that span Child Repos; otherwise, or when the branch/worktree is gone, `files` is empty.',
         params: idParamsSchema,
         querystring: paginationQuerySchema,
-        response: { 200: diffFilesResponseSchema.describe("The attempt's changed files with parsed +/- hunks; empty outside worktree mode.") },
+        response: { 200: attemptDiffFilesResponseSchema.describe("The attempt's changed files with parsed +/- hunks.") },
       },
     },
     async (req) => {
@@ -1321,14 +1474,14 @@ export async function taskRoutes(fastify: FastifyInstance, ctx: AppContext): Pro
       const task = await ctx.tasks.get(run.taskId);
       const { limit, offset } = req.query;
       const files = await orFallback(
-        () => attemptDiffFiles(task.workingDir, run),
+        async () => (await attemptRepoDiffFiles(task, run)) ?? (await attemptDiffFiles(task.workingDir, run)).map((file) => ({ ...file, repo: HOME_REPO_PATH })),
         {
           op: 'attempts.diffFiles',
           level: 'warn',
           notFoundIf: worktreeGone,
           context: { attemptId: run.id, taskId: run.taskId, workingDir: task.workingDir, branch: run.branch ?? undefined },
         },
-        [] as Awaited<ReturnType<typeof attemptDiffFiles>>,
+        [] as RepoDiffFile[],
       );
       const { items, total } = paginate(files, { limit, offset });
       return { files: items, total };

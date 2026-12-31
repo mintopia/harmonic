@@ -2,9 +2,10 @@ import type { TrackerRef } from '../tracker/adapter.js';
 import { createWriteStream, type WriteStream } from 'node:fs';
 import { access, appendFile, copyFile, mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes } from 'node:crypto';
-import { basename, dirname, join, resolve, sep } from 'node:path';
-import type { TaskRow } from '../db/schema.js';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { HOME_REPO_PATH, type AttemptRepoDiff, type TaskRow } from '../db/schema.js';
 import { logger } from '../logger.js';
+import { adapterFor } from '../execution/harness/registry.js';
 import { yieldToEventLoop } from '../reliability/yield.js';
 import { PROMPT_INDEX_FILE, PROMPT_SEPARATOR, parsePromptSpans, promptSpanLine, readPromptSegments, type PromptSpan } from './prompt-spans.js';
 import type { VerificationOutputLog } from '../verification/command-verifier.js';
@@ -39,6 +40,12 @@ interface ArchiveManifest {
   [key: string]: unknown;
 }
 
+export interface StepRunArchiveRef {
+  pass: number | null;
+  stepId: string;
+  stepRunId: number;
+}
+
 export interface StepArchiveWriter {
   readonly dir: Promise<string>;
   /** Attempt-relative path of this step's `prompt.md`. */
@@ -51,13 +58,6 @@ export interface StepArchiveWriter {
 }
 
 export type ResolutionKind = 'task-conflict' | 'epic-conflict' | 'epic-resolve' | 'epic-refresh';
-
-export type CriticArchiveStage = 'pre-merge' | 'post-merge';
-
-/** Attempt-relative locator of a critic step's Resolved Prompt, matching the directory `criticStep`/`epicCriticStep` write. */
-export function criticPromptKey(stage: CriticArchiveStage, stepId: string): string {
-  return `verification/${stage}/${stepId}/prompt.md`;
-}
 
 export type OperatorAction = 'steer' | 'retry' | 'accept' | 'pause' | 'resume' | 'close' | 'cancel';
 export type OperatorActor = 'operator' | 'agent';
@@ -156,6 +156,11 @@ class AppendFile {
   }
 }
 
+function archivedName(harness: string, transcriptPath: string): string {
+  const layout = adapterFor(harness).transcript?.archive;
+  return layout ? relative(layout.root(transcriptPath), transcriptPath) : basename(transcriptPath);
+}
+
 export class TaskArchive {
   private readonly ensuring = new Map<string, Promise<string>>();
   private readonly manifestWrites = new Map<string, Promise<void>>();
@@ -194,6 +199,29 @@ export class TaskArchive {
         await appendFile(join(dir, 'operator-inputs.jsonl'), `${line}\n`);
       } catch (err) {
         warn('archive: operator input record failed', err, { taskId: task.id, action: input.action });
+      }
+    });
+  }
+
+  recordRepoDiffs(task: TaskRow, attemptNumber: number, repos: readonly AttemptRepoDiff[], diffOf: (repo: AttemptRepoDiff) => Promise<string>): Promise<void> {
+    return this.enqueue(task.id, async () => {
+      try {
+        const dir = join(await this.ensure(task), 'attempts', String(attemptNumber));
+        await rm(join(dir, 'repos'), { recursive: true, force: true });
+        await mkdir(join(dir, 'repos'), { recursive: true });
+        const recorded: (AttemptRepoDiff & { diff: string | null })[] = [];
+        for (const [index, repo] of repos.entries()) {
+          const text = await diffOf(repo).catch((err: unknown) => {
+            warn('archive: repo diff read failed', err, { taskId: task.id, repo: repo.path });
+            return '';
+          });
+          const diff = text === '' ? null : `repos/${index}-${repo.path === HOME_REPO_PATH ? 'home-repo' : safeSegment(repo.path)}.diff`;
+          if (diff) await writeFile(join(dir, diff), `${text}\n`);
+          recorded.push({ ...repo, diff });
+        }
+        await writeFile(join(dir, 'repos.json'), `${JSON.stringify(recorded, null, 2)}\n`);
+      } catch (err) {
+        warn('archive: repo diffs record failed', err, { taskId: task.id, attemptNumber });
       }
     });
   }
@@ -339,38 +367,43 @@ export class TaskArchive {
     return dir;
   }
 
-  private async createOutputLog(root: string, attemptNumber: number, stage: 'pre-merge' | 'post-merge', stepId: string): Promise<VerificationOutputLog> {
-    const key = `verification/${stage}/${safeSegment(stepId)}/output.log`;
-    const path = join(root, 'attempts', String(attemptNumber), key);
-    await mkdir(dirname(path), { recursive: true });
-    return { path, key };
-  }
-
-  async verificationOutputLog(
-    task: TaskRow,
-    attemptNumber: number,
-    stage: 'pre-merge' | 'post-merge',
-    stepId: string,
-  ): Promise<VerificationOutputLog | null> {
+  /** Archive the Route Classifier's Resolved Prompt at `<attempt>/routing/classifier/prompt.md`. Best-effort: resolves null (never throws) when the write fails. */
+  async appendRoutingPrompt(task: TaskRow, attemptNumber: number, prompt: string): Promise<{ locator: string; promptIndex: number } | null> {
+    const rel = 'routing/classifier';
+    const dir = this.ensure(task).then((r) => this.makeDir(join(r, 'attempts', String(attemptNumber), rel)));
+    const writer = this.stepWriter(dir, rel, { taskId: task.id, attemptNumber });
     try {
-      return await this.createOutputLog(await this.ensure(task), attemptNumber, stage, stepId);
+      const promptIndex = await writer.appendPrompt(prompt);
+      await writer.close();
+      return promptIndex === null ? null : { locator: writer.promptLocator, promptIndex };
     } catch (err) {
-      warn('archive: verification output directory failed', err, { taskId: task.id, attemptNumber, stage });
+      warn('archive: routing prompt failed', err, { attemptNumber });
       return null;
     }
   }
 
-  async epicVerificationOutputLog(workspaceId: number, epicRef: TrackerRef, attemptNumber: number, commandId: string, stage: 'pre-merge' | 'post-merge' = 'pre-merge'): Promise<VerificationOutputLog | null> {
-    try {
-      return await this.createOutputLog(await this.ensureEpic(workspaceId, epicRef), attemptNumber, stage, commandId);
-    } catch (err) {
-      warn('archive: epic verification output directory failed', err, { workspaceId, epicRef, attemptNumber });
-      return null;
-    }
+  private stepRunRel(ref: StepRunArchiveRef): string {
+    return `steps/${ref.pass ?? '_'}-${safeSegment(ref.stepId)}-${ref.stepRunId}`;
   }
 
-  implementationStep(task: TaskRow, attemptNumber: number): StepArchiveWriter {
-    return this.stepWriter(this.implementationDir(task, attemptNumber), 'implementation', { taskId: task.id, attemptNumber });
+  private stepRunDir(task: TaskRow, attemptNumber: number, ref: StepRunArchiveRef): Promise<string> {
+    return this.ensure(task).then((root) => this.makeDir(join(root, 'attempts', String(attemptNumber), this.stepRunRel(ref))));
+  }
+
+  /** One archive directory per step run: `attempts/<n>/steps/<pass|_>-<stepId>-<stepRunId>/`. */
+  stepRun(task: TaskRow, attemptNumber: number, ref: StepRunArchiveRef): StepArchiveWriter {
+    return this.stepWriter(this.stepRunDir(task, attemptNumber, ref), this.stepRunRel(ref), { taskId: task.id, attemptNumber, ...ref });
+  }
+
+  /** Path of the step run's uncapped `output.log`; null when the directory cannot be created. */
+  async stepRunOutputLog(task: TaskRow, attemptNumber: number, ref: StepRunArchiveRef): Promise<VerificationOutputLog | null> {
+    try {
+      const dir = await this.stepRunDir(task, attemptNumber, ref);
+      return { path: join(dir, 'output.log'), key: `${this.stepRunRel(ref)}/output.log` };
+    } catch (err) {
+      warn('archive: step output directory failed', err, { taskId: task.id, attemptNumber, ...ref });
+      return null;
+    }
   }
 
   /**
@@ -398,18 +431,6 @@ export class TaskArchive {
     }
   }
 
-  criticStep(task: TaskRow, attemptNumber: number, stage: CriticArchiveStage, stepId: string): StepArchiveWriter {
-    const dir = this.ensure(task).then((root) => this.makeDir(join(root, 'attempts', String(attemptNumber), 'verification', stage, stepId)));
-    return this.stepWriter(dir, `verification/${stage}/${stepId}`, { taskId: task.id, attemptNumber, stage, stepId });
-  }
-
-  epicCriticStep(workspaceId: number, epicRef: TrackerRef, attemptNumber: number, stepId: string): StepArchiveWriter {
-    const dir = this.ensureEpic(workspaceId, epicRef).then((root) =>
-      this.makeDir(join(root, 'attempts', String(attemptNumber), 'verification', 'pre-merge', stepId)),
-    );
-    return this.stepWriter(dir, `verification/pre-merge/${stepId}`, { workspaceId, epicRef, attemptNumber, stepId });
-  }
-
   ensureEpic(workspaceId: number, epicRef: TrackerRef): Promise<string> {
     const key = `epic:${workspaceId}:${epicRef}`;
     const inflight = this.ensuring.get(key);
@@ -427,21 +448,6 @@ export class TaskArchive {
     if (!('epicRef' in owner)) return this.existingDir(owner);
     const dir = this.epicDir(owner.workspaceId, owner.epicRef, await this.deps.workspaceName(owner.workspaceId));
     return (await pathExists(join(dir, 'archive.json'))) ? dir : null;
-  }
-
-  /** The locator of a critic step's archived `prompt.md`, whichever verification stage wrote it; null when none exists. */
-  async archivedCriticPromptKey(
-    owner: TaskRow | { workspaceId: number; epicRef: TrackerRef },
-    attemptNumber: number,
-    stepId: string,
-  ): Promise<string | null> {
-    const root = await this.existingOwnerDir(owner);
-    if (!root) return null;
-    for (const stage of ['pre-merge', 'post-merge'] as const) {
-      const key = criticPromptKey(stage, stepId);
-      if (await pathExists(join(root, 'attempts', String(attemptNumber), key))) return key;
-    }
-    return null;
   }
 
   async archivedVerificationOutput(
@@ -569,17 +575,27 @@ export class TaskArchive {
     attemptNumber: number,
     kind: 'implementation' | 'verification',
     nativePath: string | null,
+    harness: string,
   ): Promise<string | null> {
     try {
       const root = await this.existingOwnerDir(owner);
       if (!root) return null;
       const attemptDir = join(root, 'attempts', String(attemptNumber), kind);
-      const name = nativePath ? basename(nativePath) : null;
+      const name = nativePath ? archivedName(harness, nativePath) : null;
       if (kind === 'implementation') {
-        const native = join(attemptDir, 'native');
-        if (name) return (await pathExists(join(native, name))) ? join(native, name) : null;
-        const files = (await readdir(native, { withFileTypes: true })).filter((e) => e.isFile() && e.name.endsWith('.jsonl'));
-        return files.length === 1 ? join(native, files[0]!.name) : null;
+        const natives = [join(attemptDir, 'native')];
+        const stepsDir = join(root, 'attempts', String(attemptNumber), 'steps');
+        for (const entry of await readdir(stepsDir, { withFileTypes: true }).catch(() => [])) if (entry.isDirectory()) natives.push(join(stepsDir, entry.name, 'native'));
+        const found: string[] = [];
+        for (const native of natives) {
+          if (name) {
+            if (await pathExists(join(native, name))) return join(native, name);
+          } else {
+            const files = await readdir(native, { withFileTypes: true }).catch(() => []);
+            found.push(...files.filter((e) => e.isFile() && e.name.endsWith('.jsonl')).map((e) => join(native, e.name)));
+          }
+        }
+        return !name && found.length === 1 ? found[0]! : null;
       }
       if (!name) return null;
       const subdirs = async (dir: string) => (await readdir(dir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
@@ -686,6 +702,21 @@ export class TaskArchive {
     try {
       const native = join(await dir(), 'native');
       await mkdir(native, { recursive: true });
+      const layout = adapterFor(harness).transcript?.archive;
+      if (layout) {
+        const root = layout.root(transcriptPath);
+        for (const file of await layout.files(transcriptPath)) {
+          const target = join(native, relative(root, file));
+          try {
+            await mkdir(dirname(target), { recursive: true });
+            await copyFile(file, target);
+          } catch (err) {
+            warn('archive: native file copy failed', err, { ...fields, harness, file });
+          }
+          await yieldToEventLoop();
+        }
+        return;
+      }
       await copyFile(transcriptPath, join(native, basename(transcriptPath)));
       const subagents = join(dirname(transcriptPath), basename(transcriptPath, '.jsonl'), 'subagents');
       let entries: string[] = [];

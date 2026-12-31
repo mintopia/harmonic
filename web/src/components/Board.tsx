@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { TargetWaitChip } from './TargetWaitChip';
 import type { Task, TaskState } from '../types';
 import type { Epic, EpicMember, MemberPipStatus } from '../epic-model';
 import { closedMembers, isEpicIntegrating, memberPipLabel, memberPipStatus } from '../epic-model';
@@ -20,7 +21,8 @@ import { EpicIntegrationBar } from './EpicIntegrationBar';
 import { useAppContext } from '../app-context';
 import { SessionWarmthChip } from './SessionWarmthChip';
 import { ResumeDialog } from './ResumeDialog';
-import { formatModelLabel, providerLabel } from './TaskIdentity';
+import { formatModelLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import {
   blockerBadge,
   blockerCountPip,
@@ -157,15 +159,26 @@ function PauseResumeButton({ task }: { task: Task }) {
   );
 }
 
-function WhoLine({ harness, model, routedBy }: { harness: string; model: string; routedBy?: string }) {
+function WhoLine({ harness, model, routedBy, classifier }: { harness: string; model: string; routedBy?: string; classifier?: NonNullable<Task['classifier']> }) {
   return (
     <span className="min-w-0 truncate text-small text-muted">
-      {providerLabel(harness)} · {formatModelLabel(model)}
+      {harnessLabel(harness)} · {formatModelLabel(model)}
       {routedBy && (
         <span className="ml-1.5 rounded-full bg-tool-tint px-[7px] py-px text-[10px] font-semibold text-tool">
           <span className="sr-only">Routed by </span>
           <span aria-hidden="true">↳ </span>
           <code className="font-data text-[10.5px]">{routedBy}</code>
+        </span>
+      )}
+      {!routedBy && classifier?.kind === 'routed' && (
+        <span className="ml-1.5 rounded-full bg-tool-tint px-[7px] py-px text-[10px] font-semibold text-tool">
+          <span className="sr-only">Routed by </span>
+          <span aria-hidden="true">↳ </span>classifier
+        </span>
+      )}
+      {!routedBy && classifier?.kind === 'abstained' && (
+        <span className="ml-1.5 rounded-full bg-raised px-[7px] py-px text-[10px] font-semibold text-muted">
+          <span className="sr-only">Classifier abstained, </span>default
         </span>
       )}
     </span>
@@ -212,7 +225,7 @@ export function TaskCard({ task, onOpen }: { task: Task; onOpen: () => void }) {
   const showFoot = !!task.branch || hasReadout || !!action;
 
   return (
-    <article data-task-id={task.id} className={`group bold-wash ${task.state} relative flex w-[26.25rem] max-w-full shrink-0 cursor-pointer flex-col overflow-hidden rounded-lg bg-surface shadow-card transition-shadow duration-150 motion-reduce:transition-none hover:shadow-float`}>
+    <article data-task-id={task.id} className={`group bold-wash ${task.state} relative flex w-[26.25rem] max-w-full shrink-0 cursor-pointer flex-col ${task.state === 'ready' && task.targetWait ? 'overflow-visible' : 'overflow-hidden'} rounded-lg bg-surface shadow-card transition-shadow duration-150 motion-reduce:transition-none hover:shadow-float`}>
       <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-[5px] ${stateFill(task.state)}`} />
       <div className="flex flex-1 flex-col px-4 py-4 pl-5">
         <div className="flex items-center gap-2">
@@ -221,18 +234,14 @@ export function TaskCard({ task, onOpen }: { task: Task; onOpen: () => void }) {
           <span className="font-data text-small text-faint"><TicketRowId task={task} /></span>
           <span className="ml-auto flex items-center gap-1.5">
             {task.openBlockerCount > 0 && <BlockerBadge count={task.openBlockerCount} blockedOnFailed={task.blockedOnFailed} />}
-            {task.mergeStatus === 'resolving-conflicts' ? (
-              <span className={stateChip('escalated')}>resolving conflicts</span>
-            ) : task.mergeStatus === 'verifying' ? (
-              <span className={`${stateChip('working')} motion-safe:animate-pulse`}>verifying</span>
-            ) : task.mergeStatus === 'merging' ? (
+            {task.mergeStatus === 'merging' ? (
               <span className={`${stateChip('working')} motion-safe:animate-pulse`}>merging</span>
             ) : task.state === 'escalated' ? (
               <span className={stateChip(task.state)}>escalated</span>
             ) : task.state === 'paused' ? (
               <span className={stateChip(task.state)}>paused</span>
             ) : task.state === 'working' && task.currentStep ? (
-              <span className={stateChip(task.state)}>{task.currentStep}</span>
+              <span className={stateChip(task.state)}>{task.currentStep.stepId}</span>
             ) : null}
           </span>
         </div>
@@ -248,8 +257,13 @@ export function TaskCard({ task, onOpen }: { task: Task; onOpen: () => void }) {
           {task.origin === 'mirrored' && (
             <span className="shrink-0 rounded-[3px] bg-raised px-1.5 py-0.5 text-label font-medium text-muted">mirrored</span>
           )}
-          <WhoLine harness={task.harness} model={task.model} routedBy={task.routing?.applied ? task.routing.label : undefined} />
+          <WhoLine harness={task.harness} model={task.model} routedBy={task.routing?.applied ? task.routing.label : undefined} classifier={task.classifier ?? undefined} />
         </div>
+        {task.state === 'ready' && task.targetWait && (
+          <div className="relative z-20 mt-2">
+            <TargetWaitChip wait={task.targetWait} />
+          </div>
+        )}
         {task.escalationReason && (
           <div className="mt-1.5 line-clamp-2 text-[12.5px] text-await" title={task.escalationReason}>
             {escalationReasonText(task.escalationReason)}

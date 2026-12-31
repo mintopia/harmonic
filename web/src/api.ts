@@ -1,11 +1,20 @@
+import type { PromptSegment, PromptStepKind } from '../../src/execution/prompt-assembly.js';
 import type { TrackerRef } from './types.js';
-import type { PromptFragmentOverrides } from '../../src/domain/prompt-fragments.js';
 import type {
+  ChildRepo,
+  Prompt,
+  WorkflowDocument,
+  WorkflowIssue,
+  WorkflowLibraryEntry,
+  WorkflowTemplate,
+  TaskWorkflowVars,
+  WorkflowStepsResponse,
   Attempt,
   ActivityProcess,
   AgentMessageThread,
   AppConfig,
   ExportDestinationTestResult,
+  ExportDeliveryState,
   ConfigLayers,
   AttemptUsage,
   BudgetGuardrail,
@@ -16,8 +25,10 @@ import type {
   ElicitationAnswer,
   Cost,
   DiffFile,
+  RepoDiff,
+  RepoDiffFile,
   FsListing,
-  GitStatusEntry,
+  GitStatusSnapshot,
   WorkspaceFile,
   WorkspaceFileEntry,
   WorkspaceFileListing,
@@ -31,12 +42,10 @@ import type {
   Notification,
   Task,
   TicketTimelineEvent,
-  VerificationAttempt,
-  CommandOverlayEntry,
-  TaskCriticOverlayEntry,
-  EpicCriticOverlayEntry,
   RoutingLabelOverlayEntry,
-  VerifierStatus,
+  WorkflowLabelOverlayEntry,
+  ModelOptionOverlayEntry,
+  ClassifierEndpoint,
   Workspace,
   TrackerKindInfo,
   TrackerDetection,
@@ -48,13 +57,37 @@ import type {
   TaskExportStatus,
   TaskExportAgainResult,
   ExportState,
+  ExecutionTarget,
+  ExecutionTargetBody,
+  ProxyKeyCheck,
+  ProxyKeyRotation,
+  DeletionImpact,
+  ConnectionTestResult,
+  ConnectionTestRequest,
+  WorkspaceTargets,
 } from './types.js';
 import type { Epic, EpicIntegrateOutcome } from './epic-model.js';
 import type { Stats } from './stats-model.js';
 import type { OperationForest } from './operations-model.js';
-import type { WorktreeInventoryEntry } from './worktree-inventory-model.js';
+import type { UnsavedClone, WorktreeInventoryEntry } from './worktree-inventory-model.js';
 
 /** Where a Resolved Prompt is archived: an Attempt by id, or an Epic's Attempt by number (an Epic may have no Attempt row). */
+/** The unsaved classifier settings a Test sends; the server fills the rest from the saved Workspace. */
+export type ClassifierTestSettings = Partial<
+  Pick<
+    Workspace,
+    | 'modelOptions'
+    | 'classifierBackend'
+    | 'classifierTimeoutSeconds'
+    | 'classifierTypesafeModel'
+    | 'classifierTypesafeSecret'
+    | 'classifierHarness'
+    | 'classifierModel'
+    | 'classifierEndpoint'
+  >
+>;
+export type ClassifierTestResult = { outcome: 'chosen' | 'abstained'; optionId: string | null; reason: string; prompt: string | null };
+
 export type ResolvedPromptOwner = { attemptId: number } | { workspaceId: number; epicRef: TrackerRef; attempt: number };
 
 export class ApiError extends Error {
@@ -63,6 +96,7 @@ export class ApiError extends Error {
     message: string,
     public code: string | null = null,
     public errorId: string | null = null,
+    public issues: WorkflowIssue[] = [],
   ) {
     super(message);
   }
@@ -108,9 +142,9 @@ async function send(method: string, path: string, body?: unknown): Promise<{ res
 
 function failure(method: string, path: string, res: Response, json: unknown): ApiError {
   const fallback = `${method} ${path} failed (${res.status}${res.statusText ? ` ${res.statusText}` : ''})`;
-  const envelope = json && typeof json === 'object' && 'error' in json ? (json as { error?: { message?: string; code?: string; id?: string } }).error : undefined;
+  const envelope = json && typeof json === 'object' && 'error' in json ? (json as { error?: { message?: string; code?: string; id?: string; issues?: WorkflowIssue[] } }).error : undefined;
   const message = envelope?.message ?? fallback;
-  return new ApiError(res.status, envelope?.id ? `${message} (ref ${envelope.id})` : message, envelope?.code ?? null, envelope?.id ?? null);
+  return new ApiError(res.status, envelope?.id ? `${message} (ref ${envelope.id})` : message, envelope?.code ?? null, envelope?.id ?? null, envelope?.issues ?? []);
 }
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -140,6 +174,7 @@ export const api = {
   scheduledJobs: () => request<unknown>('GET', '/api/scheduled-jobs'),
   operations: () => request<OperationForest>('GET', '/api/operations'),
   trackerKinds: () => request<{ kinds: TrackerKindInfo[] }>('GET', '/api/tracker-kinds'),
+  childRepos: (workspaceId: number) => request<{ childRepos: ChildRepo[] }>('GET', `/api/workspaces/${workspaceId}/child-repos`),
   trackerDetection: (workspaceId: number) => request<TrackerDetection>('GET', `/api/workspaces/${workspaceId}/tracker-detection`),
   verifyTracker: (workspaceId: number) => request<VerifyResult>('POST', `/api/workspaces/${workspaceId}/tracker/verify`),
   verifyRepository: (workspaceId: number) => request<VerifyResult>('POST', `/api/workspaces/${workspaceId}/repository/verify`),
@@ -149,8 +184,19 @@ export const api = {
     request<unknown>('PUT', `/api/workspaces/${workspaceId}/secrets/${encodeURIComponent(name)}`, { value }),
   clearSecret: (workspaceId: number, name: string) =>
     request<unknown>('DELETE', `/api/workspaces/${workspaceId}/secrets/${encodeURIComponent(name)}`),
+  secrets: (workspaceId: number) =>
+    request<{ secrets: Array<{ name: string; set: true; updatedAt: number }>; total: number }>('GET', `/api/workspaces/${workspaceId}/secrets`),
+  testClassifier: (workspaceId: number, settings: ClassifierTestSettings) =>
+    request<ClassifierTestResult>('POST', `/api/workspaces/${workspaceId}/classifier-test`, { settings }),
   harnessProviders: (harness: string) => request<{ providers: HarnessProvider[] }>('GET', `/api/harnesses/${encodeURIComponent(harness)}/providers`),
   harnessModels: (harness: string, provider: string) => request<{ models: DiscoveredHarnessModel[] }>('GET', `/api/harnesses/${encodeURIComponent(harness)}/models?provider=${encodeURIComponent(provider)}`),
+  prompts: () => request<{ prompts: Prompt[]; total: number }>('GET', '/api/prompts'),
+  createPrompt: (body: { code: string; description: string; text: string }) => request<Prompt>('POST', '/api/prompts', body),
+  updatePrompt: (code: string, body: { description: string; text: string }) =>
+    request<Prompt>('PUT', `/api/prompts/${encodeURIComponent(code)}`, body),
+  assemblePrompt: (uses: PromptStepKind, text: string) => request<{ segments: PromptSegment[] }>('POST', '/api/prompts/assemble', { text, uses }),
+  deletePrompt: (code: string) => request<{ ok: true }>('DELETE', `/api/prompts/${encodeURIComponent(code)}`),
+  renamePrompt: (code: string, newCode: string) => request<Prompt>('POST', `/api/prompts/${encodeURIComponent(code)}/rename`, { code: newCode }),
   config: () => request<AppConfig>('GET', '/api/config'),
   globalPause: () => request<{ paused: boolean }>('GET', '/api/global-pause'),
   updateState: () => request<UpdateState>('GET', '/api/update'),
@@ -162,6 +208,7 @@ export const api = {
   resumeGlobal: () => request<{ paused: boolean }>('DELETE', '/api/global-pause'),
   configLayers: () => request<ConfigLayers>('GET', '/api/config/layers'),
   updateConfig: (patch: object) => request<AppConfig>('PATCH', '/api/config', patch),
+  exportDestinations: () => request<ExportDeliveryState>('GET', '/api/export/destinations'),
   testExportDestination: (body: { workspaceId: number | null; destination: 'directory' | 's3' }) =>
     request<ExportDestinationTestResult>('POST', '/api/export/test-destination', body),
   replaceConfig: (config: AppConfig) => request<AppConfig>('PUT', '/api/config', config),
@@ -211,7 +258,20 @@ export const api = {
   },
   epicStats: (epicRef: TrackerRef, workspaceId: number) =>
     request<Stats>('GET', `/api/epics/${epicRef}/stats?workspaceId=${workspaceId}`),
-  createTask: (input: Partial<Task> & { prompt: string; state?: 'draft' | 'ready' }) =>
+  workflows: () => request<{ workflows: WorkflowLibraryEntry[]; total: number }>('GET', '/api/workflows'),
+  workflow: (name: string) => request<WorkflowDocument>('GET', `/api/workflows/${encodeURIComponent(name)}`),
+  saveWorkflow: (name: string, text: string) => request<WorkflowDocument>('PUT', `/api/workflows/${encodeURIComponent(name)}`, { text }),
+  importWorkflow: (text: string) => request<WorkflowDocument>('POST', '/api/workflows/import', { text }),
+  exportWorkflow: (name: string) => requestText(`/api/workflows/${encodeURIComponent(name)}/export`, 'Export failed'),
+  duplicateWorkflow: (name: string, newName?: string) => request<WorkflowDocument>('POST', `/api/workflows/${encodeURIComponent(name)}/duplicate`, newName ? { name: newName } : {}),
+  workflowTemplates: () => request<{ templates: WorkflowTemplate[]; total: number }>('GET', '/api/workflow-templates'),
+  createWorkflowFromTemplate: (template: string, name: string) => request<WorkflowDocument>('POST', '/api/workflows/from-template', { template, name }),
+  deleteWorkflow: (name: string) => request<unknown>('DELETE', `/api/workflows/${encodeURIComponent(name)}`),
+  workflowVars: (id: number) => request<TaskWorkflowVars>('GET', `/api/tasks/${id}/workflow-vars`),
+  setWorkflowVars: (id: number, vars: Record<string, string | number | boolean>) => request<TaskWorkflowVars>('PUT', `/api/tasks/${id}/workflow-vars`, { vars }),
+  epicWorkflowSteps: (workspaceId: number, epicRef: TrackerRef) => request<WorkflowStepsResponse>('GET', `/api/workspaces/${workspaceId}/epics/${epicRef}/workflow-steps`),
+  workflowSteps: (id: number) => request<WorkflowStepsResponse>('GET', `/api/tasks/${id}/workflow-steps`),
+  createTask: (input: Partial<Task> & { prompt: string; state?: 'draft' | 'ready'; workflow?: string }) =>
     request<Task>('POST', '/api/tasks', input),
   // Lazy directory picker: one level deep per call; an omitted
   // path starts at the server user's home. Operator-only (full-scope session).
@@ -233,11 +293,11 @@ export const api = {
     request<WorkspaceFileEntry>('POST', '/api/fs/move', { workspaceId, from, to }),
   deleteWorkspaceEntry: (workspaceId: number, path: string) =>
     request<{ ok: true }>('POST', '/api/fs/delete', { workspaceId, path }),
-  gitStatus: (workspaceId: number) => request<{ entries: GitStatusEntry[] }>('GET', `/api/git/status?workspaceId=${workspaceId}`),
+  gitStatus: (workspaceId: number) => request<GitStatusSnapshot>('GET', `/api/git/status?workspaceId=${workspaceId}`),
   stageGitPaths: (workspaceId: number, paths: string[]) => request<{ ok: true }>('POST', '/api/git/stage', { workspaceId, paths }),
   unstageGitPaths: (workspaceId: number, paths: string[]) => request<{ ok: true }>('POST', '/api/git/unstage', { workspaceId, paths }),
   discardGitPaths: (workspaceId: number, paths: string[]) => request<{ ok: true }>('POST', '/api/git/discard', { workspaceId, paths }),
-  commitGitChanges: (workspaceId: number, message: string) => request<{ ok: true }>('POST', '/api/git/commit', { workspaceId, message }),
+  commitGitChanges: (workspaceId: number, message: string, repo: string) => request<{ ok: true }>('POST', '/api/git/commit', { workspaceId, message, repo }),
   gitFileDiff: (workspaceId: number, path: string) => request<{ file: DiffFile | null }>('GET', `/api/git/diff?workspaceId=${workspaceId}&path=${encodeURIComponent(path)}`),
   worktrees: ({ workspaceId, limit, offset }: { workspaceId?: number; limit?: number; offset?: number } = {}) => {
     const params = new URLSearchParams();
@@ -247,9 +307,39 @@ export const api = {
     const query = params.toString();
     return request<{ worktrees: WorktreeInventoryEntry[]; total: number; reconciledAt: number | null }>('GET', query ? `/api/worktrees?${query}` : '/api/worktrees');
   },
-  dirtyWorktreeFiles: (id: string, workspaceId?: number) => request<{ files: string[] }>('GET', `/api/worktrees/${encodeURIComponent(id)}/dirty-files${workspaceId === undefined ? '' : `?workspaceId=${workspaceId}`}`),
-  cleanupWorktree: (id: string, workspaceId?: number) => request<{ removed: boolean }>('POST', `/api/worktrees/${encodeURIComponent(id)}/cleanup${workspaceId === undefined ? '' : `?workspaceId=${workspaceId}`}`),
+  dirtyWorktreeFiles: (id: string, workspaceId?: number) => request<{ files: string[]; clones: UnsavedClone[] }>('GET', `/api/worktrees/${encodeURIComponent(id)}/dirty-files${workspaceId === undefined ? '' : `?workspaceId=${workspaceId}`}`),
+  cleanupWorktree: (id: string, { workspaceId, discardClones }: { workspaceId?: number; discardClones?: boolean } = {}) => {
+    const params = new URLSearchParams();
+    if (workspaceId !== undefined) params.set('workspaceId', String(workspaceId));
+    if (discardClones) params.set('discardClones', 'true');
+    const query = params.toString();
+    return request<{ removed: boolean }>('POST', `/api/worktrees/${encodeURIComponent(id)}/cleanup${query ? `?${query}` : ''}`);
+  },
   reconcileWorktrees: (workspaceId?: number) => request<{ removed: number; recreated: number; flagged: number }>('POST', `/api/operations/reconcile${workspaceId === undefined ? '' : `?workspaceId=${workspaceId}`}`),
+  executionTargets: () => request<{ targets: ExecutionTarget[]; total: number }>('GET', '/api/execution-targets'),
+  createExecutionTarget: (body: ExecutionTargetBody) => request<ExecutionTarget>('POST', '/api/execution-targets', body),
+  updateExecutionTarget: (name: string, patch: Partial<ExecutionTargetBody>) =>
+    request<ExecutionTarget>('PATCH', `/api/execution-targets/${encodeURIComponent(name)}`, patch),
+  executionTargetDeletionImpact: (name: string) =>
+    request<DeletionImpact>('GET', `/api/execution-targets/${encodeURIComponent(name)}/deletion-impact`),
+  deleteExecutionTarget: (name: string) =>
+    request<{ ok: true; escalated: number }>('DELETE', `/api/execution-targets/${encodeURIComponent(name)}`),
+  setExecutionTargetKubeconfig: (name: string, kubeconfig: string) =>
+    request<unknown>('PUT', `/api/execution-targets/${encodeURIComponent(name)}/kubeconfig`, { kubeconfig }),
+  clearExecutionTargetKubeconfig: (name: string) =>
+    request<unknown>('DELETE', `/api/execution-targets/${encodeURIComponent(name)}/kubeconfig`),
+  setExecutionTargetCredential: (name: string, harness: string, value: string) =>
+    request<unknown>('PUT', `/api/execution-targets/${encodeURIComponent(name)}/credentials/${encodeURIComponent(harness)}`, { value }),
+  clearExecutionTargetCredential: (name: string, harness: string) =>
+    request<unknown>('DELETE', `/api/execution-targets/${encodeURIComponent(name)}/credentials/${encodeURIComponent(harness)}`),
+  rotateExecutionTargetProxyKey: (name: string) =>
+    request<ProxyKeyRotation>('POST', `/api/execution-targets/${encodeURIComponent(name)}/rotate-proxy-key`),
+  checkExecutionTargetProxyKey: (name: string) =>
+    request<{ outcome: ProxyKeyCheck }>('POST', `/api/execution-targets/${encodeURIComponent(name)}/check-proxy-key`),
+  testExecutionTargetConnection: (body: ConnectionTestRequest) =>
+    request<ConnectionTestResult>('POST', '/api/execution-targets/test-connection', body),
+  workspaceExecutionTargets: (workspaceId: number) =>
+    request<WorkspaceTargets>('GET', `/api/workspaces/${workspaceId}/execution-targets`),
   workspaces: () => request<{ workspaces: Workspace[]; total: number }>('GET', '/api/workspaces'),
   createWorkspace: (input: { name: string; workingDir: string }) =>
     request<Workspace>('POST', '/api/workspaces', input),
@@ -277,13 +367,22 @@ export const api = {
       agentMessagesEnabled?: boolean | null;
       agentMessagesSendCap?: number | null;
       contextReuseTokenLimit?: number | null;
-      taskPreMergeCommands?: CommandOverlayEntry[] | null;
-      taskPreMergeCritics?: TaskCriticOverlayEntry[] | null;
-      taskPostMergeCommands?: CommandOverlayEntry[] | null;
-      taskPostMergeCritics?: TaskCriticOverlayEntry[] | null;
-      epicPreMergeCommands?: CommandOverlayEntry[] | null;
-      epicPreMergeCritics?: EpicCriticOverlayEntry[] | null;
       routingLabels?: RoutingLabelOverlayEntry[] | null;
+      executionTargets?: string[] | null;
+      workflow?: string | null;
+      epicWorkflow?: string | null;
+      workflowLabels?: WorkflowLabelOverlayEntry[] | null;
+      workflowVars?: Record<string, Record<string, string | number | boolean>> | null;
+      modelOptions?: ModelOptionOverlayEntry[] | null;
+      classifierEnabled?: boolean | null;
+      workflowClassifierEnabled?: boolean | null;
+      classifierBackend?: 'typesafe' | 'openai-compatible' | 'harness' | null;
+      classifierTimeoutSeconds?: number | null;
+      classifierTypesafeModel?: string | null;
+      classifierTypesafeSecret?: string | null;
+      classifierHarness?: string | null;
+      classifierModel?: string | null;
+      classifierEndpoint?: ClassifierEndpoint | null;
       guardrailBudget?: BudgetGuardrail | null;
       guardrailProgress?: boolean | null;
       exportEnabled?: boolean | null;
@@ -299,17 +398,13 @@ export const api = {
       exportIncludeStates?: ExportState[] | null;
       configuredTracker?: Workspace['configuredTracker'];
       codeRepository?: Workspace['codeRepository'];
+      disabledChildRepos?: Workspace['disabledChildRepos'];
+      childCodeRepositories?: Workspace['childCodeRepositories'];
       triageLabels?: Workspace['triageLabels'];
       archiveRetentionDays?: number | null;
       archiveRetentionMaxTotalMB?: number | null;
       toolTimeoutMinutes?: number | null;
-      drivePrompt?: string | null;
-      driveUnattendedReminder?: string | null;
-      driveContinuePrompt?: string | null;
-      driveMergeFate?: 'auto-merge' | 'open-PR' | 'artifact' | null;
-      driveContinueAttempts?: number | null;
-      taskPrompt?: string | null;
-    } & Partial<PromptFragmentOverrides>,
+    },
   ) => request<Workspace>('PATCH', `/api/workspaces/${id}`, patch),
   // Deletes the Workspace and cascades its board; the server 204s (empty body,
   // handled by request's 204 branch). Deleting the last Workspace is allowed
@@ -372,7 +467,7 @@ export const api = {
   /** Lean Attempt summaries, oldest first (retries included). */
   taskAttempts: (id: number) => request<{ attempts: AttemptSummary[]; total: number }>('GET', `/api/tasks/${id}/attempts`),
   /** Ordered durable Attempt/Task history for the ticket page. */
-  taskAttemptTimeline: (id: number) => request<{ attempts: Attempt[]; budgetBase: number; total: number }>('GET', `/api/tasks/${id}/attempts/timeline`),
+  taskAttemptTimeline: (id: number) => request<{ attempts: Attempt[]; total: number }>('GET', `/api/tasks/${id}/attempts/timeline`),
   /** Ticket-wide chronological lifecycle audit projection. */
   taskTimeline: (id: number) => request<{ events: TicketTimelineEvent[]; total: number }>('GET', `/api/tasks/${id}/timeline`),
   taskExport: (id: number) => request<TaskExportStatus>('GET', `/api/tasks/${id}/export`),
@@ -391,11 +486,10 @@ export const api = {
     request<{ status: 'available'; events: AttemptLogEvent[]; liveCursor: number; fromArchive?: boolean } | { status: 'unavailable'; liveCursor: number }>('GET', `/api/attempts/${id}/log`),
   attemptGuardrailEvents: (id: number) =>
     request<{ guardrailEvents: GuardrailEvent[]; total: number }>('GET', `/api/attempts/${id}/guardrail-events`),
-  attemptVerificationAttempts: (id: number) =>
-    request<{ verificationAttempts: VerificationAttempt[]; verifierStatuses: VerifierStatus[]; total: number }>('GET', `/api/attempts/${id}/verification-attempts`),
-  verificationAttempt: (id: number) =>
-    request<{ output: string; summary: string; hasTranscript: boolean }>('GET', `/api/verification-attempts/${id}`),
-  verificationOutputUrl: (id: number) => `/api/verification-attempts/${id}/output`,
+  stepRunLog: (id: number) =>
+    request<{ status: 'available'; events: AttemptLogEvent[]; liveCursor: number; fromArchive?: boolean } | { status: 'unavailable'; liveCursor: number }>('GET', `/api/step-runs/${id}/log`),
+  stepRunPrompt: (id: number) => requestText(`/api/step-runs/${id}/prompt`, 'Sent prompt unavailable'),
+  stepRunOutputUrl: (id: number) => `/api/step-runs/${id}/output`,
   resolvedPrompt: (owner: ResolvedPromptOwner, locator: string, index?: number) => {
     const at = `locator=${encodeURIComponent(locator)}${index === undefined ? '' : `&index=${index}`}`;
     return requestText(
@@ -405,18 +499,12 @@ export const api = {
       'Sent prompt unavailable',
     );
   },
-  verificationFullOutput: (id: number) => requestText(`/api/verification-attempts/${id}/output`),
-  criticLog: (attemptId: number) =>
-    request<{ status: 'available'; events: AttemptLogEvent[]; liveCursor: number; fromArchive?: boolean } | { status: 'unavailable'; liveCursor: number }>(
-      'GET',
-      `/api/verification-attempts/${attemptId}/log`,
-    ),
   attemptDiff: (id: number) =>
-    request<{ branch: string | null; baseBranch: string | null; stat: string | null }>(
+    request<{ branch: string | null; baseBranch: string | null; stat: string | null; repos: RepoDiff[] | null }>(
       'GET',
       `/api/attempts/${id}/diff`,
     ),
-  attemptDiffFiles: (id: number) => request<{ files: DiffFile[]; total: number }>('GET', `/api/attempts/${id}/diff/files`),
+  attemptDiffFiles: (id: number) => request<{ files: RepoDiffFile[]; total: number }>('GET', `/api/attempts/${id}/diff/files`),
   changePassword: (currentPassword: string, newPassword: string) =>
     request<{ ok: true }>('POST', '/api/auth/change-password', { currentPassword, newPassword }),
 

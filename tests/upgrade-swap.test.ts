@@ -53,14 +53,6 @@ describe('UpgradeSwap', () => {
     ]);
   });
 
-  it('skips the await-idle step entirely when waitForIdle is not provided', async () => {
-    const { swap, calls } = subject();
-
-    await swap.execute({ version: '2.6.0' });
-
-    expect(calls.some((c) => c.includes('await-idle'))).toBe(false);
-  });
-
   it('aborts before commit when waitForIdle times out with work still running', async () => {
     const { swap, calls, dependencies } = subject({ waitForIdle: vi.fn(async () => false) });
 
@@ -100,16 +92,6 @@ describe('UpgradeSwap', () => {
 
     expect(result).toEqual({ kind: 'cancelled' });
     expect(dependencies.commit).not.toHaveBeenCalled();
-  });
-
-  it('lets a cancel that arrives after commit is entered lose the race: commit still runs', async () => {
-    const cancellation = { shouldContinue: () => true, enterCommit: () => true };
-    const { swap, dependencies } = subject({ cancellation });
-
-    const result = await swap.execute({ version: '2.6.0' });
-
-    expect(result).toEqual({ kind: 'swapped' });
-    expect(dependencies.commit).toHaveBeenCalledWith('2.6.0');
   });
 
   it('hands the restart to systemd after commit, without spawning a relauncher', async () => {

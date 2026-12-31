@@ -4,11 +4,19 @@ import type { AsyncDbHandle } from '../db/async.js';
 import { epicMergeEvents, type EpicMergeEventRow } from '../db/schema.js';
 import type { MergeStepEvent } from '../execution/merge-policy.js';
 
-/** One integration-branch cut, observed outside a merge (fired from
- * `EpicLifecycle.ensureIntegrationBranch`, not `runMergePolicy`). */
-export type EpicBranchStep =
-  | { step: 'branch-created'; branch: string; fromBranch: string; oid: string }
-  | { step: 'branch-create-failed'; branch: string; fromBranch: string; error: string };
+export interface EpicStepRepo {
+  repo?: string;
+}
+
+export type EpicBranchStep = EpicStepRepo &
+  (
+    | { step: 'branch-created'; branch: string; fromBranch: string; oid: string }
+    | { step: 'branch-create-failed'; branch: string; fromBranch: string; error: string }
+    | { step: 'branch-published'; branch: string; remote: string; oid: string }
+    | { step: 'branch-unpublished'; branch: string; remote: string }
+  );
+
+export type EpicMergeStep = MergeStepEvent & EpicStepRepo;
 
 /** An Epic Export attempt, recorded like a Task's `export` Fact. */
 export type EpicExportStep =
@@ -26,10 +34,39 @@ export interface EpicResolverPromptStep {
   promptIndex: number;
 }
 
-export type EpicTimelineStep = MergeStepEvent | EpicBranchStep | EpicExportStep | EpicResolverPromptStep;
+export type EpicTimelineStep = EpicMergeStep | EpicBranchStep | EpicExportStep | EpicResolverPromptStep;
 
-export function isMergeStep(step: EpicTimelineStep): step is MergeStepEvent {
+export function isMergeStep(step: EpicTimelineStep): step is EpicMergeStep {
   return !step.step.startsWith('branch-') && !step.step.startsWith('export-') && step.step !== 'resolver-prompt';
+}
+
+type TimelineEntry = { step: EpicTimelineStep };
+
+/** The latest merge, started in every repo before any of them is published: from its first `started` step on. */
+export function currentIntegration<E extends TimelineEntry>(events: readonly E[]): E[] {
+  let start = events.findLastIndex(({ step }) => step.step === 'started');
+  if (start === -1) return [...events];
+  const seen = new Set<string | undefined>();
+  for (let index = start; index >= 0; index--) {
+    const { step } = events[index]!;
+    if (!isMergeStep(step)) continue;
+    if (step.step === 'merged' || step.step === 'escalated' || step.step === 'retired') break;
+    if (step.step !== 'started') continue;
+    if (seen.has(step.repo)) break;
+    seen.add(step.repo);
+    start = index;
+  }
+  return events.slice(start);
+}
+
+/** Each repo's newest merge commit since its Epic branch was last cut, so an earlier life of the branch never counts. */
+export function mergeOidByRepo(events: readonly TimelineEntry[], homeRepo: string): Map<string, string> {
+  const merged = new Map<string, string>();
+  for (const { step } of events) {
+    if (step.step === 'branch-created') merged.delete(step.repo ?? homeRepo);
+    if (step.step === 'merged') merged.set(step.repo ?? homeRepo, step.mergeOid);
+  }
+  return merged;
 }
 
 export interface PersistedEpicMergeEvent {

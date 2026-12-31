@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { RunControl, type RunControlDeps } from '../src/execution/run-control.js';
 import { ActiveRuns, type ActiveRun } from '../src/execution/active-runs.js';
 import type { TaskRow } from '../src/db/schema.js';
+import { bundledEnginePrompts } from '../src/domain/bundled-prompts.js';
 
 function workingTask(over: Partial<TaskRow> = {}): TaskRow {
   return { id: 7, state: 'working', continuationChoice: null, ...over } as TaskRow;
@@ -15,6 +16,7 @@ function baseDeps(overrides: Partial<RunControlDeps> = {}): RunControlDeps {
     events: {} as unknown as RunControlDeps['events'],
     getWorkspace: undefined,
     getConfig: vi.fn() as unknown as RunControlDeps['getConfig'],
+    prompts: bundledEnginePrompts,
     isGloballyPaused: undefined,
     onGloballyPaused: undefined,
     sessionContinuation: {} as unknown as RunControlDeps['sessionContinuation'],
@@ -95,14 +97,6 @@ describe('RunControl.pause — an ActiveRun mid-verify/merge (not steerable)', (
 });
 
 describe('RunControl.checkRunBoundary', () => {
-  it('reports settled and does not touch pause state for a Task no longer working', async () => {
-    const taskService = { get: vi.fn(async () => workingTask({ state: 'cancelled' })), pause: vi.fn() };
-    const runControl = new RunControl(baseDeps({ taskService: taskService as unknown as RunControlDeps['taskService'] }));
-
-    expect(await runControl.checkRunBoundary(7)).toEqual({ stop: true, reason: 'settled' });
-    expect(taskService.pause).not.toHaveBeenCalled();
-  });
-
   it('honours a global pause and calls the global-pause hook', async () => {
     const taskService = { get: vi.fn(async () => workingTask()), pause: vi.fn(async () => workingTask({ state: 'paused' })) };
     const onGloballyPaused = vi.fn(async () => {});

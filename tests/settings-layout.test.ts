@@ -1,79 +1,53 @@
 // @vitest-environment jsdom
 import { act, createElement, useState } from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api } from '../web/src/api.js';
+import { PromptsFlowProvider } from '../web/src/components/prompt-library/PromptsFlow.js';
 import { Tabs } from '../web/src/components/Tabs.js';
+import { sectionsForTab, stepsForSurface } from '../web/src/components/settings-schema.js';
 import { SettingsForm } from '../web/src/components/SettingsForm.js';
-import { cleanup, makeConfig, mountComponent } from './component-smoke-harness.js';
+import { cleanup, makeConfig, makeWorkspace, mountComponent } from './component-smoke-harness.js';
 
-afterEach(cleanup);
-
-describe('settings layout (issue #554)', () => {
-  it('gives verification the full desktop settings grid', async () => {
-    const config = makeConfig();
-    const host = await mountComponent(
-      createElement(SettingsForm, {
-        title: 'Settings',
-        intro: 'Configure Harmonic.',
-        tabs: [{ id: 'verification', label: 'Verification' }],
-        tab: 'verification',
-        onTab: () => {},
-        ctx: {
-          surface: 'global',
-          config,
-          baseline: config,
-          setConfig: () => {},
-          errors: {},
-          harnessPermissionModes: {},
-          channels: { list: [], onToggleEvent: () => {}, onCreated: () => {}, onDeleted: () => {} },
-        },
-        dirty: false,
-        saving: false,
-        error: null,
-        onSave: () => {},
-        onDiscard: () => {},
-      }),
-    );
-
-    expect(host.querySelector('section')?.className).toContain('xl:col-span-2');
-  });
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await cleanup();
 });
-
 
 describe('settings prompts layout', () => {
-  it('renders the Prompts tab as one bare full-width panel organised by anatomy', async () => {
-    const config = makeConfig();
-    const host = await mountComponent(
-      createElement(SettingsForm, {
-        title: 'Settings',
-        intro: 'Configure Harmonic.',
-        tabs: [{ id: 'prompts', label: 'Prompts' }],
-        tab: 'prompts',
-        onTab: () => {},
-        ctx: {
-          surface: 'global',
-          config,
-          baseline: config,
-          setConfig: () => {},
-          errors: {},
-          harnessPermissionModes: {},
-          channels: { list: [], onToggleEvent: () => {}, onCreated: () => {}, onDeleted: () => {} },
-        },
-        dirty: false,
-        saving: false,
-        error: null,
-        onSave: () => {},
-        onDiscard: () => {},
-      }),
-    );
+  it('renders the Prompts settings as one library step with no step wizard', () => {
+    expect(sectionsForTab('global', 'prompts').map((s) => s.step)).toEqual(['library']);
+    expect(sectionsForTab('workspace', 'prompts').map((s) => s.step)).toEqual(['library', 'library']);
+    expect(stepsForSurface('global', 'prompts').map((s) => s.id)).toEqual(['library']);
+    expect(stepsForSurface('workspace', 'prompts').map((s) => s.id)).toEqual(['library']);
+  });
 
-    const panel = host.querySelector('[role="tabpanel"]');
-    expect(panel?.className).toContain('xl:grid-cols-2');
-    expect(panel?.className).not.toContain('xl:columns-2');
-    expect(panel?.querySelector('[role="tablist"][aria-label="Prompts the agent receives"]')).not.toBeNull();
-    expect(panel?.firstElementChild?.className).toContain('xl:col-span-2');
+  it('renders the list rail beside the editor panel with no step rail or step navigation', async () => {
+    vi.spyOn(api, 'prompts').mockResolvedValue({ prompts: [], total: 0 });
+    const config = makeConfig();
+    const ctx = { surface: 'global' as const, config, baseline: config, setConfig: () => {}, errors: {}, harnessPermissionModes: {}, channels: { list: [], onToggleEvent: () => {}, onCreated: () => {}, onDeleted: () => {} } };
+    const form = createElement(SettingsForm, {
+      title: 'Settings',
+      intro: '',
+      tabs: [{ id: 'prompts', label: 'Prompts' }],
+      tab: 'prompts',
+      onTab: () => {},
+      step: 'edit',
+      onStep: () => {},
+      ctx,
+      dirty: false,
+      saving: false,
+      error: null,
+      onSave: () => {},
+      onDiscard: () => {},
+    });
+    const host = await mountComponent(createElement(PromptsFlowProvider, { active: true }, form));
+    expect(host.querySelector('nav[aria-label="Changing what agents are told"]')).toBeNull();
+    expect(host.querySelector('nav[aria-label="Prompts"] input[type="search"]')).not.toBeNull();
+    expect(host.textContent).toContain('Include engine fragments');
+    expect(host.textContent).toContain('Pick a prompt from the list');
+    expect(host.textContent).not.toMatch(/Next:|← /);
   });
 });
-
 
 describe('settings tab keyboard navigation', () => {
   it('keeps one tab in the tab order and activates focused arrow and endpoint destinations', async () => {
@@ -100,5 +74,65 @@ describe('settings tab keyboard navigation', () => {
       expect(host.querySelector('[aria-selected="true"]')?.id).toBe(`settings-tab-${selected}`);
       expect(tabs.filter((tab) => tab.tabIndex === 0)).toHaveLength(1);
     }
+  });
+});
+
+
+describe('settings Execution tab without Ticket-side execution controls (ADR-0055)', () => {
+  const channels = { list: [], onToggleEvent: () => {}, onCreated: () => {}, onDeleted: () => {} };
+  const mountTab = async (surface: 'global' | 'workspace', tab: 'execution', step: string | null = null) => {
+    const config = makeConfig();
+    const workspace = makeWorkspace();
+    const ctx =
+      surface === 'global'
+        ? { surface: 'global' as const, config, baseline: config, setConfig: () => {}, errors: {}, harnessPermissionModes: {}, channels }
+        : {
+            surface: 'workspace' as const,
+            config,
+            workspace,
+            pristineWorkspace: workspace,
+            setWorkspace: () => {},
+            errors: {},
+            blockedByRunningTask: false,
+            onRequestDelete: () => {},
+          };
+    return mountComponent(
+      createElement(SettingsForm, {
+        title: 'Settings',
+        intro: 'Configure Harmonic.',
+        tabs: [{ id: tab, label: tab }],
+        tab,
+        onTab: () => {},
+        step,
+        onStep: () => {},
+        ctx,
+        dirty: false,
+        saving: false,
+        error: null,
+        onSave: () => {},
+        onDiscard: () => {},
+      }),
+    );
+  };
+
+  it.each(['global', 'workspace'] as const)('homes every Execution setting across Where and Limits on the %s surface', async (surface) => {
+    const where = await mountTab(surface, 'execution', 'where');
+    expect(where.textContent).toContain('Checkout isolation');
+    expect(where.querySelectorAll('input[type="radio"]')).toHaveLength(2);
+    await cleanup();
+    const limits = await mountTab(surface, 'execution', 'limits');
+    const text = limits.textContent ?? '';
+    for (const heading of ['Starting work', 'Bounding an Attempt', 'Agent sessions']) expect(text).toContain(heading);
+    for (const row of ['Auto-runner', 'Budget guardrail', 'Progress guardrail', 'Tool timeout', 'Merge-conflict turns', 'Session reuse', 'Agent Messages', 'maxAttempts']) {
+      expect(text, row).toContain(row);
+    }
+    expect(text).toContain(surface === 'global' ? 'Host ceiling' : 'Concurrency cap');
+    expect(text).toContain('set it in step 1.');
+    expect(text).toContain('per Attempt');
+    expect(text).not.toContain('Armed');
+    await cleanup();
+    const agent = await mountTab(surface, 'execution', 'agent');
+    expect(agent.textContent).not.toContain('Isolation mode');
+    expect(agent.textContent).not.toContain('Agent Messages');
   });
 });

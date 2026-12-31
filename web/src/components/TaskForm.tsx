@@ -9,7 +9,7 @@ import { inheritSource } from './inherit-field-model';
 import { LoadError } from './LoadError';
 import { btnGhost, btnPrimary, field, panelTitle, labelType, selectField } from '../ui';
 import { taskLabel } from '../id-format.js';
-import { providerLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import { useAsyncResource } from '../useAsyncResource';
 
 const label = `mb-1 block ${labelType} text-muted`;
@@ -49,12 +49,14 @@ export function TaskForm({
   const [ov, setOv] = useState<Overrides>(originalOv);
   const originalWorkingDir = task?.workingDir ?? workspace?.workingDir ?? '';
   const [workingDir, setWorkingDir] = useState(originalWorkingDir);
+  const [workflow, setWorkflow] = useState('');
+  const workflows = useAsyncResource(task ? null : () => api.workflows(), [task]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmClose, setConfirmClose] = useState(false);
 
   const dirty = prompt !== (full.data?.prompt ?? task?.prompt ?? '') ||
-    JSON.stringify(ov) !== JSON.stringify(originalOv) || workingDir !== originalWorkingDir;
+    JSON.stringify(ov) !== JSON.stringify(originalOv) || workingDir !== originalWorkingDir || workflow !== '';
   const requestClose = () => {
     if (busy) return;
     if (dirty) setConfirmClose(true);
@@ -66,7 +68,7 @@ export function TaskForm({
 
   const effHarness = ov.harness ?? workspace?.harness ?? config.defaults.harness;
   const inheritedModel = workspace?.model ?? config.harnesses[effHarness]?.defaultModel ?? '';
-  const models = (config.harnesses[effHarness]?.models ?? []).map((model) => model.id);
+  const models = config.harnesses[effHarness]?.models ?? [];
 
   const showWorkingDir = !!task || workspaceId === null;
 
@@ -82,6 +84,7 @@ export function TaskForm({
           prompt,
           ...pinned,
           ...(showWorkingDir ? { workingDir } : {}),
+          ...(workflow ? { workflow } : {}),
           ...(state ? { state } : {}),
           ...(workspaceId !== null ? { workspaceId } : {}),
         });
@@ -126,12 +129,13 @@ export function TaskForm({
               value={ov.harness}
               inherited={workspace?.harness ?? config.defaults.harness}
               inheritedFrom={inheritSource(workspace?.harness)}
+              format={harnessLabel}
               onChange={(harness) => set('harness', harness)}
             >
               {({ id, value, onChange }) => (
                 <select id={id} className={`${selectField} w-full`} value={value} onChange={(e) => onChange(e.target.value)}>
                   {Object.keys(config.harnesses).map((h) => (
-                    <option key={h} value={h}>{providerLabel(h)}</option>
+                    <option key={h} value={h}>{harnessLabel(h)}</option>
                   ))}
                 </select>
               )}
@@ -146,7 +150,7 @@ export function TaskForm({
               onChange={(model) => set('model', model)}
             >
               {({ id, value, onChange }) => (
-                <DiscoveryModelPicker id={id ?? 'task-model'} harness={effHarness ?? config.defaults.harness ?? ''} value={value ?? inheritedModel ?? ''} onChange={onChange} options={models} />
+                <DiscoveryModelPicker id={id ?? 'task-model'} harness={effHarness ?? config.defaults.harness ?? ''} value={value ?? inheritedModel ?? ''} onChange={onChange} catalog={models} />
               )}
             </InheritField>
 
@@ -214,6 +218,30 @@ export function TaskForm({
               )}
             </InheritField>
           </div>
+
+          {!task && (
+            <div className="mb-3">
+              <label className={label} htmlFor="task-execution-workflow">Task Execution Workflow</label>
+              <select
+                id="task-execution-workflow"
+                className={`${selectField} w-full`}
+                value={workflow}
+                onChange={(e) => setWorkflow(e.target.value)}
+              >
+                <option value="">None — today's behaviour</option>
+                {(workflows.data?.workflows ?? []).map((w) => (
+                  <option key={w.name} value={w.name}>{w.name}</option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {task?.issueWorkflow && (
+            <div className="mb-3">
+              <span className={label}>Issue Workflow</span>
+              <p className="font-data">{task.issueWorkflow}</p>
+            </div>
+          )}
 
           {showWorkingDir && (
             <div className="mb-4">

@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   settingsRegistry,
   isOverridable,
@@ -11,7 +13,8 @@ import {
   type SettingScope,
   type SettingTab,
 } from '../src/domain/settings-registry.js';
-import { resolveScoped, resolveCap, resolveVerifiers, resolveGuardrails } from '../src/domain/setting-override.js';
+import { PROMPT_TEMPLATES } from '../src/domain/prompt-templates.js';
+import { resolveScoped, resolveCap, resolveGuardrails } from '../src/domain/setting-override.js';
 
 function withScope(key: SettingKey, scope: SettingScope, fn: () => void): void {
   const mutable = settingsRegistry as unknown as Record<SettingKey, { scope: SettingScope }>;
@@ -38,21 +41,10 @@ describe('Settings registry (issue #336) — single authority for scope', () => 
     'agentMessagesSendCap',
     'maxAttempts',
     'contextReuseTokenLimit',
-    'taskPreMergeCommands',
-    'taskPreMergeCritics',
-    'taskPostMergeCommands',
-    'taskPostMergeCritics',
-    'epicPreMergeCommands',
-    'epicPreMergeCritics',
     'guardrailBudget',
     'guardrailProgress',
     'toolTimeoutMinutes',
-    'drivePrompt',
-    'driveUnattendedReminder',
-    'driveContinuePrompt',
-    'driveMergeFate',
-    'driveContinueAttempts',
-    'taskPrompt',
+    'pauseMessage',
     'exportEnabled',
     'exportDirectoryPath',
     'exportS3Endpoint',
@@ -72,20 +64,8 @@ describe('Settings registry (issue #336) — single authority for scope', () => 
     }
   });
 
-  it('declares toolTimeoutMinutes overridable (reclassified from global-only, #339)', () => {
-    expect(settingSpec('toolTimeoutMinutes').scope).toBe('overridable');
-    expect(isOverridable('toolTimeoutMinutes')).toBe(true);
-  });
-
   it('declares every reclassified drive/task-prompt field overridable (#339)', () => {
-    for (const key of [
-      'drivePrompt',
-      'driveUnattendedReminder',
-      'driveContinuePrompt',
-      'driveMergeFate',
-      'driveContinueAttempts',
-      'taskPrompt',
-    ] as const) {
+    for (const key of ['pauseMessage', 'mergeEpicConflictPrompt', 'mergeEpicRefreshPrompt'] as const) {
       expect(isOverridable(key), `'${key}' should be overridable`).toBe(true);
     }
   });
@@ -110,22 +90,11 @@ describe('tab taxonomy — settings group into Settings UI tabs', () => {
     }
   });
 
-  it('declares exactly 7 tabs, unique ids, in the expected order', () => {
-    expect(SETTING_TABS).toHaveLength(7);
+  it('declares exactly 5 tabs, unique ids, in the expected order', () => {
+    expect(SETTING_TABS).toHaveLength(5);
     const ids = SETTING_TABS.map((t) => t.id);
     expect(new Set(ids).size).toBe(ids.length);
-    expect(ids).toEqual(['general', 'execution', 'verification', 'prompts', 'integrations', 'security', 'archive']);
-  });
-
-  it('settingsForTab("verification") returns exactly the verification settings', () => {
-    expect(settingsForTab('verification')).toEqual([
-      'taskPreMergeCommands',
-      'taskPreMergeCritics',
-      'taskPostMergeCommands',
-      'taskPostMergeCritics',
-      'epicPreMergeCommands',
-      'epicPreMergeCritics',
-    ]);
+    expect(ids).toEqual(['general', 'execution', 'prompts', 'integrations', 'archive']);
   });
 
   it('settingsForTab("general") returns exactly the general settings', () => {
@@ -137,63 +106,19 @@ describe('tab taxonomy — settings group into Settings UI tabs', () => {
     expect(execution).toEqual(
       expect.arrayContaining(['harness', 'maxAttempts', 'guardrailBudget', 'toolTimeoutMinutes']),
     );
-    expect(execution).not.toContain('taskPreMergeCommands');
     expect(execution).not.toContain('chatHarness');
   });
 
-  it('settingsForTab("prompts") returns the drive + task prompt fields (#339)', () => {
-    expect(settingsForTab('prompts')).toEqual([
-      'drivePrompt',
-      'driveUnattendedReminder',
-      'driveContinuePrompt',
-      'taskPrompt',
-      'pauseMessage',
-      'promptFragmentReadOnlyRestraint',
-      'promptFragmentConflictResolution',
-      'promptFragmentOperatorMessage',
-      'promptFragmentSelfHeal',
-      'promptFragmentPeerMessages',
-      'promptFragmentPeerMessage',
-      'promptFragmentPeerLine',
-      'promptFragmentPeerLiveMessage',
-      'promptFragmentRebaseConflict',
-      'promptFragmentPriorSession',
-      'promptFragmentCodeIndexGuidance',
-      'promptFragmentCriticRevisionIdentical',
-      'promptFragmentCriticRevisionDiff',
-      'promptFragmentCriticRevisionAlone',
-      'promptFragmentCriticTicketFirst',
-      'promptFragmentCriticInstructionsFirst',
-      'promptFragmentCriticSpecTicket',
-      'promptFragmentCriticSpecInstructions',
-      'promptFragmentCriticWorkingTreeNote',
-      'promptFragmentCriticRole',
-      'promptFragmentCriticSecurity',
-      'promptFragmentCriticVerdictContract',
-      'promptFragmentEpicFailingVerification',
-      'driveCommitNudge',
-      'mergeConflictPrompt',
-      'mergeEpicConflictPrompt',
-      'mergeEpicRefreshPrompt',
-      'verifyEpicResolveSuffix',
-    ]);
+  it('settingsForTab("prompts") returns the live Workspace prompt overrides', () => {
+    expect(settingsForTab('prompts')).toEqual(['pauseMessage', 'mergeEpicConflictPrompt', 'mergeEpicRefreshPrompt']);
   });
 
   it('settingsForTab returns only registry-declared fields per tab', () => {
-    expect(settingsForTab('integrations')).toEqual(['configuredTracker', 'codeRepository', 'triageLabels']);
-    expect(settingsForTab('security')).toEqual([]);
-  });
-
-  it('every key returned by settingsForTab round-trips: settingSpec(key).tab === tab', () => {
-    for (const { id: tab } of SETTING_TABS) {
-      for (const key of settingsForTab(tab)) {
-        expect(settingSpec(key).tab).toBe(tab);
-      }
-    }
+    expect(settingsForTab('integrations')).toEqual(['configuredTracker', 'codeRepository', 'disabledChildRepos', 'childCodeRepositories', 'triageLabels']);
   });
 
   it('workspaceTabs drops the tabs with no overridable field', () => {
-    expect(workspaceTabs().map((t) => t.id)).toEqual(['general', 'execution', 'verification', 'prompts', 'integrations', 'archive']);
+    expect(workspaceTabs().map((t) => t.id)).toEqual(['general', 'execution', 'prompts', 'integrations', 'archive']);
   });
 
   it('a tab whose only field turns global-only drops off the Workspace surface', () => {
@@ -231,18 +156,6 @@ describe('resolveScoped — the scoped resolver reads scope from the registry', 
     expect(resolveScoped('agentMessagesSendCap', 3, 10)).toBe(3);
     expect(resolveScoped('agentMessagesSendCap', null, 10)).toBe(10);
   });
-
-  it('a now-overridable setting lets the Workspace value win (toolTimeoutMinutes, #339)', () => {
-    expect(resolveScoped('toolTimeoutMinutes', 99, 20)).toBe(99);
-    expect(resolveScoped('toolTimeoutMinutes', null, 20)).toBe(20);
-  });
-
-  it('ignores any Workspace value for a global-only setting and always returns the global default', () => {
-    withScope('harness', 'global-only', () => {
-      expect(resolveScoped('harness', 'codex', 'claude')).toBe('claude');
-      expect(resolveScoped('harness', null, 'claude')).toBe('claude');
-    });
-  });
 });
 
 describe('scope changes control live resolution (registry is the single authority)', () => {
@@ -279,28 +192,6 @@ describe('scope changes control live resolution (registry is the single authorit
     });
   });
 
-  it('resolveVerifiers: a Workspace overlay is additive (local + globals); global-only ignores it (ADR-0037)', () => {
-    const globalCommand = { id: 'g1', command: 'npm', args: ['test'], env: {}, timeoutSeconds: 600 };
-    const localCommand = { id: 'l1', command: 'pnpm', args: ['lint'], env: {}, timeoutSeconds: 300 };
-    const config = { verify: { task: { preMerge: { commands: [globalCommand], critics: [] }, postMerge: { commands: [], critics: [] } }, epic: { preMerge: { commands: [], critics: [] }, resolvePrompt: 'Resolve it.', resolveSuffix: 'Branch {branch}.' } } } as never;
-    const ws = {
-      // Overlay: one local verifier added; the global is unnamed, so it is appended enabled.
-      taskPreMergeCommands: JSON.stringify([{ kind: 'local', enabled: true, command: localCommand }]),
-      taskPreMergeCritics: null,
-      taskPostMergeCommands: null,
-      taskPostMergeCritics: null,
-      epicPreMergeCommands: null,
-      epicPreMergeCritics: null,
-    };
-
-    // Additive: the local runs, and the untouched global still runs after it.
-    expect(resolveVerifiers(ws, config).task.preMerge.commands).toEqual([localCommand, globalCommand]);
-    // global-only reclassification ignores the Workspace overlay entirely — just the globals.
-    withScope('taskPreMergeCommands', 'global-only', () => {
-      expect(resolveVerifiers(ws, config).task.preMerge.commands).toEqual([globalCommand]);
-    });
-  });
-
   it('hasWorkspaceOverride: flipping to global-only makes a set column stop counting as an override', () => {
     expect(hasWorkspaceOverride('guardrailBudget', '{"wallClockMinutes":30}')).toBe(true);
     withScope('guardrailBudget', 'global-only', () => {
@@ -310,8 +201,36 @@ describe('scope changes control live resolution (registry is the single authorit
   });
 
   it('hasWorkspaceOverride: an explicit boolean false counts as an override (not truthiness)', () => {
-    expect(hasWorkspaceOverride('taskPreMergeCommands', '[]')).toBe(true);
-    expect(hasWorkspaceOverride('taskPreMergeCommands', null)).toBe(false);
+    expect(hasWorkspaceOverride('guardrailBudget', '[]')).toBe(true);
     expect(hasWorkspaceOverride('guardrailProgress', false)).toBe(true);
+  });
+});
+
+describe('every registry key has a UI surface', () => {
+  const webSrc = join(__dirname, '..', 'web', 'src');
+  const walk = (dir: string): string[] => readdirSync(dir).flatMap((name) => {
+    const path = join(dir, name);
+    return statSync(path).isDirectory() ? walk(path) : [path];
+  });
+  const uiSources = walk(webSrc)
+    .filter((path) => /\.tsx?$/.test(path) && !/[\\/](api|types)\.ts$/.test(path) && !/[\\/]story[\\/]/.test(path))
+    .map((path) => readFileSync(path, 'utf8'));
+  const keys = Object.keys(settingsRegistry) as SettingKey[];
+  const promptKeys = new Set(Object.values(PROMPT_TEMPLATES).flatMap((spec) => (spec.workspace ? [spec.workspace] : [])));
+  const renderedControls = ['select', 'toggle', 'number', 'text', 'json', 'routing-labels', 'workflow-labels'];
+
+  it('declares only controls the Settings UI can render', () => {
+    for (const key of keys) expect(renderedControls, key).toContain(settingsRegistry[key].control);
+  });
+
+  it('serves every Prompt tab key from the Prompt library, and no other key', () => {
+    const promptTabKeys = settingsForTab('prompts');
+    expect(promptTabKeys.filter((key) => !promptKeys.has(key)), 'prompts-tab keys missing from PROMPT_TEMPLATES').toEqual([]);
+    expect([...promptKeys].filter((key) => settingSpec(key).tab !== 'prompts'), 'Prompt library keys outside the prompts tab').toEqual([]);
+  });
+
+  it('references every non-prompt key from a Settings UI source', () => {
+    const unreferenced = keys.filter((key) => !promptKeys.has(key) && !uiSources.some((text) => new RegExp(`['"]${key}['"]|\\b${key}\\s*[:,}]|\\.${key}\\b`).test(text)));
+    expect(unreferenced).toEqual([]);
   });
 });

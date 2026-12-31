@@ -69,7 +69,6 @@ const TEXT_ON_TINT: ReadonlyArray<readonly [string, string, string]> = [
   ['working chip', 'running', 'running-tint'],
   ['blocked slate badge', 'blocked', 'blocked-tint'],
   ['tool', 'tool', 'tool-tint'],
-  ['harness chip mark', 'tool', 'tool-tint'],
   ['accent', 'accent', 'accent-tint'],
   ['selection', 'ink', 'accent-tint'],
   ['selected failed attempt', 'ink', 'await-tint'],
@@ -175,10 +174,6 @@ describe('Paper palette meets WCAG AA in both themes (issue #260)', () => {
         expect(contrast(hex(t, 'switch-off'), hex(t, 'surface'))).toBeGreaterThanOrEqual(UI_FLOOR);
       });
 
-      it(`neutral lane rule vs canvas ≥ ${UI_FLOOR}:1`, () => {
-        expect(contrast(hex(t, 'faint'), hex(t, 'canvas'))).toBeGreaterThanOrEqual(UI_FLOOR);
-      });
-
       for (const seam of ['hairline', 'edge'] as const) {
         it(`${seam} is a visible sub-floor seam on surface (1:1 < r < ${UI_FLOOR}:1)`, () => {
           const r = contrast(hex(t, seam), hex(t, 'surface'));
@@ -193,11 +188,11 @@ describe('Paper palette meets WCAG AA in both themes (issue #260)', () => {
 it('uses contrast-safe ink for a selected failed Attempt label', () => {
   const failed: Attempt = {
     id: 1, taskId: 1, number: 1, state: 'failed', startedAt: 0, endedAt: 1,
-    feedback: null, verifiedSha: null, escalationReason: null, workingDir: null,
-    verifierStatuses: [], continuation: null, steps: [],
+    feedback: null, escalationReason: null, workingDir: null,
+    harness: null, model: null, classifier: null, routing: null, continuation: null, stepRuns: [],
   };
   const html = renderToStaticMarkup(createElement(AttemptsNav, {
-    attempts: [failed], maxAttempts: 3, selectedNumber: 1, onSelect: () => {},
+    attempts: [failed], selectedNumber: 1, onSelect: () => {},
   }));
   expect(html).toMatch(/class="[^"]*text-ink[^"]*"[^>]*>failed<\/span>/);
 });

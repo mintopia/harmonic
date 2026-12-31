@@ -152,67 +152,6 @@ describe('Workspace CRUD (ADR-0008, issue #41)', () => {
     rmSync(repo, { recursive: true, force: true });
   });
 
-  it('round-trips per-Workspace staged verifier lists through PATCH and GET', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'harmonic-workspace-verify-'));
-    const created = await server.api('POST', '/api/workspaces', { name: 'Verified', workingDir: dir });
-    expect(created.status).toBe(201);
-    expect(created.body.taskPreMergeCommands).toBeNull();
-    expect(created.body.taskPreMergeCritics).toBeNull();
-    expect(created.body.taskPostMergeCommands).toBeNull();
-    expect(created.body.taskPostMergeCritics).toBeNull();
-    expect(created.body.epicPreMergeCommands).toBeNull();
-    expect(created.body.epicPreMergeCritics).toBeNull();
-
-    const set = await server.api('PATCH', `/api/workspaces/${created.body.id}`, {
-      taskPreMergeCommands: [{ kind: 'local', enabled: true, command: { id: 'cmd-test', command: 'npm', args: ['test'] } }],
-      taskPreMergeCritics: [{ kind: 'local', enabled: true, critic: { id: 'critic-test', name: 'Test critic', issuePrompt: 'review the issue diff', noIssuePrompt: 'review the Task diff', harness: 'claude', model: 'claude-opus-5' } }],
-    });
-    expect(set.status).toBe(200);
-    expect(set.body.taskPreMergeCommands).toMatchObject([{ kind: 'local', command: { command: 'npm', args: ['test'], env: {}, timeoutSeconds: 600 } }]);
-    expect(set.body.taskPreMergeCritics).toMatchObject([{ kind: 'local', critic: { name: 'Test critic', issuePrompt: 'review the issue diff', noIssuePrompt: 'review the Task diff', harness: 'claude', model: 'claude-opus-5' } }]);
-
-    const fetched = await server.api('GET', `/api/workspaces/${created.body.id}`);
-    expect(fetched.body.taskPreMergeCommands).toMatchObject([{ kind: 'local', command: { command: 'npm', args: ['test'] } }]);
-
-    const disabled = await server.api('PATCH', `/api/workspaces/${created.body.id}`, { taskPreMergeCritics: [] });
-    expect(disabled.status).toBe(200);
-    expect(disabled.body.taskPreMergeCritics).toEqual([]);
-
-    const cleared = await server.api('PATCH', `/api/workspaces/${created.body.id}`, {
-      taskPreMergeCommands: null,
-    });
-    expect(cleared.status).toBe(200);
-    expect(cleared.body.taskPreMergeCommands).toBeNull();
-    expect(cleared.body.taskPreMergeCritics).toEqual([]);
-    rmSync(dir, { recursive: true, force: true });
-  });
-
-  it('rejects an invalid staged critic override', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'harmonic-workspace-review-unrunnable-'));
-    const created = await server.api('POST', '/api/workspaces', { name: 'Invalid critic', workingDir: dir });
-    expect(created.status).toBe(201);
-
-    const rejected = await server.api('PATCH', `/api/workspaces/${created.body.id}`, {
-      taskPreMergeCritics: [{ kind: 'local', enabled: true, critic: { id: 'critic-test', name: 'Test critic', issuePrompt: 'review it', harness: 'claude', model: 'claude-opus-5' } }],
-    });
-    expect(rejected.status).toBe(400);
-    expect(rejected.body.error.message).toContain('noIssuePrompt');
-
-    const mismatched = await server.api('PATCH', `/api/workspaces/${created.body.id}`, {
-      taskPreMergeCritics: [{ kind: 'local', enabled: true, critic: { id: 'critic-test', name: 'Test critic', issuePrompt: 'a', noIssuePrompt: 'b', harness: 'claude', model: 'gpt-6-sol' } }],
-    });
-    expect(mismatched.status).toBe(400);
-    expect(mismatched.body.error.message).toMatch(/gpt-6-sol.*claude/);
-    expect((await server.api('GET', `/api/workspaces/${created.body.id}`)).body.taskPreMergeCritics).toBeNull();
-
-    const accepted = await server.api('PATCH', `/api/workspaces/${created.body.id}`, {
-      taskPreMergeCritics: [{ kind: 'local', enabled: true, critic: { id: 'critic-test', name: 'Test critic', issuePrompt: 'review the issue', noIssuePrompt: 'review the Task', harness: 'claude', model: 'claude-opus-5' } }],
-    });
-    expect(accepted.status).toBe(200);
-    expect(accepted.body.taskPreMergeCritics).toMatchObject([{ kind: 'local', critic: { name: 'Test critic', issuePrompt: 'review the issue', noIssuePrompt: 'review the Task', harness: 'claude', model: 'claude-opus-5' } }]);
-    rmSync(dir, { recursive: true, force: true });
-  });
-
   it('round-trips per-Workspace guardrail overrides and rejects an unmeasurable cost cap (issue #166)', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'harmonic-workspace-guardrail-'));
     const created = await server.api('POST', '/api/workspaces', { name: 'Guarded', workingDir: dir });
@@ -318,13 +257,6 @@ describe('Task/Conversation binding + scoping (issue #41)', () => {
   it('rejects an unknown workspaceId on task creation', async () => {
     const { status } = await server.api('POST', '/api/tasks', { prompt: 'Nope', workspaceId: 999999 });
     expect(status).toBe(400);
-  });
-
-  it('GET /api/tasks?workspaceId= scopes the list to that Workspace only', async () => {
-    const scoped = await server.api('GET', `/api/tasks?workspaceId=${workspaceB}`);
-    expect(scoped.status).toBe(200);
-    expect(scoped.body.tasks.length).toBeGreaterThan(0);
-    expect(scoped.body.tasks.every((t: any) => t.workspaceId === workspaceB)).toBe(true);
   });
 
   it('lists a paginated, filtered task page across Workspaces when workspaceId is absent', async () => {

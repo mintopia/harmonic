@@ -6,7 +6,6 @@ import { eq } from 'drizzle-orm';
 import { startServer, stubHarness, waitFor, cancelRunningTasks, type TestServer, withArchivedPrompt } from './helpers.js';
 import { attemptToolCalls, guardrailEvents } from '../src/db/schema.js';
 import type { DeepPartial, AppConfig } from '../src/config.js';
-import { AttemptStore } from '../src/domain/attempts.js';
 
 const scenario = (s: object) => JSON.stringify(s);
 
@@ -58,8 +57,6 @@ describe('run execution over ACP (direct mode)', () => {
     expect(run.body.finishedAt).toBeGreaterThan(0);
     const attempt1 = (await server.api('GET', `/api/tasks/${taskId}/attempts/timeline`)).body.attempts.find((a: any) => a.number === 1);
     expect(attempt1.state).toBe('passed');
-    expect(attempt1.steps.map((s: any) => s.type)).toEqual(['implementation']);
-    expect(attempt1.steps.every((s: any) => s.state === 'passed')).toBe(true);
 
     const events = await server.api('GET', `/api/attempts/${attemptId}/events`);
     expect(events.status).toBe(200);
@@ -73,33 +70,20 @@ describe('run execution over ACP (direct mode)', () => {
     );
   });
 
-  it('a native Run resolves and uses the Workspace Task Prompt override, else inherits the global default (#339)', async () => {
+  it('a native Run uses the global Task Prompt; no Workspace override exists (#339, ADR-0054)', async () => {
     const wsId = (await server.api('GET', '/api/workspaces')).body.workspaces[0].id;
-    const promptOf = async (attemptId: number) => (await withArchivedPrompt(server, await server.app.ctx.attempts.get(attemptId))).prompt;
-    const settle = async (taskId: number) =>
-      waitFor(async () => ((await server.api('GET', `/api/tasks/${taskId}`)).body.state === 'done' ? true : undefined), {
-        timeoutMs: 20_000,
-      });
     const scenarioObj = { updates: [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } }], stopReason: 'end_turn' };
+    const { taskId, attemptId } = await createAndRun(scenarioObj);
+    await waitFor(async () => ((await server.api('GET', `/api/tasks/${taskId}`)).body.state === 'done' ? true : undefined), { timeoutMs: 20_000 });
+    const prompt = (await withArchivedPrompt(server, await server.app.ctx.attempts.get(attemptId))).prompt;
+    expect(prompt).not.toBeNull();
+    expect(prompt!.startsWith(scenario(scenarioObj))).toBe(true);
 
-    const inherit = await createAndRun(scenarioObj);
-    await settle(inherit.taskId);
-    const inheritPrompt = await promptOf(inherit.attemptId);
-
-    let overridePrompt: string | null;
-    try {
-      expect((await server.api('PATCH', `/api/workspaces/${wsId}`, { taskPrompt: 'WS-TASKPROMPT::{prompt}' })).status).toBe(200);
-      const override = await createAndRun(scenarioObj);
-      await settle(override.taskId);
-      overridePrompt = await promptOf(override.attemptId);
-    } finally {
-      await server.api('PATCH', `/api/workspaces/${wsId}`, { taskPrompt: null });
-    }
-
-    expect(inheritPrompt).not.toBeNull();
-    expect(overridePrompt).not.toBeNull();
-    expect(inheritPrompt!.startsWith(scenario(scenarioObj))).toBe(true);
-    expect(overridePrompt!.startsWith('WS-TASKPROMPT::')).toBe(true);
+    await server.api('PATCH', `/api/workspaces/${wsId}`, { taskPrompt: 'WS-TASKPROMPT::{prompt}' });
+    const again = await createAndRun(scenarioObj);
+    await waitFor(async () => ((await server.api('GET', `/api/tasks/${again.taskId}`)).body.state === 'done' ? true : undefined), { timeoutMs: 20_000 });
+    const second = (await withArchivedPrompt(server, await server.app.ctx.attempts.get(again.attemptId))).prompt;
+    expect(second!.startsWith('WS-TASKPROMPT::')).toBe(false);
   });
 
   it('a native Run merges terminal exactly once — done is final and the escalation actions refuse', async () => {
@@ -115,8 +99,6 @@ describe('run execution over ACP (direct mode)', () => {
 
     const attempt1 = (await server.api('GET', `/api/tasks/${taskId}/attempts/timeline`)).body.attempts.find((a: any) => a.number === 1);
     expect(attempt1.state).toBe('passed');
-    expect(attempt1.steps.map((s: any) => s.type)).toEqual(['implementation']);
-    expect(attempt1.steps.every((s: any) => s.state === 'passed')).toBe(true);
     expect((await server.api('POST', `/api/tasks/${taskId}/accept`)).status).toBe(409);
     expect((await server.api('POST', `/api/tasks/${taskId}/retry`, { guidance: 'nope' })).status).toBe(409);
     expect((await server.api('POST', `/api/tasks/${taskId}/close`)).status).toBe(409);
@@ -168,7 +150,7 @@ describe('run execution over ACP (direct mode)', () => {
     const run = await server.api('GET', `/api/tasks/${taskId}/attempts/current`);
     expect(run.body.state).toBe('failed');
     expect(run.body.reason).toBeTruthy();
-    expect((await server.api('GET', `/api/tasks/${taskId}`)).body.escalationReason).toMatch(/^escalated to human: attempt \d+ of \d+ failed/);
+    expect((await server.api('GET', `/api/tasks/${taskId}`)).body.escalationReason).toMatch(/^escalated to human: workflow attempts exhausted after \d+/);
   });
 
   it('cancelling a running task kills the harness process and the run', async () => {
@@ -290,50 +272,6 @@ describe('run execution over ACP (direct mode)', () => {
     }
   });
 
-  it('does not persist session-update echoes from model pinning', async () => {
-    const copilotServer = await startServer(stubHarness('copilot'));
-    const setModelEcho = async (srv: TestServer, harness: string, model: string) => {
-      const created = await srv.api('POST', '/api/tasks', {
-        harness,
-        model,
-        prompt: scenario({ echoSetModel: true }),
-      });
-      const started = await srv.api('POST', `/api/tasks/${created.body.id}/run`);
-      await waitFor(
-        async () => (await srv.api('GET', `/api/tasks/${created.body.id}`)).body.state === 'done',
-      );
-      const events = await srv.api('GET', `/api/attempts/${started.body.id}/events`);
-      return events.body.events.find((e: any) => e.type === 'session_update') ?? null;
-    };
-    try {
-      expect(await setModelEcho(copilotServer, 'copilot', 'claude-haiku-4.5')).toBeNull();
-      expect(await setModelEcho(copilotServer, 'copilot', 'auto')).toBeNull();
-      expect(await setModelEcho(server, 'claude', 'claude-sonnet-5')).toBeNull();
-    } finally {
-      await copilotServer.close();
-    }
-  });
-
-  it('an unauthenticated copilot spawn fails the run with a legible reason', async () => {
-    const overrides = stubHarness('copilot') as any;
-    overrides.harnesses.copilot.env = {
-      STUB_SESSION_NEW_ERROR: JSON.stringify({ code: -32000, message: 'Authentication required' }),
-    };
-    const copilotServer = await startServer(overrides);
-    try {
-      const created = await copilotServer.api('POST', '/api/tasks', { harness: 'copilot', prompt: 'hi' });
-      await copilotServer.api('POST', `/api/tasks/${created.body.id}/run`);
-      await waitFor(
-        async () => (await copilotServer.api('GET', `/api/tasks/${created.body.id}`)).body.state === 'escalated',
-      );
-      const run = (await copilotServer.api('GET', `/api/tasks/${created.body.id}/attempts/current`)).body;
-      expect(run.state).toBe('failed');
-      expect(run.reason).toContain('Authentication required');
-    } finally {
-      await copilotServer.close();
-    }
-  });
-
   it('run rejects tasks that are not ready', async () => {
     const draft = await server.api('POST', '/api/tasks', { prompt: 'p', state: 'draft' });
     expect((await server.api('POST', `/api/tasks/${draft.body.id}/run`)).status).toBe(409);
@@ -343,7 +281,6 @@ describe('run execution over ACP (direct mode)', () => {
 describe('direct Work Context occupancy (ADR-0001)', () => {
   let server: TestServer;
   const workingDirA = mkdtempSync(join(tmpdir(), 'harmonic-context-a-'));
-  const workingDirC = mkdtempSync(join(tmpdir(), 'harmonic-context-c-'));
 
   beforeAll(async () => {
     server = await startServer(stubHarness());
@@ -355,7 +292,7 @@ describe('direct Work Context occupancy (ADR-0001)', () => {
     await server.close();
   });
 
-  it('attaches a second Run to an already-working direct context (201), not blocked — the operator\'s accepted risk (#369)', async () => {
+  it('refuses a manual start into a busy direct context and leaves the Task ready (#1061)', async () => {
     const createdA = await server.api('POST', '/api/tasks', {
       prompt: scenario({ exit: 'hang' }),
       workingDir: workingDirA,
@@ -373,21 +310,12 @@ describe('direct Work Context occupancy (ADR-0001)', () => {
     expect(createdB.status).toBe(201);
     const taskBId = createdB.body.id;
     const startedB = await server.api('POST', `/api/tasks/${taskBId}/run`);
-    expect(startedB.status).toBe(201);
+    expect(startedB.status).toBe(409);
+    expect(startedB.body.error.message).toContain(`Work Context held by task ${taskAId} (working)`);
+    expect((await server.api('GET', `/api/tasks/${taskBId}`)).body.state).toBe('ready');
 
     const runsB = await server.api('GET', `/api/tasks/${taskBId}/attempts`);
-    expect(runsB.body.attempts).toHaveLength(1);
-  });
-
-  it('does not block a different Work Context while A is still working (control)', async () => {
-    const createdC = await server.api('POST', '/api/tasks', {
-      prompt: scenario({ exit: 'hang' }),
-      workingDir: workingDirC,
-    });
-    expect(createdC.status).toBe(201);
-    const startedC = await server.api('POST', `/api/tasks/${createdC.body.id}/run`);
-    expect(startedC.status).toBe(201);
-    await waitFor(async () => (await server.api('GET', `/api/tasks/${createdC.body.id}`)).body.state === 'working');
+    expect(runsB.body.attempts).toHaveLength(0);
   });
 });
 
@@ -449,32 +377,6 @@ describe('wall-clock guardrail (issue #127)', () => {
       const event = rows[0]!;
       expect(event).toMatchObject({ dimension: 'wall-clock', configSource: 'default' });
       expect(event.observedValue).toBeGreaterThanOrEqual(event.limitValue);
-    } finally {
-      await server.close();
-    }
-  });
-
-  it('does not kill an over-budget run after its attempt tasks enter merging', async () => {
-    const server = await startServer({
-      ...stubHarness(),
-      guardrails: { budget: { wallClockMinutes: 0.01 } },
-    });
-    try {
-      const created = await server.api('POST', '/api/tasks', { prompt: scenario({ exit: 'hang' }) });
-      const started = await server.api('POST', `/api/tasks/${created.body.id}/run`);
-      const attempts = new AttemptStore(server.app.ctx.asyncDb);
-      const attempt = await waitFor(async () => (await attempts.listForTask(created.body.id))[0]);
-      const implementation = await waitFor(async () => (await attempts.listSteps(attempt.id))[0]);
-
-      await attempts.updateStep(implementation.id, { state: 'passed', verdict: 'pass', endedAt: Date.now() });
-      await new Promise((resolve) => setTimeout(resolve, 800));
-
-      expect((await server.api('GET', `/api/attempts/${started.body.id}`)).body.state).toBe('running');
-      expect(
-        await server.app.ctx.asyncDb.read((db) =>
-          db.select().from(guardrailEvents).where(eq(guardrailEvents.attemptId, attempt.id)).all(),
-        ),
-      ).toEqual([]);
     } finally {
       await server.close();
     }

@@ -18,6 +18,7 @@ export class TurnState {
   sessionRowId: number | undefined;
   toolCallFlushTimer: ReturnType<typeof setInterval> | undefined;
   archive: StepArchiveWriter | undefined;
+  output = '';
 
   constructor(
     readonly attemptAtStart: AttemptRow,
@@ -49,6 +50,7 @@ export class TurnListeners {
       state: TurnState;
       autoDriven: boolean;
       events: RunnerEvents;
+      stepRunId?: number | undefined;
       record: (type: 'permission_request' | 'lifecycle', payload: unknown) => void;
       nextProgressSequence: () => number;
       outstandingAction: (event: ProgressEvent) => void;
@@ -73,12 +75,17 @@ export class TurnListeners {
     const runtime = this.runtime;
     const { task, run, state } = this.input;
     state.archive?.appendUpdate(update);
+    if (update.sessionUpdate === 'agent_message_chunk') {
+      const content = update.content as { type?: string; text?: unknown } | undefined;
+      if (content?.type === 'text' && typeof content.text === 'string') state.output += content.text;
+    }
     const seq = this.input.nextProgressSequence();
     this.input.events.onAttemptLogEvent?.({
       id: LIVE_RUN_LOG_EVENT_ID_OFFSET + seq,
       attemptId: run.id,
       seq,
       ts: Date.now(),
+      ...(this.input.stepRunId !== undefined ? { stepRunId: this.input.stepRunId } : {}),
       type: 'session_update',
       payload: update,
     });
@@ -104,7 +111,7 @@ export class TurnListeners {
     const request = parsePermissionRequest(params);
     if (!request) {
       logger.warn('acp: rejected malformed permission request', { attemptId: this.input.run.id });
-      return { outcome: 'cancelled' };
+      return { outcome: { outcome: 'cancelled' } };
     }
     const options = request.options;
     const grant = () => {

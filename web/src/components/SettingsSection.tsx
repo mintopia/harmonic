@@ -1,23 +1,42 @@
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { card, field, labelType } from '../ui';
-import { PROMPT_FRAGMENTS, PROMPT_FRAGMENT_NAMES, promptFragmentOverrideKey } from '../../../src/domain/prompt-fragments.js';
 import type { LabeledPreview, Placeholder } from '../prompt-preview-model';
 
 export function SettingsSection({
+  id,
   title,
+  titleChip,
+  ordinal,
+  leading = false,
   description,
   className,
+  action,
   children,
 }: {
+  id?: string;
   title: string;
+  titleChip?: ReactNode;
+  ordinal?: string | undefined;
+  leading?: boolean;
   description: string;
   className?: string;
+  action?: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <section className={`${card} p-5${className ? ` ${className}` : ''}`}>
-      <h2 className="text-title font-semibold">{title}</h2>
-      <p className="mb-4 mt-0.5 text-muted">{description}</p>
+    <section id={id} className={`${card} p-5${className ? ` ${className}` : ''}`}>
+      <div className={`flex items-start gap-4 ${leading ? '' : 'justify-between'}`}>
+        {leading && action && <div className="mt-1 shrink-0">{action}</div>}
+        <div>
+          <h2 className="text-title font-semibold">
+            {ordinal && <span className="text-muted">{ordinal} · </span>}
+            {title}
+            {titleChip && <> {titleChip}</>}
+          </h2>
+          {description ? <p className="mb-4 mt-0.5 text-muted">{description}</p> : <div className="mb-2" />}
+        </div>
+        {!leading && action && <div className="mt-1 shrink-0">{action}</div>}
+      </div>
       {children}
     </section>
   );
@@ -228,7 +247,6 @@ const FIELD_SEGMENT_LABELS: Record<string, string> = {
   issuePrompt: 'Issue prompt',
   noIssuePrompt: 'No-issue prompt',
   maxConcurrentAttempts: 'Concurrency cap',
-  maxAttempts: 'Attempt limit',
   agentMessagesSendCap: 'Send cap',
   contextReuseTokenLimit: 'Context reuse limit',
   wallClockMinutes: 'Wall-clock (min)',
@@ -236,22 +254,10 @@ const FIELD_SEGMENT_LABELS: Record<string, string> = {
   toolTimeoutMinutes: 'Tool timeout (min)',
   conflictResolveTurns: 'Conflict-resolve turns',
   isolationMode: 'Isolation mode',
-  mergeFate: 'Merge fate',
-  continueAttempts: 'Continue attempts',
   unattendedReminder: 'Unattended reminder',
   continuePrompt: 'Continue prompt',
   taskPrompt: 'Task prompt',
   pauseMessage: 'Pause message',
-  criticRevisionDiff: 'Critic revision block',
-  criticRevisionIdentical: 'Critic revision block (no change)',
-  criticRevisionAlone: 'Critic revision block (no base)',
-  criticVerdictContract: 'Critic verdict contract',
-  ...Object.fromEntries(
-    PROMPT_FRAGMENT_NAMES.flatMap((name) => [
-      [name, PROMPT_FRAGMENTS[name].label],
-      [promptFragmentOverrideKey(name), PROMPT_FRAGMENTS[name].label],
-    ]),
-  ),
 };
 
 function humanizeSegment(seg: string): string {

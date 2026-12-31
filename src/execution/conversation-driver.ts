@@ -2,7 +2,7 @@ import type { ChildProcess } from 'node:child_process';
 import { killProcessGroup, type SpawnProcessGroup } from './process-groups.js';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { AcpDriver } from '../acp/driver.js';
+import { AcpDriver, AcpLoginRequiredError, AcpTurnFailedError } from '../acp/driver.js';
 import { parsePermissionRequest, type PermissionRequest } from '../acp/permission-request.js';
 import {
   parseFormElicitation,
@@ -474,6 +474,7 @@ export class ConversationDriver {
         model: convo.model,
         cwd: convo.workingDir,
         sessionLogDir: harness.sessionLogDir,
+        harnessEnv: harness.env,
       }),
     };
     let mcpServers: unknown[] = [];
@@ -489,13 +490,13 @@ export class ConversationDriver {
   private spawnHarnessChild(convo: ConversationRow, harness: HarnessConfig, env: Record<string, string | undefined>): ChildProcess {
     return this.processSpawn.spawn({
       command: harness.command,
-      args: harness.args,
+      args: [...harness.args, ...(adapterFor(convo.harness).spawnArgs?.({ model: convo.model, cwd: convo.workingDir, sessionLogDir: harness.sessionLogDir }) ?? [])],
       cwd: convo.workingDir,
       env: env as NodeJS.ProcessEnv,
     });
   }
 
-  private createSessionDriver(convo: ConversationRow, child: ChildProcess): AcpDriver {
+  private createSessionDriver(convo: ConversationRow, harness: HarnessConfig, child: ChildProcess): AcpDriver {
     return new AcpDriver(child, {
       onSessionUpdate: (update, replay) => {
         const commands = availableCommands(update);
@@ -530,7 +531,7 @@ export class ConversationDriver {
         }
         return null;
       },
-    });
+    }, undefined, undefined, adapterFor(convo.harness).login?.(harness.env), adapterFor(convo.harness).turnErrorFinder?.(harness));
   }
 
   private async establishSession(entry: ActiveConversation, convo: ConversationRow, mcpServers: unknown[]): Promise<void> {
@@ -570,13 +571,14 @@ export class ConversationDriver {
     const harness = await this.resolveHarnessConfig(convo);
     const { env, mcpServers } = await this.buildSpawnContext(convo, harness);
     const child = this.spawnHarnessChild(convo, harness, env);
-    const driver = this.createSessionDriver(convo, child);
+    const driver = this.createSessionDriver(convo, harness, child);
     const entry: ActiveConversation = { conversationId: convo.id, child, driver, turning: false, queue: [], initialMode: null, commands: [] };
     this.active.set(convo.id, entry);
     try {
       await this.establishSession(entry, convo, mcpServers);
     } catch (err) {
       this.abandonSpawn(entry, err);
+      if (err instanceof AcpLoginRequiredError) throw new DomainError('invalid_state', err.message);
       throw err;
     }
     return entry;
@@ -596,6 +598,7 @@ export class ConversationDriver {
           const message = err instanceof Error ? err.message : String(err);
           operation.fail(message);
           await this.record(entry.conversationId, 'lifecycle', { event: 'error', message });
+          if (err instanceof AcpTurnFailedError) await this.accumulateTurnUsage(entry.conversationId, err.result);
           if (!this.shuttingDown) {
             this.teardown(entry);
             await this.store.end(entry.conversationId);

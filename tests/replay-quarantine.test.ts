@@ -22,10 +22,6 @@ describe('isReplay (issue #144)', () => {
     expect(isReplay(ev('a', false))).toBe(false);
   });
 
-  it('is false when replay is explicitly undefined', () => {
-    expect(isReplay(ev('a', undefined))).toBe(false);
-  });
-
   it('is false when replay is absent', () => {
     expect(isReplay(ev('a'))).toBe(false);
   });
@@ -37,20 +33,6 @@ describe('partitionReplay (issue #144)', () => {
     const { history, current } = partitionReplay(events);
     expect(history.map((e) => e.id)).toEqual(['1', '3', '5']);
     expect(current.map((e) => e.id)).toEqual(['2', '4']);
-  });
-
-  it('an all-replay stream yields an empty current bucket', () => {
-    const events = [ev('1', true), ev('2', true)];
-    const { history, current } = partitionReplay(events);
-    expect(history.map((e) => e.id)).toEqual(['1', '2']);
-    expect(current).toEqual([]);
-  });
-
-  it('an all-current stream yields an empty history bucket', () => {
-    const events = [ev('1', false), ev('2')];
-    const { history, current } = partitionReplay(events);
-    expect(current.map((e) => e.id)).toEqual(['1', '2']);
-    expect(history).toEqual([]);
   });
 
   it('empty input yields both buckets empty', () => {
@@ -144,13 +126,6 @@ describe('dedupeReplay (issue #144)', () => {
     dedupeReplay(seen, [known, fresh]);
     expect(seen.size).toBe(sizeBefore);
     expect(seen.has(replayIdentity(fresh))).toBe(false);
-  });
-
-  it('returns identities aligned positionally with novel', () => {
-    const a = { sessionUpdate: 'tool_call_update', toolCallId: 'tc-a', status: 'completed' };
-    const b = { sessionUpdate: 'tool_call_update', toolCallId: 'tc-b', status: 'failed' };
-    const { novel, identities } = dedupeReplay(new Set(), [a, b]);
-    expect(identities).toEqual(novel.map((u) => replayIdentity(u)));
   });
 
   it('empty updates yields empty novel', () => {

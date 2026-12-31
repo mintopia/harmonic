@@ -1,25 +1,13 @@
-import type { PromptFragments } from '../domain/prompt-fragments.js';
-import { appendFeedback, codeIndexRepoGuidance, expandFragments, fillTemplate, renderFragment, type DriveFields } from './prompt-template.js';
+import { findInterpolations, interpolate, type ExpressionContext } from '../domain/workflow-expression.js';
+import { CRITIC_VERDICT_CONTRACT, READ_ONLY_RESTRAINT, type EnginePrompts } from '../domain/bundled-prompts.js';
+import { harnessLabel } from '../domain/harness.js';
+import { HOME_REPO_PATH, type TaskRepo } from '../db/schema.js';
+import type { ClassifierInput } from '../domain/route-classifier.js';
+import { codeIndexRepoGuidance, expandIncludes, fillTemplate, renderPrompt } from './prompt-template.js';
 
-const harnessLabel = (harness: string): string => harness.charAt(0).toUpperCase() + harness.slice(1);
+const criticRole = (prompts: EnginePrompts): string => renderPrompt('criticRole', prompts, { readOnlyRestraint: READ_ONLY_RESTRAINT });
 
-const replaceTaskId = (text: string, taskId: number | string): string => text.replace(/\{taskId\}/g, String(taskId));
-
-export function composeDriveOpening(
-  drive: { prompt: string; unattendedReminder: string },
-  fields: DriveFields,
-  feedback?: string | null,
-): string {
-  return `${appendFeedback(fillTemplate(drive.prompt, fields), feedback)}\n\n${replaceTaskId(drive.unattendedReminder, fields.taskId)}`;
-}
-
-export function composeContinuePrompt(drive: { continuePrompt: string; unattendedReminder: string }, taskId: number | string): string {
-  return `${replaceTaskId(drive.continuePrompt, taskId)}\n\n${replaceTaskId(drive.unattendedReminder, taskId)}`;
-}
-
-export const composeCommitNudge = (template: string, fragments: PromptFragments): string => expandFragments(template, fragments);
-
-export const composePauseMessage = (template: string, fragments: PromptFragments): string => expandFragments(template, fragments);
+export const composePauseMessage = (template: string, prompts: EnginePrompts): string => expandIncludes(template, prompts);
 
 export interface PeerEntry {
   taskId: number;
@@ -28,26 +16,25 @@ export interface PeerEntry {
 }
 
 /** Names the sending Task so the Agent never mistakes it for an operator instruction. */
-export function peerFrame(sender: { id: number; harness: string }, text: string, fragments: PromptFragments): string {
-  return renderFragment('peerLiveMessage', fragments, { taskId: sender.id, harness: harnessLabel(sender.harness), text });
+export function peerFrame(sender: { id: number; harness: string }, text: string, prompts: EnginePrompts): string {
+  return renderPrompt('peerLiveMessage', prompts, { taskId: sender.id, harness: harnessLabel(sender.harness), text });
 }
 
-function peerMessagesSection(held: readonly PeerEntry[], fragments: PromptFragments): string {
+function peerMessagesSection(held: readonly PeerEntry[], prompts: EnginePrompts): string {
   const entries = held.map((entry) =>
-    renderFragment('peerMessage', fragments, { taskId: entry.taskId, harness: harnessLabel(entry.harness), text: entry.text }),
+    renderPrompt('peerMessage', prompts, { taskId: entry.taskId, harness: harnessLabel(entry.harness), text: entry.text }),
   );
-  return renderFragment('peerMessages', fragments, { messages: entries.join('\n\n') });
+  return renderPrompt('peerMessages', prompts, { messages: entries.join('\n\n') });
 }
 
-export function composePeerContext(held: readonly PeerEntry[], fragments: PromptFragments): string {
+export function composePeerContext(held: readonly PeerEntry[], prompts: EnginePrompts): string {
   const parts: string[] = [];
-  if (held.length > 0) parts.push(peerMessagesSection(held, fragments));
-  parts.push(renderFragment('peerLine', fragments));
+  if (held.length > 0) parts.push(peerMessagesSection(held, prompts));
+  parts.push(renderPrompt('peerLine', prompts));
   return parts.join('\n\n');
 }
 
 export interface AttemptPromptInput {
-  /** `promptForTask(...)` or `composeDriveOpening(...)`. */
   opening: string;
   seed: string | undefined;
   /** `replace-all`: a steer into an already-open Attempt sends only the operator message. `append`: it follows the opening. */
@@ -61,37 +48,8 @@ export interface AttemptPromptInput {
   codeIndexRepoId: string | null;
 }
 
-export interface AttemptContextFacts {
-  seeded: boolean;
-  healing: boolean;
-  /** The Attempt already has an open Session that this turn continues. */
-  continuesOpenAttempt: boolean;
-  /** No Session is open yet, so a seeded turn starts a fresh one. */
-  freshSession: boolean;
-  /** The Task chose to continue from a condensed prior Session. */
-  condensedContinuation: boolean;
-}
-
-export type PriorContextSlot = 'freshSessionContext' | 'condensed';
-
-/** Decides the seed mode and which {@link AttemptPromptInput} field the prior-session context fills, if any. */
-export function planAttemptContext(facts: AttemptContextFacts): { seedMode: AttemptPromptInput['seedMode']; priorSlot: PriorContextSlot | null } {
-  const seedMode = facts.continuesOpenAttempt ? 'replace-all' : 'append';
-  if (facts.seeded && !facts.healing) return { seedMode, priorSlot: facts.freshSession ? 'freshSessionContext' : null };
-  if (facts.healing || facts.condensedContinuation) return { seedMode, priorSlot: 'condensed' };
-  return { seedMode, priorSlot: null };
-}
-
-export function placePriorContext(
-  slot: PriorContextSlot | null,
-  prior: string | null,
-): Pick<AttemptPromptInput, 'freshSessionContext' | 'condensed'> {
-  const text = prior || null;
-  return { freshSessionContext: slot === 'freshSessionContext' ? text : null, condensed: slot === 'condensed' ? text : null };
-}
-
-export function composeAttemptPrompt(input: AttemptPromptInput, fragments: PromptFragments): string {
-  const operatorSection = (seed: string) => renderFragment('operatorMessage', fragments, { seed });
+export function composeAttemptPrompt(input: AttemptPromptInput, prompts: EnginePrompts): string {
+  const operatorSection = (seed: string) => renderPrompt('operatorMessage', prompts, { seed });
   const { seed, heal } = input;
   let text = input.opening;
   let condensed: string | null = null;
@@ -99,16 +57,16 @@ export function composeAttemptPrompt(input: AttemptPromptInput, fragments: Promp
     if (input.seedMode === 'replace-all') text = operatorSection(seed);
     else text = `${input.freshSessionContext ?? text}\n\n${operatorSection(seed)}`;
   } else if (heal) {
-    text = `${text}\n\n${renderFragment('selfHeal', fragments, { attempt: heal.attempt, reason: heal.reason, output: heal.output })}`;
+    text = `${text}\n\n${renderPrompt('selfHeal', prompts, { attempt: heal.attempt, reason: heal.reason, output: heal.output })}`;
     condensed = input.condensed;
     if (seed !== undefined) text = `${text}\n\n${operatorSection(seed)}`;
   } else {
     condensed = input.condensed;
   }
   if (input.peerText) text = `${text}\n\n${input.peerText}`;
-  if (input.rebaseConflict) text = `${text}\n\n${renderFragment('rebaseConflict', fragments)}`;
+  if (input.rebaseConflict) text = `${text}\n\n${renderPrompt('rebaseConflict', prompts)}`;
   if (condensed) text = `${text}\n\n${condensed}`;
-  if (input.codeIndexRepoId) text = `${text}${codeIndexRepoGuidance(input.codeIndexRepoId, fragments)}`;
+  if (input.codeIndexRepoId) text = `${text}${codeIndexRepoGuidance(input.codeIndexRepoId, prompts)}`;
   return text;
 }
 
@@ -118,110 +76,108 @@ export interface ConflictPromptContext {
   taskBranch: string;
   unmergedPaths: string[];
   baseDir: string;
+  repoDir: string;
 }
 
-const expandAndFill = (template: string, fragments: Record<string, string>, fields: Record<string, string | number>): string =>
-  fillTemplate(expandFragments(template, fragments), fields);
+const expandAndFill = (template: string, prompts: EnginePrompts, fields: Record<string, string | number>): string =>
+  fillTemplate(expandIncludes(template, prompts), fields);
 
-/** Render a conflict-resolution turn prompt from its configured template, expanding Prompt Fragments and filling the merge placeholders. */
-export function renderConflictPrompt(template: string, fragments: Record<string, string>, ctx: ConflictPromptContext): string {
-  return expandAndFill(template, fragments, {
+/** Render a conflict-resolution turn prompt from its configured template, expanding included prompts and filling the merge placeholders. */
+export function renderConflictPrompt(template: string, prompts: EnginePrompts, ctx: ConflictPromptContext): string {
+  return expandAndFill(template, prompts, {
     turn: ctx.turn,
     taskBranch: ctx.taskBranch,
     baseBranch: ctx.baseBranch,
     baseDir: ctx.baseDir,
+    repoDir: ctx.repoDir,
     paths: ctx.unmergedPaths.map((path) => `- ${path}`).join('\n'),
   });
 }
 
 export function renderEpicRefreshPrompt(
   template: string,
-  fragments: Record<string, string>,
-  ctx: { defaultBranch: string; branch: string; detail: string; worktreePath: string },
+  prompts: EnginePrompts,
+  ctx: { defaultBranch: string; branch: string; detail: string; worktreePath: string; repoDir: string },
 ): string {
-  return expandAndFill(template, fragments, {
+  return expandAndFill(template, prompts, {
     defaultBranch: ctx.defaultBranch,
     branch: ctx.branch,
     detail: ctx.detail,
     baseDir: ctx.worktreePath,
-    // The Conflict resolution fragment merges baseBranch into taskBranch; a refresh merges the default branch into the Epic branch.
+    repoDir: ctx.repoDir,
+    // The Conflict resolution prompt merges baseBranch into taskBranch; a refresh merges the default branch into the Epic branch.
     baseBranch: ctx.branch,
     taskBranch: ctx.defaultBranch,
   });
 }
 
-export function composeEpicResolvePrompt(i: {
-  resolvePrompt: string;
-  resolveSuffix: string;
-  fragments: PromptFragments;
-  epic: { ref: string; title: string; body: string; url: string };
-  reason: string;
-  branch: string;
-}): string {
+const FINDINGS_NOTE ='You may add an optional "findings" key to that object: an array of short strings, one per concrete problem you found.';
+
+export const PROMPT_SEGMENT_SOURCES = ['operator', 'engine'] as const;
+
+export interface PromptSegment {
+  source: (typeof PROMPT_SEGMENT_SOURCES)[number];
+  label: string;
+  text: string;
+}
+
+export const PROMPT_STEP_KINDS = ['agent', 'critic'] as const;
+export type PromptStepKind = (typeof PROMPT_STEP_KINDS)[number];
+
+export function assembleStepPrompt(kind: PromptStepKind, prompt: string, prompts: EnginePrompts): PromptSegment[] {
+  const operator: PromptSegment = { source: 'operator', label: 'Your prompt', text: prompt };
+  if (kind === 'agent') return [operator];
   return [
-    expandFragments(i.resolvePrompt, i.fragments)
-      .replaceAll('{ref}', () => i.epic.ref)
-      .replaceAll('{title}', () => i.epic.title)
-      .replaceAll('{description}', () => i.epic.body)
-      .replaceAll('{url}', () => i.epic.url),
-    '',
-    renderFragment('epicFailingVerification', i.fragments, { reason: i.reason }),
-    '',
-    fillTemplate(expandFragments(i.resolveSuffix, i.fragments), { branch: i.branch }),
-  ].join('\n');
+    operator,
+    { source: 'engine', label: 'Read-only critic guard', text: `## Critic instructions\n${criticRole(prompts)}\n\n${renderPrompt('criticSecurity', prompts)}` },
+    { source: 'engine', label: 'Verdict contract', text: `${CRITIC_VERDICT_CONTRACT}\n\n${FINDINGS_NOTE}` },
+  ];
 }
 
-export interface BuildCriticPromptArgs {
-  /** The operator's configured critic prompt; supports the Drive Prompt's
-   * `{taskId}/{skill}/{ref}/{url}/{title}/{description}` interpolation. */
-  operatorPrompt: string;
-  fields: DriveFields;
-  /** The candidate revision the worktree is checked out at. */
-  verifiedHeadOid: string;
-  /** The base revision the candidate diverged from; absent ⇒ the critic reviews the candidate alone. */
-  baseOid?: string;
-  /** True when the worktree still carries uncommitted work on top of {@link verifiedHeadOid}, pending a
-   * pre-merge commit — the true candidate is the working tree, not the `verifiedHeadOid` commit alone. */
-  dirty?: boolean;
-  fragments: PromptFragments;
+export interface RepoRevision extends TaskRepo {
+  candidateOid: string | null;
+  dirty: boolean;
 }
 
-/** Build the critic's review prompt: operator prompt, revision block, restraint instruction, output contract. Pure, so the settings preview renders the same compiled prompt. */
-export function buildCriticPrompt({
-  operatorPrompt,
-  fields,
-  verifiedHeadOid,
-  baseOid,
-  dirty,
-  fragments,
-}: BuildCriticPromptArgs): string {
-  const hasTicket = fields.ref.trim() !== '' || fields.url.trim() !== '';
-  const interpolated = fillTemplate(expandFragments(operatorPrompt, fragments), fields);
-  const spec = renderFragment(hasTicket ? 'criticSpecTicket' : 'criticSpecInstructions', fragments);
-  const ticketFirst = renderFragment(hasTicket ? 'criticTicketFirst' : 'criticInstructionsFirst', fragments);
-  const workingTreeNote = dirty
-    ? ` ${renderFragment('criticWorkingTreeNote', fragments, { head: verifiedHeadOid, base: baseOid ?? verifiedHeadOid })}`
-    : '';
-  const revisionFragment =
-    baseOid && baseOid === verifiedHeadOid && !dirty
-      ? 'criticRevisionIdentical'
-      : baseOid
-        ? 'criticRevisionDiff'
-        : 'criticRevisionAlone';
-  const revisionBlock = renderFragment(revisionFragment, fragments, {
-    ticketFirst,
-    spec,
-    head: verifiedHeadOid,
-    base: baseOid ?? '',
-    workingTreeNote,
+const isChanged = (repo: RepoRevision): boolean => repo.dirty || repo.candidateOid !== repo.baseOid;
+
+function repoLine({ path, baseBranch }: TaskRepo): string {
+  const label = path === HOME_REPO_PATH ? `\`${path}\` (the Home Repo)` : `\`${path}\``;
+  return `- ${label}: base branch ${baseBranch === null ? 'none (detached HEAD)' : `\`${baseBranch}\``}`;
+}
+
+function revisionLine(repo: RepoRevision): string {
+  if (!isChanged(repo)) return `${repoLine(repo)}, unchanged`;
+  const base = repo.baseOid ?? 'none (it had no commits when the Task started)';
+  return `${repoLine(repo)}, base revision ${base}, candidate revision ${repo.candidateOid ?? 'none (no commits yet)'}${repo.dirty ? ', plus uncommitted changes' : ''}`;
+}
+
+export function withChildRepos(prompt: string, prompts: EnginePrompts, repos: readonly TaskRepo[]): string {
+  return repos.length > 1 ? `${prompt}\n\n${renderPrompt('childRepos', prompts, { repos: repos.map(repoLine).join('\n') })}` : prompt;
+}
+
+export function buildWorkflowCriticPrompt(prompt: string, prompts: EnginePrompts, repos: readonly RepoRevision[] = []): string {
+  const [operator, ...engine] = assembleStepPrompt('critic', prompt, prompts).map((segment) => segment.text);
+  const childRepos = repos.length > 1 ? [renderPrompt('criticChildRepos', prompts, { repos: repos.map(revisionLine).join('\n') })] : [];
+  return [operator, ...childRepos, ...engine].join('\n\n');
+}
+
+export function buildClassifierPrompt(input: ClassifierInput, prompts: EnginePrompts): string {
+  const { options, ...ticket } = input;
+  return renderPrompt('routeClassifier', prompts, {
+    options: options.map((o) => `- ${o.id}: ${o.description} (${o.harness} ${o.model})`).join('\n'),
+    ticket: JSON.stringify(ticket, null, 2),
   });
-  return `${interpolated}
+}
 
-${revisionBlock}
-
-${renderFragment('criticRole', fragments)}
-
-${renderFragment('criticSecurity', fragments)}
-
-${renderFragment('criticVerdictContract', fragments)}`;
+/** Single pass, so Ticket text can never inject a placeholder. */
+export function renderAgentPrompt(text: string, fields: Record<string, string | number>, context?: ExpressionContext): string {
+  const spans = context ? findInterpolations(text) : [];
+  let out = '';
+  let last = 0;
+  for (const span of spans) {
+    out += fillTemplate(text.slice(last, span.start), fields) + interpolate(text.slice(span.start, span.end), context!);
+    last = span.end;
+  }
+  return out + fillTemplate(text.slice(last), fields);
 }

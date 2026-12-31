@@ -1,14 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { parse, stringify } from 'yaml';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openAsyncDb, type AsyncDbHandle } from '../src/db/async.js';
 import { DEFAULT_EXCLUDED_DIRECTORIES, workspaceOverridesSchema, WorkspaceService } from '../src/domain/workspaces.js';
-import { baselineConfig, verificationCommandSchema, taskVerificationCriticSchema, budgetGuardrailSchema } from '../src/config.js';
-import { NO_PROMPT_FRAGMENT_OVERRIDES } from '../src/domain/prompt-fragments.js';
-import { resolveVerifiers, resolveDrive } from '../src/domain/setting-override.js';
+import { budgetGuardrailSchema, baselineConfig, mergeConfig } from '../src/config.js';
 import type { SettingsStore } from '../src/server/settings-store.js';
 import { makeSettingsStore, seedWorkspace } from './helpers.js';
+import { RETIRED_WORKSPACE_PROMPT_KEYS } from '../src/domain/retired-settings.js';
 
 describe('WorkspaceService override persistence (issue #64)', () => {
   let dataDir: string;
@@ -41,20 +41,9 @@ describe('WorkspaceService override persistence (issue #64)', () => {
     expect(ws.autoRunnerEnabled).toBeNull();
     expect(ws.agentMessagesEnabled).toBeNull();
     expect(ws.agentMessagesSendCap).toBeNull();
-    expect(ws.taskPreMergeCommands).toBeNull();
-    expect(ws.taskPreMergeCritics).toBeNull();
-    expect(ws.taskPostMergeCommands).toBeNull();
-    expect(ws.taskPostMergeCritics).toBeNull();
-    expect(ws.epicPreMergeCommands).toBeNull();
-    expect(ws.epicPreMergeCritics).toBeNull();
     expect(ws.guardrailBudget).toBeNull();
     expect(ws.guardrailProgress).toBeNull();
-    expect(ws.drivePrompt).toBeNull();
-    expect(ws.driveUnattendedReminder).toBeNull();
-    expect(ws.driveContinuePrompt).toBeNull();
-    expect(ws.driveMergeFate).toBeNull();
-    expect(ws.driveContinueAttempts).toBeNull();
-    expect(ws.taskPrompt).toBeNull();
+    expect(ws.pauseMessage).toBeNull();
     expect(ws.toolTimeoutMinutes).toBeNull();
   });
 
@@ -75,10 +64,27 @@ describe('WorkspaceService override persistence (issue #64)', () => {
     expect(settingsStore.getOverrides(created.id).excludedDirectories).toEqual(DEFAULT_EXCLUDED_DIRECTORIES);
   });
 
+  it('seeds new Workspaces from the global excluded-directory list', async () => {
+    const seeded = new WorkspaceService(asyncDb, settingsStore, () => ['vendor']);
+    const workingDir = join(dataDir, 'third-workspace');
+    mkdirSync(workingDir);
+    const created = await seeded.create({ name: 'Third', workingDir });
+
+    expect(created.excludedDirectories).toEqual(['vendor']);
+    expect(settingsStore.getOverrides(created.id).excludedDirectories).toEqual(['vendor']);
+  });
+
   it('rejects non-canonical excluded directory paths', () => {
     for (const excludedDirectories of [['src/'], ['./src'], ['src//generated'], ['src\\generated'], ['src/../build']]) {
       expect(workspaceOverridesSchema.safeParse({ excludedDirectories }).success).toBe(false);
     }
+  });
+
+  it('rejects non-canonical global excluded directory paths before they can seed a Workspace', () => {
+    for (const excludedDirectories of [['../x'], ['a//b'], ['./src'], ['src/'], ['src\\generated']]) {
+      expect(() => mergeConfig(baselineConfig(), { excludedDirectories })).toThrow(/canonical relative path/);
+    }
+    expect(mergeConfig(baselineConfig(), { excludedDirectories: ['vendor', 'src/generated'] }).excludedDirectories).toEqual(['vendor', 'src/generated']);
   });
 
   it('sets explicit overrides', async () => {
@@ -157,53 +163,6 @@ describe('WorkspaceService override persistence (issue #64)', () => {
     expect(cleared.agentMessagesSendCap).toBeNull();
   });
 
-  it('sets explicit staged verifier overlays as JSON lists', async () => {
-    const ws = (await workspaces.list())[0]!;
-    const updated = await workspaces.update(ws.id, {
-      taskPreMergeCommands: [{ kind: 'local', enabled: true, command: verificationCommandSchema.parse({ id: 'cmd-test', command: 'npm', args: ['test'] }) }],
-      taskPreMergeCritics: [{ kind: 'local', enabled: true, critic: taskVerificationCriticSchema.parse({ id: 'critic-test', name: 'Test critic', issuePrompt: 'review issue', noIssuePrompt: 'review Task', harness: 'claude', model: 'claude-opus-5' }) }],
-    });
-    expect(JSON.parse(updated.taskPreMergeCommands!)).toMatchObject([{ kind: 'local', command: { command: 'npm', args: ['test'] } }]);
-    expect(JSON.parse(updated.taskPreMergeCritics!)).toMatchObject([{ kind: 'local', critic: { name: 'Test critic', issuePrompt: 'review issue', noIssuePrompt: 'review Task', harness: 'claude', model: 'claude-opus-5' } }]);
-  });
-
-  it('clears staged verifier overlays back to inherit with null', async () => {
-    const ws = (await workspaces.list())[0]!;
-    await workspaces.update(ws.id, {
-      taskPreMergeCommands: [{ kind: 'local', enabled: true, command: verificationCommandSchema.parse({ id: 'cmd-test', command: 'npm', args: ['test'] }) }],
-      taskPreMergeCritics: [{ kind: 'local', enabled: true, critic: taskVerificationCriticSchema.parse({ id: 'critic-test', name: 'Test critic', issuePrompt: 'review issue', noIssuePrompt: 'review Task', harness: 'claude', model: 'claude-opus-5' }) }],
-    });
-    const cleared = await workspaces.update(ws.id, {
-      taskPreMergeCommands: null,
-      taskPreMergeCritics: null,
-    });
-    expect(cleared.taskPreMergeCommands).toBeNull();
-    expect(cleared.taskPreMergeCritics).toBeNull();
-  });
-
-  it('disabling every named global in the overlay resolves that verifier list to off (ADR-0037: an empty overlay can no longer express this)', async () => {
-    const ws = (await workspaces.list())[0]!;
-    const updated = await workspaces.update(ws.id, {
-      taskPreMergeCritics: [{ kind: 'global', ref: 'critic-global', enabled: false }],
-    });
-    expect(JSON.parse(updated.taskPreMergeCritics!)).toEqual([{ kind: 'global', ref: 'critic-global', enabled: false }]);
-    const resolved = resolveVerifiers(updated, {
-      verify: {
-        task: { preMerge: { commands: [], critics: [{ id: 'critic-global', name: 'Test critic', issuePrompt: 'global issue review', noIssuePrompt: 'global Task review', harness: 'claude', model: 'claude-opus-5' }] }, postMerge: { commands: [], critics: [] } },
-        epic: { preMerge: { commands: [], critics: [] }, resolvePrompt: 'Resolve failures.', resolveSuffix: 'Branch {branch}.' },
-      },
-    } as any);
-    expect(resolved.task.preMerge.critics).toEqual([]);
-  });
-
-  it('leaves an omitted verifier override untouched (issue #132)', async () => {
-    const ws = (await workspaces.list())[0]!;
-    await workspaces.update(ws.id, { taskPreMergeCommands: [{ kind: 'local', enabled: true, command: verificationCommandSchema.parse({ id: 'cmd-test', command: 'npm', args: ['test'] }) }] });
-    const renamed = await workspaces.update(ws.id, { name: 'Renamed' });
-    expect(renamed.name).toBe('Renamed');
-    expect(JSON.parse(renamed.taskPreMergeCommands!)).toMatchObject([{ kind: 'local', command: { command: 'npm', args: ['test'] } }]);
-  });
-
   it('keeps a false guardrailProgress override distinct from inherit (null) (issue #165)', async () => {
     const ws = (await workspaces.list())[0]!;
     const on = await workspaces.update(ws.id, { guardrailProgress: true });
@@ -226,17 +185,6 @@ describe('WorkspaceService override persistence (issue #64)', () => {
     expect(updated.guardrailProgress).toBe(true);
   });
 
-  it('clears guardrail overrides back to inherit with null (issue #126)', async () => {
-    const ws = (await workspaces.list())[0]!;
-    await workspaces.update(ws.id, {
-      guardrailBudget: budgetGuardrailSchema.parse({ wallClockMinutes: 120 }),
-      guardrailProgress: true,
-    });
-    const cleared = await workspaces.update(ws.id, { guardrailBudget: null, guardrailProgress: null });
-    expect(cleared.guardrailBudget).toBeNull();
-    expect(cleared.guardrailProgress).toBeNull();
-  });
-
   it('persists exportRedactPatterns as JSON, reads them back via get(), and clears with null', async () => {
     const ws = (await workspaces.list())[0]!;
     const patterns = [{ id: 'internal-host', regex: 'corp\\.example\\.internal' }];
@@ -247,60 +195,22 @@ describe('WorkspaceService override persistence (issue #64)', () => {
     expect(cleared.exportRedactPatterns).toBeNull();
   });
 
-  it('keeps a false guardrailProgress override distinct from inherit (null) (issue #126)', async () => {
-    const ws = (await workspaces.list())[0]!;
-    const off = await workspaces.update(ws.id, { guardrailProgress: false });
-    expect(off.guardrailProgress).toBe(false);
-    const untouched = await workspaces.update(ws.id, { name: ws.name });
-    expect(untouched.guardrailProgress).toBe(false);
-  });
-
-  it('sets, clears, and independently patches the drive/taskPrompt/toolTimeout overrides (#339)', async () => {
+  it('sets, clears, and independently patches the pauseMessage/toolTimeout overrides (#339)', async () => {
     const ws = (await workspaces.list())[0]!;
     const set = await workspaces.update(ws.id, {
-      drivePrompt: 'WS drive prompt',
-      driveUnattendedReminder: 'WS reminder',
-      driveContinuePrompt: 'WS continue',
-      driveMergeFate: 'open-PR',
-      driveContinueAttempts: 3,
-      taskPrompt: 'WS task prompt',
+      pauseMessage: 'WS pause',
       toolTimeoutMinutes: 45,
     });
-    expect(set.drivePrompt).toBe('WS drive prompt');
-    expect(set.driveUnattendedReminder).toBe('WS reminder');
-    expect(set.driveContinuePrompt).toBe('WS continue');
-    expect(set.driveMergeFate).toBe('open-PR');
-    expect(set.driveContinueAttempts).toBe(3);
-    expect(set.taskPrompt).toBe('WS task prompt');
+    expect(set.pauseMessage).toBe('WS pause');
     expect(set.toolTimeoutMinutes).toBe(45);
 
     const renamed = await workspaces.update(ws.id, { name: 'Renamed' });
-    expect(renamed.driveMergeFate).toBe('open-PR');
+    expect(renamed.pauseMessage).toBe('WS pause');
     expect(renamed.toolTimeoutMinutes).toBe(45);
 
-    const cleared = await workspaces.update(ws.id, { driveMergeFate: null, toolTimeoutMinutes: null });
-    expect(cleared.driveMergeFate).toBeNull();
+    const cleared = await workspaces.update(ws.id, { toolTimeoutMinutes: null });
     expect(cleared.toolTimeoutMinutes).toBeNull();
-    expect(cleared.drivePrompt).toBe('WS drive prompt');
-    expect(cleared.driveContinueAttempts).toBe(3);
-  });
-
-  it('keeps a driveContinueAttempts 0 override distinct from inherit, and resolveDrive reads it (#339)', async () => {
-    const ws = (await workspaces.list())[0]!;
-    const zero = await workspaces.update(ws.id, { driveContinueAttempts: 0 });
-    expect(zero.driveContinueAttempts).toBe(0);
-    const resolved = resolveDrive(zero, {
-      drive: {
-        prompt: 'g',
-        unattendedReminder: 'g',
-        continuePrompt: 'g',
-        mergeFate: 'auto-merge',
-        continueAttempts: 1,
-      },
-      promptFragments: baselineConfig().promptFragments,
-    } as any);
-    expect(resolved.continueAttempts).toBe(0);
-    expect(resolved.mergeFate).toBe('auto-merge');
+    expect(cleared.pauseMessage).toBe('WS pause');
   });
 
   it('persists overrides to the YAML settings store; list()/get() compose them back; delete() removes the entry (issue #391)', async () => {
@@ -329,28 +239,27 @@ describe('WorkspaceService override persistence (issue #64)', () => {
       agentMessagesSendCap: null,
       maxAttempts: null,
       contextReuseTokenLimit: null,
-      taskPreMergeCommands: null,
-      taskPreMergeCritics: null,
-      taskPostMergeCommands: null,
-      taskPostMergeCritics: null,
-      epicPreMergeCommands: null,
-      epicPreMergeCritics: null,
+      epicWorkflow: null,
       routingLabels: null,
+      workflow: null,
+      workflowLabels: null,
+      workflowVars: null,
+      workflowClassifierEnabled: null,
+      modelOptions: null,
+      executionTargets: null,
+      classifierEnabled: null,
+      classifierBackend: null,
+      classifierTimeoutSeconds: null,
+      classifierTypesafeModel: null,
+      classifierTypesafeSecret: null,
+      classifierHarness: null,
+      classifierModel: null,
+      classifierEndpoint: null,
       guardrailBudget: null,
       guardrailProgress: null,
       toolTimeoutMinutes: null,
-      drivePrompt: null,
-      driveUnattendedReminder: null,
-      driveContinuePrompt: null,
-      driveMergeFate: null,
-      driveContinueAttempts: null,
-      taskPrompt: null,
-      ...NO_PROMPT_FRAGMENT_OVERRIDES,
-      driveCommitNudge: null,
-      mergeConflictPrompt: null,
       mergeEpicConflictPrompt: null,
       mergeEpicRefreshPrompt: null,
-      verifyEpicResolveSuffix: null,
       pauseMessage: null,
       exportEnabled: null,
       exportDirectoryPath: null,
@@ -365,9 +274,30 @@ describe('WorkspaceService override persistence (issue #64)', () => {
       exportIncludeStates: null,
       configuredTracker: null,
       codeRepository: null,
+      disabledChildRepos: null,
+      childCodeRepositories: null,
       triageLabels: null,
       archiveRetentionDays: null,
       archiveRetentionMaxTotalMB: null,
     });
+  });
+});
+
+describe('retired Workspace prompt override keys', () => {
+  it('load without error, stay out of overrides, and survive a write verbatim', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harmonic-ws-retired-'));
+    try {
+      const stored = Object.fromEntries(RETIRED_WORKSPACE_PROMPT_KEYS.map((key) => [key, `old ${key}`]));
+      writeFileSync(join(dir, 'settings.yaml'), stringify({ workspaces: { '1': { ...stored, pauseMessage: 'keep' } } }));
+      const store = await makeSettingsStore(dir);
+      const overrides = store.getOverrides(1);
+      expect(overrides.pauseMessage).toBe('keep');
+      for (const key of RETIRED_WORKSPACE_PROMPT_KEYS) expect(overrides).not.toHaveProperty(key);
+      await store.setOverrides(1, { priority: 'high' });
+      const onDisk = parse(readFileSync(join(dir, 'settings.yaml'), 'utf8')).workspaces['1'];
+      expect(onDisk).toMatchObject({ ...stored, pauseMessage: 'keep', priority: 'high' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

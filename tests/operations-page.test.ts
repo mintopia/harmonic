@@ -2,8 +2,8 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { OperationRow, OperationsPage } from '../web/src/components/OperationsPage.js';
-import { WorktreesTable } from '../web/src/components/WorktreeInventoryView.js';
-import type { WorktreeInventoryEntry } from '../web/src/worktree-inventory-model.js';
+import { CleanupDialog, WorktreesTable } from '../web/src/components/WorktreeInventoryView.js';
+import { isWorktreesSnapshot, type WorktreeInventoryEntry } from '../web/src/worktree-inventory-model.js';
 import { ScheduledJobsTable } from '../web/src/components/ScheduledJobsView.js';
 import type { Operation } from '../web/src/operations-model.js';
 
@@ -23,8 +23,8 @@ const operation = (attributes: Record<string, unknown>): Operation => ({
 describe('OperationsPage', () => {
   it('renders the worktree inventory controls and state-specific actions', () => {
     const worktrees: WorktreeInventoryEntry[] = [
-      { id: 'dirty', workspaceId: 1, path: '/worktrees/task-1', branch: 'harmonic/task-1', subject: { kind: 'task', taskId: 1, title: 'Dirty task' }, sizeBytes: 1_572_864, dirty: true, changeCount: 3, state: 'Dirty' },
-      { id: 'stale', workspaceId: 1, path: '/worktrees/task-2', branch: 'harmonic/task-2', subject: null, sizeBytes: 512, dirty: false, changeCount: 0, state: 'Stale' },
+      { id: 'dirty', workspaceId: 1, path: '/worktrees/task-1', branch: 'harmonic/task-1', subject: { kind: 'task', taskId: 1, title: 'Dirty task' }, sizeBytes: 1_572_864, dirty: true, changeCount: 3, unsavedClones: [], state: 'Dirty' },
+      { id: 'stale', workspaceId: 1, path: '/worktrees/task-2', branch: 'harmonic/task-2', subject: null, sizeBytes: 512, dirty: false, changeCount: 0, unsavedClones: [], state: 'Stale' },
     ];
     const html = renderToStaticMarkup(createElement(WorktreesTable, {
       worktrees,
@@ -47,6 +47,41 @@ describe('OperationsPage', () => {
     expect(html).toContain('>Open</button>');
     expect(html).toContain('>Force cleanup</button>');
     expect(html).toContain('>Clean now</button>');
+  });
+
+  const kept: WorktreeInventoryEntry = {
+    id: 'kept', workspaceId: 1, path: '/worktrees/task-3', branch: 'harmonic/task-3', subject: { kind: 'epic', epicRef: '42', title: 'Epic' },
+    sizeBytes: 512, dirty: false, changeCount: 0, unsavedClones: [{ path: 'vendor/lib', reason: '1 unpushed commit' }], state: 'Stale',
+  };
+  const table = (worktree: WorktreeInventoryEntry) =>
+    renderToStaticMarkup(createElement(WorktreesTable, { worktrees: [worktree], busyId: null, onClean: () => {}, onForceCleanup: () => {} }));
+
+  it('says why a worktree holding an unpushed clone was kept, and offers only a forced cleanup', () => {
+    const html = table(kept);
+    expect(html).toContain('Kept because a clone inside it holds unsaved work');
+    expect(html).toContain('>vendor/lib</span> (1 unpushed commit)');
+    expect(html).toContain('>Force cleanup</button>');
+    expect(html).not.toContain('>Clean now</button>');
+  });
+
+  it('never offers an unconfirmed cleanup of a finished Task’s uncommitted files', () => {
+    const html = table({ ...kept, unsavedClones: [], dirty: true, changeCount: 2 });
+    expect(html).toContain('>Force cleanup</button>');
+    expect(html).not.toContain('>Clean now</button>');
+  });
+
+  it('names the unpushed work in the forced-cleanup confirmation', () => {
+    const html = renderToStaticMarkup(createElement(CleanupDialog, {
+      worktree: kept, unsaved: { files: [], clones: kept.unsavedClones }, error: null, busy: false, onClose: () => {}, onConfirm: () => {},
+    }));
+    expect(html).toContain('Clones with unsaved work');
+    expect(html).toContain('vendor/lib: 1 unpushed commit');
+    expect(html).not.toContain('Uncommitted files');
+  });
+
+  it('accepts a live snapshot with an Epic worktree and its clones, and rejects a malformed clone', () => {
+    expect(isWorktreesSnapshot({ worktrees: [kept] })).toBe(true);
+    expect(isWorktreesSnapshot({ worktrees: [{ ...kept, unsavedClones: [{ path: 'vendor/lib' }] }] })).toBe(false);
   });
 
   it('provides independent labelled slots for scheduled jobs and live spans', () => {

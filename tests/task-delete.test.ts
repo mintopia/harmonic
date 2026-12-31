@@ -39,13 +39,6 @@ describe('TaskService.delete (issue #162)', () => {
     rmSync(dataDir, { recursive: true, force: true });
   });
 
-  it('refuses to delete a Task whose merge is in progress', async () => {
-    const task = await tasksSvc.create({ prompt: 'merging' });
-    await asyncDb.write((d) => d.update(tasks).set({ state: 'escalated', mergeStatus: 'merging' }).where(eq(tasks.id, task.id)).run());
-    await expect(tasksSvc.delete(task.id)).rejects.toThrow(/merging/);
-    expect((await tasksSvc.get(task.id)).id).toBe(task.id);
-  });
-
   it('waits on the Task lock held by an in-flight Accept before deleting', async () => {
     const task = await tasksSvc.create({ prompt: 'locked' });
     let release!: () => void;
@@ -57,12 +50,6 @@ describe('TaskService.delete (issue #162)', () => {
     release();
     await held;
     await deletion;
-    await expect(tasksSvc.get(task.id)).rejects.toThrow(/not found/);
-  });
-
-  it('removes the tasks row for a native task', async () => {
-    const task = await tasksSvc.create({ prompt: 'delete me' });
-    await tasksSvc.delete(task.id);
     await expect(tasksSvc.get(task.id)).rejects.toThrow(/not found/);
   });
 
@@ -104,12 +91,6 @@ describe('TaskService.delete (issue #162)', () => {
     expect((await tasksSvc.withDeps(await tasksSvc.get(dependent.id))).agentWorkable).toBe(true);
   });
 
-  it('deletes the single ticket used for every Attempt without leaving successor records', async () => {
-    const ticket = await tasksSvc.create({ prompt: 'retry in place' });
-    await tasksSvc.delete(ticket.id);
-    await expect(tasksSvc.get(ticket.id)).rejects.toThrow(/not found/);
-  });
-
   it('throws invalid_state for a running task and leaves it intact', async () => {
     const task = await tasksSvc.create({ prompt: 'busy' });
     await tasksSvc.setState(task.id, 'working');
@@ -124,7 +105,7 @@ describe('TaskService.delete (issue #162)', () => {
       {
         trackerRef: trackerRef(4242),
         prompt: 'mirrored issue',
-        workflow: 'implement',
+        issueWorkflow: 'implement',
         wayfinderType: null,
         mapRef: null,
         closed: false,

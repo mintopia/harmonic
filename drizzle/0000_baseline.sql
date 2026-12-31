@@ -79,10 +79,17 @@ CREATE TABLE `attempts` (
 	`diff_base_oid` text,
 	`diff_head_oid` text,
 	`stat` text,
+	`repo_diffs` text,
 	`verified_head_oid` text,
-	`verified_ref` text,
 	`usage` text,
 	`cost` text,
+	`routing_usage` text,
+	`routing_cost` text,
+	`route_kind` text,
+	`route_option` text,
+	`route_reason` text,
+	`route_option_position` integer,
+	`route_option_count` integer,
 	`live_usage` text,
 	`guardrail_config` text,
 	`price_table` text,
@@ -90,6 +97,7 @@ CREATE TABLE `attempts` (
 	`model` text,
 	`detail` text,
 	`pull_request_url` text,
+	`pull_requests` text,
 	FOREIGN KEY (`task_id`) REFERENCES `tasks`(`id`) ON UPDATE no action ON DELETE no action,
 	FOREIGN KEY (`workspace_id`, `epic_ref`) REFERENCES `epics`(`workspace_id`, `tracker_ref`) ON UPDATE no action ON DELETE cascade,
 	FOREIGN KEY (`session_row_id`) REFERENCES `sessions`(`id`) ON UPDATE no action ON DELETE no action,
@@ -143,8 +151,34 @@ CREATE TABLE `epics` (
 	`merge_commit` text,
 	`state` text NOT NULL,
 	`member_refs` text,
+	`workflow_ref` text,
 	PRIMARY KEY(`workspace_id`, `tracker_ref`),
 	FOREIGN KEY (`workspace_id`) REFERENCES `workspaces`(`id`) ON UPDATE no action ON DELETE cascade
+);
+--> statement-breakpoint
+CREATE TABLE `execution_targets` (
+	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
+	`name` text NOT NULL,
+	`enabled` integer DEFAULT true NOT NULL,
+	`auth_method` text NOT NULL,
+	`namespace` text NOT NULL,
+	`default_image` text NOT NULL,
+	`cpu` text NOT NULL,
+	`memory` text NOT NULL,
+	`concurrency_limit` integer NOT NULL,
+	`repository_proxy_url` text NOT NULL,
+	`kubeconfig_secret` text,
+	`created_at` integer NOT NULL,
+	`updated_at` integer NOT NULL
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX `execution_targets_name_idx` ON `execution_targets` (`name`);--> statement-breakpoint
+CREATE TABLE `global_secrets` (
+	`name` text PRIMARY KEY NOT NULL,
+	`ciphertext` text NOT NULL,
+	`nonce` text NOT NULL,
+	`created_at` integer NOT NULL,
+	`updated_at` integer NOT NULL
 );
 --> statement-breakpoint
 CREATE TABLE `secrets` (
@@ -257,21 +291,6 @@ CREATE TABLE `settings` (
 	`value` text NOT NULL
 );
 --> statement-breakpoint
-CREATE TABLE `steps` (
-	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
-	`attempt_id` integer NOT NULL,
-	`type` text NOT NULL,
-	`position` integer NOT NULL,
-	`state` text DEFAULT 'pending' NOT NULL,
-	`command` text,
-	`verdict` text,
-	`log_locator` text,
-	`started_at` integer,
-	`ended_at` integer,
-	FOREIGN KEY (`attempt_id`) REFERENCES `attempts`(`id`) ON UPDATE no action ON DELETE no action
-);
---> statement-breakpoint
-CREATE UNIQUE INDEX `steps_attempt_position_unique` ON `steps` (`attempt_id`,`position`);--> statement-breakpoint
 CREATE TABLE `task_channels` (
 	`task_id` integer NOT NULL,
 	`channel_id` integer NOT NULL,
@@ -313,11 +332,20 @@ CREATE TABLE `tasks` (
 	`continuation_choice` text,
 	`origin` text DEFAULT 'native' NOT NULL,
 	`tracker_ref` text,
-	`workflow` text,
+	`issue_workflow` text,
+	`workflow_ref` text,
+	`workflow_requested` text,
+	`workflow_chosen` text,
+	`workflow_label` text,
+	`execution` text,
+	`workflow_reason` text,
+	`workflow_routing_usage` text,
+	`workflow_routing_cost` text,
+	`workflow_var_overrides` text,
+	`workflow_vars` text,
 	`wayfinder_type` text,
 	`escalation_reason` text,
 	`escalation_cause` text,
-	`merge_status` text,
 	`ticket_close_pending` integer DEFAULT false NOT NULL,
 	`map_ref` text,
 	`base_branch` text,
@@ -325,11 +353,13 @@ CREATE TABLE `tasks` (
 	`tracker_parent` text,
 	`tracker_blocked_by` text,
 	`tracker_labels` text,
+	`model_option_overrides` text,
 	`tracker_title` text,
 	`tracker_body` text,
 	`tracker_url` text,
 	`tracker_created_at` text,
 	`archive_id` text,
+	`repos` text,
 	`created_at` integer NOT NULL,
 	`updated_at` integer NOT NULL,
 	FOREIGN KEY (`workspace_id`) REFERENCES `workspaces`(`id`) ON UPDATE no action ON DELETE no action
@@ -362,25 +392,37 @@ CREATE TABLE `tracker_dismissals` (
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX `tracker_dismissals_ws_ref_idx` ON `tracker_dismissals` (`workspace_id`,`tracker_ref`);--> statement-breakpoint
-CREATE TABLE `verification_attempts` (
+CREATE TABLE `workflow_step_runs` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
-	`attempt_id` integer NOT NULL,
-	`seq` integer NOT NULL,
-	`ts` integer NOT NULL,
-	`mechanism` text NOT NULL,
-	`input_oid` text NOT NULL,
-	`verdict` text NOT NULL,
-	`summary` text NOT NULL,
-	`output` text NOT NULL,
-	`full_output_key` text,
-	`prompt_key` text,
-	`transcript_path` text,
+	`task_id` integer,
+	`workspace_id` integer,
+	`epic_ref` text,
+	`workflow_ref` text NOT NULL,
+	`step_id` text NOT NULL,
+	`position` integer NOT NULL,
+	`action` text NOT NULL,
+	`outcome` text,
+	`outputs` text,
+	`summary` text,
+	`resolved_prompt` text,
+	`attempt` integer,
+	`started_at` integer NOT NULL,
+	`ended_at` integer,
+	`attempt_id` integer,
+	`session_row_id` integer,
 	`harness` text,
+	`model` text,
 	`usage` text,
-	FOREIGN KEY (`attempt_id`) REFERENCES `attempts`(`id`) ON UPDATE no action ON DELETE no action
+	FOREIGN KEY (`task_id`) REFERENCES `tasks`(`id`) ON UPDATE no action ON DELETE no action,
+	FOREIGN KEY (`attempt_id`) REFERENCES `attempts`(`id`) ON UPDATE no action ON DELETE no action,
+	FOREIGN KEY (`session_row_id`) REFERENCES `sessions`(`id`) ON UPDATE no action ON DELETE no action,
+	FOREIGN KEY (`workspace_id`, `epic_ref`) REFERENCES `epics`(`workspace_id`, `tracker_ref`) ON UPDATE no action ON DELETE cascade,
+	CHECK ((`task_id` IS NOT NULL AND `workspace_id` IS NULL AND `epic_ref` IS NULL) OR (`task_id` IS NULL AND `workspace_id` IS NOT NULL AND `epic_ref` IS NOT NULL))
 );
 --> statement-breakpoint
-CREATE UNIQUE INDEX `verification_attempts_attempt_seq_unique` ON `verification_attempts` (`attempt_id`,`seq`);--> statement-breakpoint
+CREATE INDEX `workflow_step_runs_attempt_idx` ON `workflow_step_runs` (`attempt_id`,`id`);--> statement-breakpoint
+CREATE INDEX `workflow_step_runs_task_idx` ON `workflow_step_runs` (`task_id`,`workflow_ref`,`step_id`);--> statement-breakpoint
+CREATE INDEX `workflow_step_runs_epic_idx` ON `workflow_step_runs` (`workspace_id`,`epic_ref`,`workflow_ref`,`step_id`);--> statement-breakpoint
 CREATE TABLE `workspaces` (
 	`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL,
 	`name` text NOT NULL,

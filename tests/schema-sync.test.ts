@@ -7,6 +7,7 @@ import { openAsyncDb } from '../src/db/async.js';
 import { seedWorkspace } from './helpers.js';
 import { parseBaseline, syncSchema } from '../src/db/schema-sync.js';
 import { logger } from '../src/logger.js';
+import { tasks } from '../src/db/schema.js';
 
 const BASELINE = join(import.meta.dirname, '..', 'drizzle', '0000_baseline.sql');
 
@@ -15,7 +16,7 @@ describe('schema convergence onto the baseline (ADR-0007)', () => {
     const baseline = parseBaseline(readFileSync(BASELINE, 'utf8'));
     expect(baseline.tables.map((t) => t.name)).toContain('epics');
     expect(baseline.tables.find((t) => t.name === 'epics')?.columns.map((c) => c.name)).toEqual([
-      'workspace_id', 'tracker_ref', 'kind', 'merge_commit', 'state', 'member_refs',
+      'workspace_id', 'tracker_ref', 'kind', 'merge_commit', 'state', 'member_refs', 'workflow_ref',
     ]);
     expect(baseline.indexes.length).toBeGreaterThan(0);
   });
@@ -44,6 +45,30 @@ describe('schema convergence onto the baseline (ADR-0007)', () => {
     expect(taskColumns).toContain('feedback');
     expect(taskColumns).not.toContain('retired_col');
     expect((await sqlite.execute("select count(*) as c from workspaces where name = 'keep'")).rows[0]?.c).toBe(1);
+    sqlite.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('drops the legacy steps and verification_attempts tables and the retired merge_status / verified_ref columns', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'harmonic-sync-legacy-steps-'));
+    const first = await openAsyncDb(dataDir);
+    await first.close();
+    const sqlite = createClient({ url: `file:${join(dataDir, 'harmonic.db')}` });
+    await sqlite.execute('CREATE TABLE steps (id integer primary key, attempt_id integer not null, type text not null)');
+    await sqlite.execute('CREATE UNIQUE INDEX steps_attempt_position_unique ON steps (attempt_id, type)');
+    await sqlite.execute('CREATE TABLE verification_attempts (id integer primary key, attempt_id integer not null, seq integer not null)');
+    await sqlite.execute('ALTER TABLE tasks ADD COLUMN merge_status text');
+    await sqlite.execute('ALTER TABLE attempts ADD COLUMN verified_ref text');
+
+    const second = await openAsyncDb(dataDir);
+    await second.close();
+    const tables = (await sqlite.execute("select name from sqlite_master where type = 'table'")).rows.map((r) => String(r.name));
+    expect(tables).not.toContain('steps');
+    expect(tables).not.toContain('verification_attempts');
+    expect(tables).toContain('workflow_step_runs');
+    const cols = async (table: string) => (await sqlite.execute(`pragma table_info(${table})`)).rows.map((r) => String(r.name));
+    expect(await cols('tasks')).not.toContain('merge_status');
+    expect(await cols('attempts')).not.toContain('verified_ref');
     sqlite.close();
     rmSync(dataDir, { recursive: true, force: true });
   });
@@ -224,5 +249,83 @@ describe('schema convergence onto the baseline (ADR-0007)', () => {
       client.close();
       rmSync(dataDir, { recursive: true, force: true });
     });
+  });
+});
+
+describe('workflow_step_runs Epic owner upgrade', () => {
+  it('rebuilds an older workflow_step_runs with a NOT NULL task_id, keeping Ticket rows', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'harmonic-sync-stepruns-'));
+    const first = await openAsyncDb(dataDir);
+    const taskId = (await first.write((d) => d.insert(tasks).values({ prompt: 'p', state: 'ready', workingDir: '/tmp/x', createdAt: 1, updatedAt: 1 } as typeof tasks.$inferInsert).returning().get())).id;
+    await first.close();
+    const sqlite = createClient({ url: `file:${join(dataDir, 'harmonic.db')}` });
+    await sqlite.execute('PRAGMA foreign_keys = OFF');
+    await sqlite.execute('DROP TABLE workflow_step_runs');
+    await sqlite.execute(
+      'CREATE TABLE `workflow_step_runs` (`id` integer PRIMARY KEY AUTOINCREMENT NOT NULL, `task_id` integer NOT NULL, `workflow_ref` text NOT NULL, `step_id` text NOT NULL, `position` integer NOT NULL, `action` text NOT NULL, `outcome` text, `outputs` text, `summary` text, `resolved_prompt` text, `attempt` integer, `started_at` integer NOT NULL, `ended_at` integer)',
+    );
+    await sqlite.execute(`INSERT INTO workflow_step_runs (task_id, workflow_ref, step_id, position, action, started_at) VALUES (${taskId}, 'w@1', 's', 0, 'run', 1)`);
+
+    const second = await openAsyncDb(dataDir);
+    await second.close();
+    const columns = (await sqlite.execute('pragma table_info(workflow_step_runs)')).rows;
+    expect(columns.map((r) => String(r.name))).toEqual(expect.arrayContaining(['workspace_id', 'epic_ref', 'attempt_id', 'session_row_id', 'harness', 'model', 'usage']));
+    expect(columns.find((r) => r.name === 'task_id')?.notnull).toBe(0);
+    expect((await sqlite.execute('select task_id, workspace_id, epic_ref from workflow_step_runs')).rows.map((r) => [r.task_id, r.workspace_id, r.epic_ref])).toEqual([[taskId, null, null]]);
+    const indexes = (await sqlite.execute("select name from sqlite_master where type = 'index' and tbl_name = 'workflow_step_runs'")).rows.map((r) => String(r.name));
+    expect(indexes).toEqual(expect.arrayContaining(['workflow_step_runs_epic_idx', 'workflow_step_runs_attempt_idx']));
+    sqlite.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+});
+
+describe('legacy tasks without a workspace', () => {
+  it('backfills a null workspace_id from the matching working_dir, creating the workspace when none exists', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'harmonic-sync-orphan-'));
+    const first = await openAsyncDb(dataDir);
+    await first.close();
+    const sqlite = createClient({ url: `file:${join(dataDir, 'harmonic.db')}` });
+    await sqlite.execute(
+      "INSERT INTO workspaces (name, working_dir, tracker_enabled, tracker_poll_interval_seconds, created_at, updated_at) VALUES ('known', '/tmp/known', 0, 60, 1, 1)",
+    );
+    const insertTask = (dir: string) =>
+      sqlite.execute(`INSERT INTO tasks (prompt, working_dir, state, origin, workspace_id, created_at, updated_at) VALUES ('p', '${dir}', 'cancelled', 'native', NULL, 1, 1)`);
+    await insertTask('/tmp/known');
+    await insertTask('/tmp/legacy-only');
+
+    const second = await openAsyncDb(dataDir);
+    await second.close();
+    const rows = (
+      await sqlite.execute('select t.working_dir as dir, w.working_dir as wdir from tasks t join workspaces w on w.id = t.workspace_id order by t.id')
+    ).rows.map((r) => [r.dir, r.wdir]);
+    expect(rows).toEqual([
+      ['/tmp/known', '/tmp/known'],
+      ['/tmp/legacy-only', '/tmp/legacy-only'],
+    ]);
+    expect((await sqlite.execute('select count(*) as c from tasks where workspace_id is null')).rows[0]?.c).toBe(0);
+    sqlite.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('leaves a legacy task unscoped, without wiping the database, when attaching it would duplicate a tracker_ref', async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), 'harmonic-sync-orphan-dup-'));
+    const first = await openAsyncDb(dataDir);
+    await first.close();
+    const sqlite = createClient({ url: `file:${join(dataDir, 'harmonic.db')}` });
+    await sqlite.execute(
+      "INSERT INTO workspaces (id, name, working_dir, tracker_enabled, tracker_poll_interval_seconds, created_at, updated_at) VALUES (7, 'known', '/tmp/known', 0, 60, 1, 1)",
+    );
+    const insertTask = (workspaceId: string) =>
+      sqlite.execute(`INSERT INTO tasks (prompt, working_dir, state, origin, tracker_ref, workspace_id, created_at, updated_at) VALUES ('p', '/tmp/known', 'cancelled', 'native', '12', ${workspaceId}, 1, 1)`);
+    await insertTask('7');
+    await insertTask('NULL');
+
+    const second = await openAsyncDb(dataDir);
+    await second.close();
+    expect((await sqlite.execute('select count(*) as c from tasks')).rows[0]?.c).toBe(2);
+    expect((await sqlite.execute('select count(*) as c from tasks where workspace_id is null')).rows[0]?.c).toBe(1);
+    expect((await sqlite.execute('select count(*) as c from workspaces where id = 7')).rows[0]?.c).toBe(1);
+    sqlite.close();
+    rmSync(dataDir, { recursive: true, force: true });
   });
 });

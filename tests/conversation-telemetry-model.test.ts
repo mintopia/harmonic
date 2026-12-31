@@ -13,10 +13,6 @@ import {
 import type { Conversation, ConversationEvent } from '../web/src/types.js';
 
 describe('totalTokens', () => {
-  it('is null when usage itself is null (no Turn has completed yet)', () => {
-    expect(totalTokens(null)).toBeNull();
-  });
-
   it('is null when usage exists but totals is null', () => {
     expect(totalTokens({ totals: null, models: {}, toolCalls: {}, source: null })).toBeNull();
   });

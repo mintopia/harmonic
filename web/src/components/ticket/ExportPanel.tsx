@@ -149,7 +149,7 @@ export function ExportPanel({
           <span className="ml-auto" />
           <button type="button" className={`${btnGhost} gap-1.5`} disabled={busy} aria-busy={busy} onClick={exportAgain}>
             <Icon name="refresh" className={`size-4 ${busy ? 'motion-safe:animate-spin' : ''}`} />
-            {busy ? 'Exporting…' : 'Export again'}
+            {busy ? 'Exporting…' : latest ? 'Export again' : 'Export'}
           </button>
           <a href={target.downloadUrl} download className={`${btnPrimary} gap-1.5 no-underline`}>
             <Icon name="download" className="size-4" />
@@ -169,12 +169,12 @@ export function ExportPanel({
         {latest ? (
           <Latest latest={latest} noun={target.noun} />
         ) : (
-          <p className="mt-3 pb-3.5 text-small text-muted">Nothing has been exported for this {target.noun} yet. Export again builds one, or Download saves a copy.</p>
+          <p className="mt-3 pb-3.5 text-small text-muted">Nothing has been exported for this {target.noun} yet. Export builds one, or Download saves a copy.</p>
         )}
         {earlier.length > 0 && (
-          <details className="group border-t border-hairline">
+          <details className="group/export border-t border-hairline">
             <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 text-small [&::-webkit-details-marker]:hidden">
-              <Icon name="chevron-down" className="size-3 -rotate-90 text-faint transition-transform duration-150 group-open:rotate-0" />
+              <Icon name="chevron-down" className="size-3 -rotate-90 text-faint transition-transform duration-150 group-open/export:rotate-0" />
               <span className="font-semibold text-muted">Earlier Exports ({earlier.length})</span>
               <span className="ml-auto" />
               <span className={statePill(earlier[0]!.disposition)}>{humanState(earlier[0]!.disposition)}</span>

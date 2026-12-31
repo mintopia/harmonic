@@ -26,6 +26,7 @@ async function render(reason: string, escalationCause: Task['escalationCause'] =
     if (path === `/api/tasks/${task.id}/attempts/timeline`) return new Response(JSON.stringify({ attempts: [], budgetBase: 0, total: 0 }));
     if (path === `/api/tasks/${task.id}/attempts`) return new Response(JSON.stringify({ attempts: [], total: 0 }));
     if (path === `/api/tasks/${task.id}/timeline`) return new Response(JSON.stringify({ events: [], total: 0 }));
+    if (path === `/api/tasks/${task.id}/workflow-vars`) return new Response(JSON.stringify({ workflowRef: null, workflow: null, vars: [], snapshot: null }));
     return new Response(JSON.stringify(task));
   });
   return mountComponent(
@@ -51,13 +52,8 @@ describe('unconfigured Harness escalation gate', () => {
     expect(button(host, 'Retry')).toBeDefined();
     expect(button(host, 'Close')).toBeDefined();
     expect(host.textContent).toContain(
-      "Routing Label bulk routes to Harness opencode, which is not configured. No Attempt was started. Configure the Harness in Global settings › Integrations › Harnesses, change the label's route in Settings › Execution › Routing Labels, or set a Harness on this Ticket.",
+      "Routing Label bulk routes to Harness opencode, which is not configured. No Attempt was started. Configure the Harness in Global settings › Integrations › Harnesses, change the label's route in Settings › Running Tickets › Routing Labels, or set a Harness on this Ticket.",
     );
-  });
-
-  it('ignores a reason that only reads like the harness message', async () => {
-    const host = await render(REASON);
-    expect(button(host, 'Retry', true)).toBeUndefined();
   });
 
   it('hides the actions for any other reason', async () => {

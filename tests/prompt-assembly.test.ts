@@ -1,29 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { baselineConfig } from '../src/config.js';
-import type { PromptFragments } from '../src/domain/prompt-fragments.js';
+import { bundledEnginePrompts, CRITIC_VERDICT_CONTRACT, READ_ONLY_RESTRAINT, type EnginePrompts } from '../src/domain/bundled-prompts.js';
 import {
+  assembleStepPrompt,
+  buildWorkflowCriticPrompt,
   composeAttemptPrompt,
-  composeCommitNudge,
-  composeContinuePrompt,
-  composeDriveOpening,
-  composeEpicResolvePrompt,
   composePauseMessage,
   composePeerContext,
-  peerFrame,
-  placePriorContext,
-  planAttemptContext,
   renderConflictPrompt,
   renderEpicRefreshPrompt,
-  type AttemptContextFacts,
   type AttemptPromptInput,
-  type PeerEntry,
 } from '../src/execution/prompt-assembly.js';
-import { renderFragment } from '../src/execution/prompt-template.js';
+import { renderPrompt } from '../src/execution/prompt-template.js';
 
-const defaults = (): PromptFragments => ({ ...baselineConfig().promptFragments });
-
-const peerSection = (held: readonly PeerEntry[], fragments: PromptFragments): string =>
-  composePeerContext(held, fragments).replace(`\n\n${renderFragment('peerLine', fragments)}`, '');
+const defaults = (): EnginePrompts => bundledEnginePrompts();
 
 const OPERATOR = '## Operator message\n\nfocus on X';
 const HEAL =
@@ -62,10 +51,6 @@ describe('composeAttemptPrompt', () => {
 
   it('a fresh Session replaces the opening with the prior-session context', () => {
     expect(composeAttemptPrompt(input({ seed: 'focus on X', freshSessionContext: 'PRIOR' }), defaults())).toBe(`PRIOR\n\n${OPERATOR}`);
-  });
-
-  it('a fresh Session without prior context keeps the opening', () => {
-    expect(composeAttemptPrompt(input({ seed: 'focus on X', freshSessionContext: null }), defaults())).toBe(`OPEN\n\n${OPERATOR}`);
   });
 
   it('self-heal follows the opening, and an operator seed follows self-heal', () => {
@@ -120,103 +105,56 @@ describe('peer context', () => {
   it('sends only the peer line when nothing is held', () => {
     expect(composePeerContext([], defaults())).toBe(PEER_LINE);
   });
-
-  it('never re-expands braces in peer text', () => {
-    expect(peerSection([{ taskId: 1, harness: 'claude', text: 'literal {messages} {text}' }], defaults())).toContain('literal {messages} {text}');
-    expect(peerFrame({ id: 1, harness: 'claude' }, '$& {taskId}', defaults())).toBe('Message from Task #1 (Claude):\n\n$& {taskId}');
-  });
-});
-
-describe('Drive opening and Continue prompt', () => {
-  const fields = { taskId: '5', skill: '/implement', ref: '42', url: 'http://x/42', title: 'T', description: 'B' };
-  const drive = { prompt: '{skill} {ref} {title}', unattendedReminder: 'Task {taskId} {taskId}.' };
-
-  it('fills the template and appends the reminder with the Task id', () => {
-    expect(composeDriveOpening(drive, fields)).toBe('/implement 42 T\n\nTask 5 5.');
-  });
-
-  it('inserts trimmed feedback between the template and the reminder', () => {
-    expect(composeDriveOpening(drive, fields, '  fix it  ')).toBe('/implement 42 T\n\n## Feedback from the previous attempt\n\nfix it\n\nTask 5 5.');
-    expect(composeDriveOpening(drive, fields, '   ')).toBe('/implement 42 T\n\nTask 5 5.');
-  });
-
-  it('puts the unattended reminder after the Continue prompt', () => {
-    expect(composeContinuePrompt({ continuePrompt: 'Go on, task {taskId}.', unattendedReminder: 'Task {taskId}.' }, 5)).toBe('Go on, task 5.\n\nTask 5.');
-  });
 });
 
 describe('resolver prompts', () => {
-  it('renderConflictPrompt expands fragments, then fills merge placeholders', () => {
+  it('renderConflictPrompt expands includes, then fills merge placeholders', () => {
     const out = renderConflictPrompt(
-      'Turn {turn}: {taskBranch} into {baseBranch} at {baseDir}\n{paths}\n{fragment.note}',
-      { note: 'NOTE {baseDir}' },
-      { turn: 2, baseBranch: 'develop', taskBranch: 'task/1', unmergedPaths: ['a.ts', 'b.ts'], baseDir: '/w' },
+      'Turn {turn}: {taskBranch} into {baseBranch} at {baseDir}\n{paths}\n${{ prompts.conflictResolution }}',
+      { ...defaults(), conflictResolution: 'NOTE {baseDir} of {repoDir}' },
+      { turn: 2, baseBranch: 'develop', taskBranch: 'task/1', unmergedPaths: ['a.ts', 'b.ts'], baseDir: '/w', repoDir: '/home/services/api' },
     );
-    expect(out).toBe('Turn 2: task/1 into develop at /w\n- a.ts\n- b.ts\nNOTE /w');
+    expect(out).toBe('Turn 2: task/1 into develop at /w\n- a.ts\n- b.ts\nNOTE /w of /home/services/api');
   });
 
   it('renderEpicRefreshPrompt maps the refresh context onto the merge placeholders', () => {
-    const out = renderEpicRefreshPrompt('{defaultBranch}|{branch}|{detail}|{baseDir}|{baseBranch}|{taskBranch}', {}, {
+    const out = renderEpicRefreshPrompt('{defaultBranch}|{branch}|{detail}|{baseDir}|{repoDir}|{baseBranch}|{taskBranch}', defaults(), {
       defaultBranch: 'develop',
       branch: 'epic/3',
       detail: 'D',
       worktreePath: '/wt',
+      repoDir: '/home',
     });
-    expect(out).toBe('develop|epic/3|D|/wt|epic/3|develop');
-  });
-
-  it('composeEpicResolvePrompt joins prompt, failing verification and suffix with blank lines', () => {
-    const fragments = { ...defaults(), epicFailingVerification: 'FAILED: {reason}' };
-    const out = composeEpicResolvePrompt({
-      resolvePrompt: 'Fix {ref} {title} {description} {url}',
-      resolveSuffix: 'Push to {branch}.',
-      fragments,
-      epic: { ref: '3', title: 'Epic three', body: '$& body', url: 'http://x/3' },
-      reason: 'tests red',
-      branch: 'epic/3',
-    });
-    expect(out).toBe('Fix 3 Epic three $& body http://x/3\n\nFAILED: tests red\n\nPush to epic/3.');
-  });
-});
-
-describe('attempt context planning', () => {
-  const facts = (over: Partial<AttemptContextFacts> = {}): AttemptContextFacts => ({
-    seeded: false,
-    healing: false,
-    continuesOpenAttempt: false,
-    freshSession: false,
-    condensedContinuation: false,
-    ...over,
-  });
-
-  it.each([
-    ['a seeded fresh Session puts the prior context in place of the opening', facts({ seeded: true, freshSession: true }), 'freshSessionContext'],
-    ['a seeded turn in an open Session needs no prior context', facts({ seeded: true }), null],
-    ['a self-heal condenses the prior Session', facts({ healing: true }), 'condensed'],
-    ['a self-heal outranks a fresh-Session seed', facts({ healing: true, seeded: true, freshSession: true }), 'condensed'],
-    ['a condensed continuation condenses the prior Session', facts({ condensedContinuation: true }), 'condensed'],
-    ['an unseeded plain turn needs none', facts(), null],
-  ] as const)('%s', (_name, input, slot) => {
-    expect(planAttemptContext(input).priorSlot).toBe(slot);
-  });
-
-  it('replaces the whole prompt only when the turn continues an open Attempt', () => {
-    expect(planAttemptContext(facts({ continuesOpenAttempt: true })).seedMode).toBe('replace-all');
-    expect(planAttemptContext(facts()).seedMode).toBe('append');
-  });
-
-  it('places the prior context in exactly the planned slot, treating empty text as absent', () => {
-    expect(placePriorContext('freshSessionContext', 'ctx')).toEqual({ freshSessionContext: 'ctx', condensed: null });
-    expect(placePriorContext('condensed', 'ctx')).toEqual({ freshSessionContext: null, condensed: 'ctx' });
-    expect(placePriorContext('condensed', '')).toEqual({ freshSessionContext: null, condensed: null });
-    expect(placePriorContext(null, 'ctx')).toEqual({ freshSessionContext: null, condensed: null });
+    expect(out).toBe('develop|epic/3|D|/wt|/home|epic/3|develop');
   });
 });
 
 describe('nudge templates', () => {
-  it('expands fragment references in the commit nudge and pause message', () => {
-    const fragments = { ...defaults(), conflictResolution: 'SHARED' };
-    expect(composeCommitNudge('Commit. {fragment.conflictResolution}', fragments)).toBe('Commit. SHARED');
-    expect(composePauseMessage('Stop. {fragment.conflictResolution}', fragments)).toBe('Stop. SHARED');
+  it('expands included prompts in the pause message', () => {
+    const prompts = { ...defaults(), conflictResolution: 'SHARED' };
+    expect(composePauseMessage('Stop. ${{ prompts.conflictResolution }}', prompts)).toBe('Stop. SHARED');
+  });
+});
+
+describe('assembleStepPrompt', () => {
+  const prompts = defaults();
+
+  it('lays a critic step out as the operator prompt, then the engine guard and verdict contract, in order', () => {
+    const segments = assembleStepPrompt('critic', 'Judge the candidate.', prompts);
+    expect(segments.map((s) => [s.source, s.label])).toEqual([
+      ['operator', 'Your prompt'],
+      ['engine', 'Read-only critic guard'],
+      ['engine', 'Verdict contract'],
+    ]);
+    const [operator, guard, contract] = segments;
+    expect(operator!.text).toBe('Judge the candidate.');
+    expect(guard!.text).toContain(renderPrompt('criticRole', prompts, { readOnlyRestraint: READ_ONLY_RESTRAINT }));
+    expect(guard!.text).toContain(renderPrompt('criticSecurity', prompts));
+    expect(contract!.text).toContain(CRITIC_VERDICT_CONTRACT);
+    expect(segments.map((s) => s.text).join('\n\n')).toBe(buildWorkflowCriticPrompt('Judge the candidate.', prompts));
+  });
+
+  it('sends an agent step its prompt alone', () => {
+    expect(assembleStepPrompt('agent', 'Do the work.', prompts)).toEqual([{ source: 'operator', label: 'Your prompt', text: 'Do the work.' }]);
   });
 });

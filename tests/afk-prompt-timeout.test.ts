@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { startServer, stubHarness, waitFor, seedLocalMarkdownTicket, type TestServer } from './helpers.js';
 import type { MirrorInput } from '../src/domain/tasks.js';
 import { trackerRef } from '../src/tracker/adapter.js';
+import { runnerTimings } from '../src/execution/runner.js';
 
 const git = (dir: string, ...args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
 const tmpDirs: string[] = [];
@@ -32,8 +33,10 @@ describe('afk drive loop — finish_task + lost prompt response → verify, not 
   let server: TestServer;
   let wsId: number;
   let ref = 42_600;
+  const { lifecycleSettleGraceMs } = runnerTimings;
 
   beforeAll(async () => {
+    runnerTimings.lifecycleSettleGraceMs = 500;
     server = await startServer({
       ...stubHarness(),
       defaults: { isolationMode: 'worktree' },
@@ -44,6 +47,7 @@ describe('afk drive loop — finish_task + lost prompt response → verify, not 
     wsId = (await server.app.ctx.workspaces.list())[0]!.id;
   });
   afterAll(async () => {
+    runnerTimings.lifecycleSettleGraceMs = lifecycleSettleGraceMs;
     await server.close();
     for (const d of tmpDirs) rmSync(d, { recursive: true, force: true });
   });
@@ -51,7 +55,7 @@ describe('afk drive loop — finish_task + lost prompt response → verify, not 
   const mirroredAfk = (ref: number): MirrorInput => ({
     trackerRef: trackerRef(ref),
     prompt: `ticket ${ref}\n\nbody`,
-    workflow: 'implement',
+    issueWorkflow: 'implement',
     wayfinderType: null,
     mapRef: null,
     closed: false,

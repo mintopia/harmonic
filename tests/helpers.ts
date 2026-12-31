@@ -1,18 +1,30 @@
 import { DatabaseSync } from 'node:sqlite';
+import { parse, stringify } from 'yaml';
 import type { CorsPolicy } from '../src/server/cors.js';
+import { safeSegment } from '../src/archive/task-archive.js';
+import { WorkflowStepRunStore } from '../src/domain/workflow-step-runs.js';
 import { randomBytes, scryptSync } from 'node:crypto';
 import { copyFileSync, mkdtempSync, rmSync, existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { buildApp, type App } from '../src/server/app.js';
-import type { AppConfig, DeepPartial, HarnessId } from '../src/config.js';
+import type { AppConfig, DeepPartial } from '../src/config.js';
+import type { HarnessId } from '../src/domain/harness.js';
 import { createAcpCriticDrive, type CriticHarnessDrive } from '../src/verification/critic.js';
 import { openAsyncDb, type AsyncDbHandle } from '../src/db/async.js';
 import { settings, workspaces } from '../src/db/schema.js';
 import type { ScheduledJobRegistration } from '../src/scheduler/scheduler.js';
 import type { DistributionMode } from '../src/distribution-mode.js';
 import { SettingsStore } from '../src/server/settings-store.js';
+import { NO_RETIRED } from '../src/domain/retired-settings.js';
+import { planSettingsMigration } from '../src/domain/settings-workflow-migration.js';
+import { parseLegacyGlobal, parseLegacyWorkspace, pickLegacyGlobal, withLegacyGlobal, type LegacyGlobalPatch, type LegacySettings, type LegacyWorkspacePatch } from '../src/domain/legacy-execution-settings.js';
+import { splitLegacyConfig, type LegacyConfigOverrides } from './helpers/legacy-settings.js';
+
+export type { LegacyConfigOverrides };
+import { PromptLibrary } from '../src/domain/prompt-library-store.js';
+import { WorkflowLibrary } from '../src/domain/workflow-library-store.js';
 import { WorkspaceService } from '../src/domain/workspaces.js';
 import { BackgroundWork } from '../src/error-handling.js';
 import { spawn } from 'node:child_process';
@@ -62,20 +74,19 @@ export async function seedWorkspace(db: AsyncDbHandle, workingDir: string = proc
 export const STUB_HARNESS = join(import.meta.dirname, 'stub-harness.mjs');
 
 /**
- * Cancel every still-`running` Task on `server` and wait for its Run to settle.
- * Test hygiene: a hung `exit:'hang'` Run a test leaves behind keeps its harness
- * process and run slot until it settles, which can leak into later tests in the
- * same file. Call from `afterEach`/`afterAll` in files that start hanging Runs.
- * Best-effort — a Run that already settled between the list and the cancel is fine.
+ * Cancel every `working` or `paused` Task, so no hung Harness leaks and none
+ * holds its folder against the next test in the file.
  */
 export async function cancelRunningTasks(server: TestServer): Promise<void> {
-  const running = (await server.app.ctx.tasks.list()).filter((t) => t.state === 'working');
-  await Promise.all(running.map((t) => server.app.ctx.runner.cancelForTask(t.id).catch(() => {})));
-  await waitFor(async () => {
-    const still = (await server.app.ctx.tasks.list()).filter((t) => t.state === 'working');
-    return still.length === 0 ? true : undefined;
-  }).catch(() => {});
+  for (const task of await server.app.ctx.tasks.list({ state: ['working', 'paused'] })) {
+    // 409 means the Task settled between the list and the cancel.
+    const { status } = await server.api('POST', `/api/tasks/${task.id}/cancel`);
+    if (status !== 200 && status !== 409) throw new Error(`cancelling task ${task.id} failed with ${status}`);
+  }
 }
+
+/** A fresh folder for a Task that must run alongside another: direct-mode Tasks sharing one take turns. */
+export const ownWorkingDir = (): string => mkdtempSync(join(tmpdir(), 'harmonic-own-dir-'));
 
 /**
  * Seed a local-markdown ticket file so the mirrored close-after-merge step can
@@ -114,6 +125,7 @@ export function stubHarness(harnessId: HarnessId = 'claude'): DeepPartial<AppCon
     // Point the chat default at the stub too, so its model stays one of the
     // stub harness's models (the config schema enforces chat.model ∈ models).
     chat: { harness: harnessId, model: 'stub-model' },
+    excludedDirectories: ['.git', 'node_modules'],
   } as DeepPartial<AppConfig>;
 }
 
@@ -226,7 +238,7 @@ export function writeOpenCodeUsageDb(
   db.close();
 }
 
-// Kept a margin below vitest's 20s testTimeout (vitest.config.ts) so a never-met
+// Kept well below vitest's 60s testTimeout (vitest.config.ts) so a never-met
 // condition rejects with the clear message below instead of the harness killing
 // the test with an opaque timeout.
 export const DEFAULT_WAITFOR_TIMEOUT_MS = 15_000;
@@ -252,6 +264,27 @@ export async function waitForTaskDone(server: TestServer, taskId: number): Promi
     }
     return body.state === 'done';
   });
+}
+
+export async function waitForCleanupSteps(server: TestServer, taskId: number): Promise<{ cleanupIds: string[]; steps: { stepId: string; outcome: string | null }[] }> {
+  return waitFor(async () => {
+    const { body } = await server.api('GET', `/api/tasks/${taskId}/workflow-steps`);
+    return body.cleanupIds.every((id: string) => body.steps.some((s: { stepId: string; outcome: string | null }) => s.stepId === id && s.outcome !== null)) ? body : undefined;
+  });
+}
+
+/** Removes a directory a just-killed Harness may still be writing to. rmSync's own maxRetries never rescans, so one late file defeats it. */
+export async function removeDir(dir: string): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    try {
+      rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOTEMPTY' || Date.now() > deadline) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
 }
 
 export interface FirehoseClient {
@@ -287,6 +320,8 @@ export interface TestServer {
   baseUrl: string;
   dataDir: string;
   app: App;
+  /** Sets the pre-workflow settings the test's migrated workflows are planned from. */
+  legacy: LegacyExecutionControl;
   /** Session token, usable as the WebSocket subprotocol for `/api/ws` connections. */
   sessionToken: string;
   /** Authenticated JSON fetch helper: returns { status, body } without throwing. */
@@ -317,7 +352,7 @@ export async function captureRunEnv(
 }
 
 let dbTemplatePath: string | undefined;
-async function migratedDbTemplate(): Promise<string> {
+export async function migratedDbTemplate(): Promise<string> {
   if (!dbTemplatePath) {
     const dir = mkdtempSync(join(tmpdir(), 'harmonic-db-template-'));
     const handle = await openAsyncDb(dir);
@@ -336,8 +371,94 @@ function testPasswordSettingsValue(): string {
   return cachedAuthValue;
 }
 
+const VERIFIER_OVERLAY_KEY = /^(task|epic)(Pre|Post)Merge(Commands|Critics)$/;
+
+export interface LegacyExecutionControl {
+  setWorkspace(workspaceId: number, patch: { [K in keyof LegacyWorkspacePatch]?: LegacyWorkspacePatch[K] | null }): Promise<void>;
+}
+
+function legacySettingsOf(global: LegacyGlobalPatch, workspaces: ReadonlyMap<number, LegacyWorkspacePatch>): LegacySettings {
+  return {
+    global: parseLegacyGlobal(withDefaultTimeouts(global)),
+    workspaces: new Map([...workspaces].map(([id, patch]) => [id, parseLegacyWorkspace(withDefaultTimeouts(patch))])),
+  };
+}
+
+function withDefaultTimeouts<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(withDefaultTimeouts) as T;
+  if (value === null || typeof value !== 'object') return value;
+  const copy: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (key === 'timeoutSeconds' && typeof entry === 'number') copy[key] = 'command' in value ? 600 : 300;
+    else if (VERIFIER_OVERLAY_KEY.test(key) && typeof entry === 'string') copy[key] = JSON.stringify(withDefaultTimeouts(JSON.parse(entry)));
+    else copy[key] = withDefaultTimeouts(entry);
+  }
+  return copy as T;
+}
+
+/** Settings changed after boot re-plan the migrated workflows, as the first-boot migration would have planned them. */
+function replanWorkflowsOnSettingsChange(app: App, legacyGlobal: LegacyGlobalPatch): LegacyExecutionControl {
+  const legacyWorkspaces = new Map<number, LegacyWorkspacePatch>();
+  const store = app.ctx.settingsStore;
+  const prompts = (app.ctx.runner as unknown as { promptLibrary: PromptLibrary }).promptLibrary;
+  const updateGlobal = store.updateGlobal.bind(store);
+  const setOverrides = store.setOverrides.bind(store);
+  const replan = async (): Promise<void> => {
+    const rows = await app.ctx.workspaces.list();
+    const plan = await planSettingsMigration({ config: withDefaultTimeouts(store.getGlobal()), legacy: legacySettingsOf(legacyGlobal, legacyWorkspaces), retired: store.getRetired(), workspaces: withDefaultTimeouts(rows), promptText: (code) => prompts.operatorText(code) });
+    for (const entry of plan.prompts) {
+      if (prompts.operatorText(entry.code) === entry.text) continue;
+      if (prompts.hasOperatorEntry(entry.code)) await prompts.update(entry.code, entry.description, entry.text);
+      else await prompts.create(entry.code, entry.description, entry.text);
+    }
+    for (const workflow of plan.workflows) {
+      const existing = app.ctx.workflows.list().find((entry) => entry.name === workflow.name);
+      if (existing?.text !== workflow.text) await app.ctx.workflows.save(workflow.name, workflow.text);
+    }
+    const planned = new Map(plan.workspaceWorkflows.map((entry) => [entry.workspaceId, entry.workflow]));
+    for (const row of rows) {
+      const current = store.getOverrides(row.id).workflow;
+      const wanted = planned.get(row.id) ?? null;
+      if (wanted !== null ? current !== wanted : current?.startsWith('migrated-')) await setOverrides(row.id, { workflow: wanted });
+    }
+  };
+  store.updateGlobal = async (patch) => {
+    const config = await updateGlobal(patch);
+    await replan();
+    return config;
+  };
+  store.setOverrides = async (workspaceId, patch) => {
+    await setOverrides(workspaceId, patch);
+    await replan();
+  };
+  return {
+    setWorkspace: async (workspaceId, patch) => {
+      const next: Record<string, unknown> = { ...legacyWorkspaces.get(workspaceId) };
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === null) delete next[key];
+        else next[key] = value;
+      }
+      legacyWorkspaces.set(workspaceId, next as LegacyWorkspacePatch);
+      await replan();
+    },
+  };
+}
+
+/** Runner options carrying the workflows the first-boot migration would write for `config`, so a directly-built Runner runs the pipeline those settings describe. */
+export async function migratedWorkflowOptions(config: AppConfig, dir: string, legacy: LegacyGlobalPatch = {}): Promise<{ config: AppConfig; promptLibrary: PromptLibrary; workflows: { library: WorkflowLibrary } }> {
+  const promptLibrary = new PromptLibrary(dir);
+  await promptLibrary.load();
+  const library = new WorkflowLibrary(dir);
+  await library.load();
+  promptLibrary.attachWorkflows(library);
+  const plan = await planSettingsMigration({ config: withDefaultTimeouts(config), legacy: legacySettingsOf(legacy, new Map()), retired: NO_RETIRED, workspaces: [], promptText: (code) => promptLibrary.operatorText(code) });
+  for (const entry of plan.prompts) await promptLibrary.create(entry.code, entry.description, entry.text);
+  for (const workflow of plan.workflows) await library.save(workflow.name, workflow.text);
+  return { config: { ...config, defaults: { ...config.defaults, workflow: plan.globalWorkflow } }, promptLibrary, workflows: { library } };
+}
+
 export async function startServer(
-  configOverrides?: DeepPartial<AppConfig>,
+  legacyConfigOverrides?: LegacyConfigOverrides,
   opts: {
     dataDir?: string;
     password?: string;
@@ -356,10 +477,19 @@ export async function startServer(
     installMode?: Parameters<typeof buildApp>[0]['installMode'];
     guardMissing?: boolean | undefined;
     corsOrigins?: CorsPolicy | undefined;
+    kubernetesClientFactory?: Parameters<typeof buildApp>[0]['kubernetesClientFactory'];
+    podApiFactory?: Parameters<typeof buildApp>[0]['podApiFactory'];
   } = {},
 ): Promise<TestServer> {
+  const { config: configOverrides, legacy: legacyGlobal } = splitLegacyConfig(legacyConfigOverrides);
   const dataDir = opts.dataDir ?? mkdtempSync(join(tmpdir(), 'harmonic-test-'));
   const fastAuth = opts.password === undefined;
+  if (Object.keys(legacyGlobal).length > 0) {
+    mkdirSync(dataDir, { recursive: true });
+    const path = join(dataDir, 'settings.yaml');
+    const stored = existsSync(path) ? (parse(readFileSync(path, 'utf8')) as { global?: unknown; workspaces?: unknown }) : {};
+    writeFileSync(path, stringify({ ...stored, global: withLegacyGlobal(stored.global, pickLegacyGlobal(legacyGlobal)), workspaces: stored.workspaces ?? {} }));
+  }
   if (!existsSync(join(dataDir, 'harmonic.db'))) {
     mkdirSync(dataDir, { recursive: true });
     copyFileSync(await migratedDbTemplate(), join(dataDir, 'harmonic.db'));
@@ -380,6 +510,8 @@ export async function startServer(
     installMode: opts.installMode,
     guardMissing: opts.guardMissing,
     corsOrigins: opts.corsOrigins,
+    kubernetesClientFactory: opts.kubernetesClientFactory,
+    podApiFactory: opts.podApiFactory,
     // Heavy synchronous test setup can trip the event-loop stall monitor.
     reliabilityTuning: { eventLoop: { enabled: false } },
   });
@@ -391,6 +523,7 @@ export async function startServer(
   await app.ctx.asyncDb.write((d) =>
     d.insert(workspaces).values({ name: 'Default', workingDir: workspaceDir, createdAt: now, updatedAt: now }).run(),
   );
+  const legacy = replanWorkflowsOnSettingsChange(app, legacyGlobal);
   await app.listen({ port: 0, host: '127.0.0.1' });
   const { port } = app.server.address() as AddressInfo;
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -432,13 +565,14 @@ export async function startServer(
     baseUrl,
     dataDir,
     app,
+    legacy,
     sessionToken,
     api,
     anonApi,
     close: async () => {
       await app.close();
-      rmSync(dataDir, { recursive: true, force: true });
-      rmSync(workspaceDir, { recursive: true, force: true });
+      await removeDir(dataDir);
+      await removeDir(workspaceDir);
     },
   };
 }
@@ -462,6 +596,14 @@ export function executionPlumbing() {
 export async function withArchivedPrompt<T extends { taskId: number | null; number: number; prompt: string | null } | undefined>(server: TestServer, run: T, containing?: string): Promise<T extends undefined ? undefined : NonNullable<T>> {
   if (!run || run.taskId === null) return run as never;
   const task = await server.app.ctx.tasks.get(run.taskId);
-  const prompts = await server.app.ctx.archive.readArchivedPromptSegments(task, run.number, 'implementation/prompt.md');
+  const stepRuns = await new WorkflowStepRunStore(server.app.ctx.asyncDb).listForAttempt((run as unknown as { id: number }).id);
+  const prompts: string[] = [];
+  for (const step of stepRuns.filter((row) => row.action === 'agent')) {
+    const locator = `steps/${step.attempt ?? '_'}-${safeSegment(step.stepId)}-${step.id}/prompt.md`;
+    prompts.push(...((await server.app.ctx.archive.readArchivedPromptSegments(task, run.number, locator)) ?? []));
+  }
   return { ...run, prompt: (containing === undefined ? prompts?.at(-1) : prompts?.findLast((prompt) => prompt.includes(containing))) ?? null } as never;
 }
+
+/** Wraps a 2-space-indented `steps:` list body in a single-pass `attempts:` block, so fixtures keep one-pass behaviour. */
+export const inBlock = (steps: string, max = 1): string => `  - attempts:\n      max: ${max}\n      steps:\n${steps.replace(/^(?=.)/gm, '      ')}`;

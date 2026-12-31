@@ -1,12 +1,15 @@
 import type { TrackerRef } from '../tracker/adapter.js';
 import type { EpicBaseGate } from './epic-coordinator.js';
 import type { TaskArchive } from '../archive/task-archive.js';
-import type { PromptFragmentOverrideKey } from '../domain/prompt-fragments.js';
+import type { WorkflowLibrary } from '../domain/workflow-library-store.js';
+import type { SecretService } from '../secrets/secret-service.js';
+import type { PromptLibrary } from '../domain/prompt-library-store.js';
 import type { AgentMessageStore } from '../domain/agent-messages.js';
 import type { AutoDrive } from './auto-drive.js';
 import type { TailerCadence } from './live-usage-tailer.js';
 import type { GitCircuitBreaker } from './git-failure.js';
 import type { PostMergeHook } from './branch-merge.js';
+import type { PodOpenerDeps } from './pod-opener.js';
 import type { TaskRow, AttemptRow, WorkspaceRow } from '../db/schema.js';
 import type { SessionRetirementHook } from '../domain/session-retirement-coordinator.js';
 import type { PersistedAttemptEvent } from '../domain/attempts.js';
@@ -16,6 +19,7 @@ import { type CriticHarnessDrive } from '../verification/critic.js';
 import type { CommandSpawn } from '../verification/command-verifier.js';
 import type { SpawnProcessGroup } from './process-groups.js';
 import type { FireAndForget } from '../error-handling.js';
+import type { RouteClassifier } from '../domain/route-classifier.js';
 
 export interface RunnerEvents {
   /** Fired after every run event is persisted (live streaming hook). */
@@ -24,7 +28,6 @@ export interface RunnerEvents {
   onAttemptLogEvent?: (event: LiveAttemptEvent) => void;
   /** The critic turn's ACP session updates, on their own channel (same shape as
    * `onAttemptLogEvent`) so a running critic streams as its own chat. */
-  onCriticLogEvent?: (event: LiveAttemptEvent) => void;
   /** Fired whenever a run reaches a terminal state. */
   onAttemptFinished?: (run: AttemptRow) => void;
   /** Fired ~1s while a run tails its native log. */
@@ -51,6 +54,10 @@ export interface RunnerOptions {
   /** Held Agent Messages injected at Attempt start. */
   agentMessages?: AgentMessageStore;
   archive?: TaskArchive;
+  /** Where Tickets find their Task Execution Workflow; absent → only the bundled workflows, with no secrets. */
+  workflows?: { library: WorkflowLibrary; secrets?: SecretService; workspaceName?: (workspaceId: number) => Promise<string>; pods?: Pick<PodOpenerDeps<TaskRow>, 'targets' | 'passes' | 'apiFactory'>; podTranscriptDir?: string };
+  /** Source of the Epic fix prompt text; absent → bundled prompts only. */
+  promptLibrary?: PromptLibrary;
   isGloballyPaused?: () => boolean;
   onGloballyPaused?: (taskId: number) => Promise<void>;
   events?: RunnerEvents;
@@ -80,29 +87,20 @@ export interface RunnerOptions {
         | 'guardrailBudget'
         | 'guardrailProgress'
         | 'toolTimeoutMinutes'
-        | 'taskPreMergeCommands'
-        | 'taskPreMergeCritics'
-        | 'taskPostMergeCommands'
-        | 'taskPostMergeCritics'
-        | 'epicPreMergeCommands'
-        | 'epicPreMergeCritics'
         | 'maxAttempts'
         | 'contextReuseTokenLimit'
-        | 'taskPrompt'
         | 'pauseMessage'
-        | PromptFragmentOverrideKey
         | 'agentMessagesEnabled'
-        | 'driveCommitNudge'
-        | 'mergeConflictPrompt'
         | 'mergeEpicConflictPrompt'
         | 'mergeEpicRefreshPrompt'
-        | 'verifyEpicResolveSuffix'
       > &
-        Partial<Pick<WorkspaceRow, 'workingDir'>>)
+        Partial<Pick<WorkspaceRow, 'name' | 'workingDir' | 'codeRepository' | 'workflow' | 'workflowLabels' | 'workflowVars' | 'modelOptions'>>)
     | undefined
   >;
   /** The agent-critic drive; the real one spawns the builder's configured harness as a contained read-only reviewer. */
   criticDrive: CriticHarnessDrive;
+  /** The Route Classifier consulted at each Attempt start; absent means no classification. */
+  routeClassifier?: RouteClassifier;
   commandSpawn: CommandSpawn;
   spawnProcessGroup: SpawnProcessGroup;
   fireAndForget: FireAndForget;
@@ -130,4 +128,11 @@ export interface Workspace {
   worktree?: { repoDir: string; path: string };
   baseRev?: string;
   startDirty?: boolean;
+  childRepoStarts?: ChildRepoStart[];
+}
+
+export interface ChildRepoStart {
+  dir: string;
+  baseOid: string | null;
+  dirty: boolean;
 }

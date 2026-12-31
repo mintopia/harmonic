@@ -86,23 +86,30 @@ group:
   Member's own worktree forks off it and merges back onto it as it
   finishes. Once every Member has merged there, the Epic runs its own
   verification against that branch before merging it into your base and
-  deleting it.
+  deleting it. If a Member runs in Kubernetes, Harmonic also pushes
+  `epic/<ref>` to `origin` in each repo so the pod can fetch it, and deletes
+  it there afterwards. Any unpushed commits on your base branch are pushed
+  with it. Epics that never use Kubernetes are never pushed.
 - **All-direct Epics** never cut a branch. Members commit straight onto
   your base branch as they finish, and once the last one's done the Epic
   is just marked complete, with no separate merge and no Epic
   verification step.
+
+With Child Repos, the Epic branches in every switched-on repo, then merges to
+every repo it changed, or to none. Its merge steps name the repo they ran in.
+See [Home Repos](/work/home-repos/).
 
 See [Branches & worktrees](/work/branches-and-worktrees/#epics)
 for the git-level diagram of both paths.
 
 ## Configure Epic verification
 
-Beyond what each Member checks on its own, you can add a check that runs
-against the whole Epic before it merges: any number of commands, plus
-named critics, run against the integration branch as it stands once every
-Member is in. Switch **Settings → Verification** to the Epic scope to set
-it up. It's off until you add at least one command or critic there, same
-as task-level verification.
+Beyond what each Member checks on its own, the `epic` workflow checks the
+whole Epic before it merges: its steps run against the integration branch as
+it stands once every Member is in. Edit the `epic` workflow in
+[Workflows](/work/workflows/) to change the commands, add or remove the
+`critic` step, or change how many Passes it gets to fix a failure. Settings
+no longer has a Verification tab.
 
 ## When a Member gets stuck
 
@@ -114,7 +121,7 @@ You'll see it called out in the board's attention count and sitting in
 the blocked column when you expand the band.
 
 If the Epic's own verification is stuck, failed and out of automatic
-attempts, the Epic page shows an escalation panel of its own: a text box
+Passes, the Epic page shows an escalation panel of its own: a text box
 for guidance and two ways forward, **Continue with guidance** (keeps
 working from where it left off) or **Retry and start fresh** (requeues
 with a clean run). Either way, add what the resolver got wrong and it

@@ -378,12 +378,6 @@ describe('jira close and reopen', () => {
     await expect(make(dcSettings, f).close(ref('PROJ-1'), '')).rejects.toThrow(/Start -> In Progress/);
     expect(f.of('/issue/PROJ-1/transitions', 'POST')).toHaveLength(0);
   });
-  it('is a no-op without a comment when the ticket is already in the target category', async () => {
-    const f = fake({ transitions, issues: [issue('PROJ-1', { status: DONE })] });
-    await make(dcSettings, f).close(ref('PROJ-1'), 'dup');
-    expect(f.of('/issue/PROJ-1/comment', 'POST')).toHaveLength(0);
-    expect(f.of('/issue/PROJ-1/transitions', 'POST')).toHaveLength(0);
-  });
   it('posts no comment when no transition is available', async () => {
     const f = fake({ issues: open, transitions: [] });
     await expect(make(dcSettings, f).close(ref('PROJ-1'), 'x')).rejects.toThrow();

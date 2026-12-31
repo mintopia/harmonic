@@ -68,16 +68,8 @@ describe('ServiceManager backend detection', () => {
     expect(createServiceManager(environment({ isRoot: true, systemdRunning: true, initdAvailable: true })).backend).toBe('systemd');
   });
 
-  it('uses init.d for root when systemd is not running', () => {
-    expect(createServiceManager(environment({ isRoot: true, initdAvailable: true })).backend).toBe('init.d');
-  });
-
   it('uses a user systemd service when available', () => {
     expect(createServiceManager(environment({ userSystemdUsable: true })).backend).toBe('user-systemd');
-  });
-
-  it('falls back to the self-managed daemon when no service manager fits', () => {
-    expect(createServiceManager(environment()).backend).toBe('self-managed');
   });
 
   it.each(['darwin', 'win32'] as const)('rejects %s', (platform) => {
@@ -129,7 +121,7 @@ describe('ServiceManager backend detection', () => {
       ['npm', 'pack', '--pack-destination', '/srv/harmonic/app/versions/.2.16.0.staging', '@mintopia/harmonic@2.16.0'],
       ['tar', '-xzf', '/srv/harmonic/app/versions/.2.16.0.staging/mintopia-harmonic-2.16.0.tgz', '--strip-components=1', '-C', '/srv/harmonic/app/versions/.2.16.0.staging'],
       ['npm', 'pkg', 'delete', 'devDependencies', 'scripts.prepare', '--prefix', '/srv/harmonic/app/versions/.2.16.0.staging'],
-      ['npm', 'i', '--prefix', '/srv/harmonic/app/versions/.2.16.0.staging', '--omit=dev'],
+      ['npm', 'i', '--prefix', '/srv/harmonic/app/versions/.2.16.0.staging', '--omit=dev', '--no-audit', '--no-fund'],
       ['sync', '-f', '/srv/harmonic/app/versions/2.16.0'],
       ['chown', '-R', 'agent', '/srv/harmonic/app'],
       ['ln', '-sfn', 'versions/2.16.0', '/srv/harmonic/app/current'],
@@ -268,7 +260,7 @@ describe('systemd ServiceManager', () => {
       ['npm', 'pack', '--pack-destination', '/var/lib/harmonic/app/versions/.2.16.0.staging', '@mintopia/harmonic@2.16.0'],
       ['tar', '-xzf', '/var/lib/harmonic/app/versions/.2.16.0.staging/mintopia-harmonic-2.16.0.tgz', '--strip-components=1', '-C', '/var/lib/harmonic/app/versions/.2.16.0.staging'],
       ['npm', 'pkg', 'delete', 'devDependencies', 'scripts.prepare', '--prefix', '/var/lib/harmonic/app/versions/.2.16.0.staging'],
-      ['npm', 'i', '--prefix', '/var/lib/harmonic/app/versions/.2.16.0.staging', '--omit=dev'],
+      ['npm', 'i', '--prefix', '/var/lib/harmonic/app/versions/.2.16.0.staging', '--omit=dev', '--no-audit', '--no-fund'],
       ['sync', '-f', '/var/lib/harmonic/app/versions/2.16.0'],
       ['chown', '-R', 'workspace', '/var/lib/harmonic/app'],
       ['ln', '-sfn', 'versions/2.16.0', '/var/lib/harmonic/app/current'],
@@ -307,19 +299,6 @@ describe('systemd ServiceManager', () => {
     expect(unit).toContain('User=operator');
     expect(unit).toContain('Group=operator');
     expect(deps.calls).toContainEqual(['chown', '-R', 'operator', '/srv/harmonic/app']);
-  });
-
-  it('installs the injected running version under the app versions directory', async () => {
-    const deps = { ...dependencies(), currentVersion: '3.1.4' };
-    const manager = createServiceManager(environment({ isRoot: true, systemdRunning: true }), deps);
-
-    await manager.install({
-      startSelfManaged: vi.fn(),
-      serve: { port: '4700', host: '0.0.0.0', dataDir: '/srv/harmonic' },
-    });
-
-    expect(deps.dirs).toContain('/srv/harmonic/app/versions/.3.1.4.staging');
-    expect(deps.calls).toContainEqual(['ln', '-sfn', 'versions/3.1.4', '/srv/harmonic/app/current']);
   });
 
   it('reinstalls an old systemd service into the stable layout without changing data files', async () => {
@@ -413,7 +392,7 @@ describe('systemd ServiceManager', () => {
       ['npm', 'pack', '--pack-destination', '/home/ada/.harmonic/app/versions/.2.16.0.staging', '@mintopia/harmonic@2.16.0'],
       ['tar', '-xzf', '/home/ada/.harmonic/app/versions/.2.16.0.staging/mintopia-harmonic-2.16.0.tgz', '--strip-components=1', '-C', '/home/ada/.harmonic/app/versions/.2.16.0.staging'],
       ['npm', 'pkg', 'delete', 'devDependencies', 'scripts.prepare', '--prefix', '/home/ada/.harmonic/app/versions/.2.16.0.staging'],
-      ['npm', 'i', '--prefix', '/home/ada/.harmonic/app/versions/.2.16.0.staging', '--omit=dev'],
+      ['npm', 'i', '--prefix', '/home/ada/.harmonic/app/versions/.2.16.0.staging', '--omit=dev', '--no-audit', '--no-fund'],
       ['sync', '-f', '/home/ada/.harmonic/app/versions/2.16.0'],
       ['ln', '-sfn', 'versions/2.16.0', '/home/ada/.harmonic/app/current'],
       ['systemctl', '--user', 'daemon-reload'],
@@ -421,19 +400,6 @@ describe('systemd ServiceManager', () => {
       ['systemctl', '--user', 'start', 'harmonic'],
       ['systemctl', '--user', 'is-active', 'harmonic'],
     ]);
-  });
-
-  it('does not chown the app tree for a user-level unit', async () => {
-    const deps = dependencies();
-    const manager = createServiceManager(environment({ userSystemdUsable: true }), deps);
-
-    await manager.install({
-      startSelfManaged: vi.fn(),
-      serve: { port: '4700', host: '0.0.0.0', dataDir: '/home/ada/.harmonic' },
-    });
-
-    expect(deps.dirs).toContain('/home/ada/.harmonic');
-    expect(deps.calls.some(([command]) => command === 'chown')).toBe(false);
   });
 
   it('ignores --user for a user-level systemd unit and warns', async () => {

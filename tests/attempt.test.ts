@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { WorkflowStepRunStore } from '../src/domain/workflow-step-runs.js';
 import { type AppConfig, baselineConfig, type DeepPartial } from '../src/config.js';
 import { type AsyncDbHandle, openAsyncDb } from '../src/db/async.js';
 import { apiKeys } from '../src/db/schema.js';
@@ -6,11 +7,14 @@ import { AttemptSettleCoordinator } from '../src/domain/attempt-settle.js';
 import { AttemptStore } from '../src/domain/attempts.js';
 import { TaskService } from '../src/domain/tasks.js';
 import { type SettingsStore } from '../src/server/settings-store.js';
-import { allWorkspaces, captureRunEnv, makeSettingsStore, startServer, stubHarness, type TestServer, waitFor, connectFirehose, seedWorkspace } from './helpers.js';
+import { allWorkspaces, captureRunEnv, makeSettingsStore, startServer, stubHarness, type TestServer, waitFor, seedWorkspace } from './helpers.js';
 import { eq } from 'drizzle-orm';
 import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { resolveGuardrails } from '../src/domain/setting-override.js';
+import { pricesForHarness } from '../src/domain/pricing.js';
+import { failureReasonKey, failuresByReason, isExecutionFailure, type FailedAttempt } from '../src/domain/attempt-failure.js';
 
 describe('attempt-log', () => {
   describe('GET /api/attempts/:id/log (issue #242)', () => {
@@ -135,37 +139,6 @@ describe('attempt-log', () => {
       const { body } = await server.api('GET', `/api/attempts/${attemptId}/log`);
 
       expect(body).toEqual({ status: 'unavailable', liveCursor: 0 });
-    });
-
-    it('reads the Critic log from the Archive copy when the native transcript is gone', async () => {
-      const { attemptId, taskId } = await finishedRun();
-      const { archive, attempts, tasks, verificationAttempts } = server.app.ctx;
-      const attempt = await attempts.get(attemptId);
-      const criticPath = join(logDir, 'critic-proj', 'critic-sess.jsonl');
-      mkdirSync(join(logDir, 'critic-proj'), { recursive: true });
-      writeFileSync(criticPath, transcriptBody);
-      const row = await verificationAttempts.append(attemptId, {
-        mechanism: 'critic',
-        inputOid: 'a'.repeat(40),
-        verdict: 'pass',
-        summary: 's',
-        output: 'o',
-        transcriptPath: criticPath,
-        harness: 'claude',
-      });
-      const writer = archive.criticStep(await tasks.get(taskId), attempt.number, 'pre-merge', 'critic-1');
-      await writer.copyNative('claude', criticPath);
-      await writer.close();
-
-      expect((await server.api('GET', `/api/verification-attempts/${row.id}/log`)).body.status).toBe('available');
-      unlinkSync(criticPath);
-      const { body } = await server.api('GET', `/api/verification-attempts/${row.id}/log`);
-      expect(body.status).toBe('available');
-      expect(body.events).toHaveLength(2);
-      expect(body.events[0].attemptId).toBe(attemptId);
-
-      rmSync(join(server.dataDir, 'archive'), { recursive: true, force: true });
-      expect((await server.api('GET', `/api/verification-attempts/${row.id}/log`)).body).toEqual({ status: 'unavailable', liveCursor: 0 });
     });
   });
 });
@@ -389,21 +362,9 @@ describe('attempt-timeline-route', () => {
       await server.close();
     });
 
-    it('serves the same ordered timeline over REST and WebSocket', async () => {
-      const { messages, close } = await connectFirehose(server);
-
+    it('serves each Attempt with its step runs in execution order', async () => {
       const created = await server.api('POST', '/api/tasks', { prompt: 'timeline parity' });
       const attempt = await server.app.ctx.attempts.ensureForRun(created.body.id, 1, 10);
-      const implementation = await server.app.ctx.attempts.createStep(attempt.id, {
-        type: 'implementation',
-        logLocator: 'transcript:/tmp/session.jsonl',
-      });
-      await server.app.ctx.attempts.updateStep(implementation.id, {
-        state: 'passed',
-        verdict: 'pass',
-        startedAt: 11,
-        endedAt: 12,
-      });
       await server.app.ctx.attempts.setContinuation(attempt.id, {
         path: 'new-session-condensed',
         reason: 'context-tokens',
@@ -413,72 +374,157 @@ describe('attempt-timeline-route', () => {
         lastActiveAgeMs: 1,
         warmWindowMs: 60 * 60 * 1000,
       });
-      const verification = await server.app.ctx.attempts.createStep(attempt.id, {
-        type: 'verification',
-        command: 'npm test',
-        logLocator: 'verification_attempt:31',
-      });
-      await server.app.ctx.attempts.updateStep(verification.id, {
-        state: 'passed',
-        verdict: 'pass',
-        startedAt: 13,
-        endedAt: 14,
-      });
-      const run = await server.app.ctx.attempts.create(created.body.id);
-      await server.app.ctx.verificationAttempts.append(attempt.id, {
-        mechanism: 'command', inputOid: 'verified-sha', verdict: 'pass', summary: 'checks passed', output: '',
-      });
+      const stepRuns = new WorkflowStepRunStore(server.app.ctx.asyncDb);
+      const build = await stepRuns.start({ taskId: created.body.id, workflowRef: 'implement@1', stepId: 'build', position: 0, action: 'agent', attempt: 1, attemptId: attempt.id }, 11);
+      await stepRuns.finish(build.id, { outcome: 'pass', outputs: { stdout: '', exitCode: null }, summary: 'done' }, 12);
+      const test = await stepRuns.start({ taskId: created.body.id, workflowRef: 'implement@1', stepId: 'test', position: 1, action: 'run', attempt: 1, attemptId: attempt.id }, 13);
       await server.app.ctx.attempts.finish(attempt.id, 'escalated', 15, undefined, 'escalate');
-      server.app.ctx.bus.emit('attempt_changed', run);
-      await waitFor(async () => messages.find(
-        (message) => typeof message === 'object'
-          && message !== null
-          && Reflect.get(message, 'type') === 'attempt_timeline_changed'
-          && Reflect.get(message, 'taskId') === created.body.id,
-      ));
 
-      const event = messages.find(
-        (message) => typeof message === 'object'
-          && message !== null
-          && Reflect.get(message, 'type') === 'attempt_timeline_changed'
-          && Reflect.get(message, 'taskId') === created.body.id,
-      );
       const rest = await server.api('GET', `/api/tasks/${created.body.id}/attempts/timeline`);
 
       expect(rest.status).toBe(200);
-      expect(Reflect.get(event!, 'attempts')).toEqual(rest.body.attempts);
-      expect(rest.body.attempts[0].steps.map((step: { position: number }) => step.position)).toEqual([1, 2]);
-      expect(rest.body.attempts[0].verifiedSha).toBe('verified-sha');
+      expect(rest.body.attempts[0].stepRuns.map((run: { id: number; state: string }) => [run.id, run.state])).toEqual([[build.id, 'pass'], [test.id, 'running']]);
       expect(rest.body.attempts[0].escalationReason).toBe('escalate');
       expect(rest.body.attempts[0].continuation).toMatchObject({ path: 'new-session-condensed', contextTokens: 250_000 });
-      expect(rest.body.attempts[0].verifierStatuses).toEqual([
-        { mechanism: 'command', state: 'passed', reason: null },
-        { mechanism: 'critic', state: 'disabled', reason: 'Critic verification is disabled.' },
-      ]);
-      expect(rest.body.attempts[0].steps[1]).not.toHaveProperty('verifiedSha');
-      close();
+      for (const removed of ['steps', 'verifierStatuses', 'verifiedSha']) expect(rest.body.attempts[0]).not.toHaveProperty(removed);
     });
+  });
+});
 
-    it('broadcasts the timeline when a Step transitions mid-Attempt', async () => {
-      const { messages, close } = await connectFirehose(server);
+describe('AttemptStore.create Guardrail snapshot (issue #126, ADR-0019)', () => {
+  let dir: string;
+  let asyncDb: AsyncDbHandle;
+  let settingsStore: SettingsStore;
+  let tasks: TaskService;
+  let runStore: AttemptStore;
 
-      const created = await server.api('POST', '/api/tasks', { prompt: 'live phase' });
-      const attempt = await server.app.ctx.attempts.ensureForRun(created.body.id, 1, 10);
-      const verification = await server.app.ctx.attempts.createStep(attempt.id, { type: 'verification', command: 'npm test' });
-      await server.app.ctx.attempts.updateStep(verification.id, { state: 'running', startedAt: 11 });
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'harmonic-grs-'));
+    asyncDb = await openAsyncDb(dir);
+    await seedWorkspace(asyncDb);
+    settingsStore = await makeSettingsStore(dir);
+    tasks = new TaskService(asyncDb, () => baselineConfig(), allWorkspaces(asyncDb, settingsStore));
+    runStore = new AttemptStore(asyncDb);
+  });
+  afterEach(async () => {
+    await asyncDb.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
 
-      // The Attempt row never changes when Implementation gives way to Verify, so
-      // only `step_changed` can carry the live phase to the Task-detail timeline.
-      server.app.ctx.bus.emit('step_changed', { taskId: created.body.id });
+  it('captures the effective Guardrail config + price table onto the Run at start', async () => {
+    const task = await tasks.create({ prompt: 'snapshot me', state: 'ready' });
+    const config = baselineConfig();
+    const snapshot = {
+      guardrailConfig: resolveGuardrails({ guardrailBudget: null, guardrailProgress: null, toolTimeoutMinutes: null }, config),
+      priceTable: pricesForHarness(config.harnesses.claude),
+    };
 
-      const message = await waitFor(async () => messages.find(
-        (m) => typeof m === 'object' && m !== null
-          && Reflect.get(m, 'type') === 'attempt_timeline_changed'
-          && Reflect.get(m, 'taskId') === created.body.id,
-      ));
-      const steps = (Reflect.get(message!, 'attempts') as { steps: { type: string; state: string }[] }[])[0]!.steps;
-      expect(steps).toEqual([{ ...steps[0], type: 'verification', state: 'running' }]);
-      close();
+    const run = await runStore.create(task.id, { guardrails: snapshot });
+
+    expect(JSON.parse(run.guardrailConfig!).budget.wallClockMinutes).toBe(60);
+    expect(JSON.parse(run.priceTable!)['claude-sonnet-5']).toBeDefined();
+  });
+
+  it('is frozen: a later config change does not retroactively alter the stored snapshot', async () => {
+    const task = await tasks.create({ prompt: 'frozen snapshot', state: 'ready' });
+    const config = baselineConfig();
+    const originalSnapshot = {
+      guardrailConfig: resolveGuardrails({ guardrailBudget: null, guardrailProgress: null, toolTimeoutMinutes: null }, config),
+      priceTable: pricesForHarness(config.harnesses.claude),
+    };
+
+    const run = await runStore.create(task.id, { guardrails: originalSnapshot });
+    const originalPriceTable = run.priceTable;
+
+    const laterPrices = { 'claude-sonnet-5': { input: 999, output: 999, cacheRead: 999, cacheWrite: 999 } };
+    expect(laterPrices['claude-sonnet-5']).not.toEqual(pricesForHarness(config.harnesses.claude)['claude-sonnet-5']);
+
+    const refetched = await runStore.get(run.id);
+    expect(refetched.priceTable).toBe(originalPriceTable);
+    expect(JSON.parse(refetched.priceTable!)['claude-sonnet-5']).toEqual(pricesForHarness(config.harnesses.claude)['claude-sonnet-5']);
+  });
+});
+
+describe('AttemptStore.markInterrupted also fails an orphaned attempt\'s still-running steps', () => {
+  let dir: string;
+  let db: AsyncDbHandle;
+  let settingsStore: SettingsStore;
+  let tasks: TaskService;
+  let attempts: AttemptStore;
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'harmonic-crash-steps-'));
+    db = await openAsyncDb(dir);
+    await seedWorkspace(db);
+    settingsStore = await makeSettingsStore(dir);
+    tasks = new TaskService(db, () => baselineConfig(), allWorkspaces(db, settingsStore));
+    attempts = new AttemptStore(db);
+  });
+
+  afterEach(async () => {
+    await db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('fails the orphaned running attempt', async () => {
+    const task = await tasks.create({ prompt: 'crash mid-implementation', state: 'ready' });
+    const run = await attempts.create(task.id);
+    await attempts.addAgentDuration(run.id, 25);
+
+    const orphans = await attempts.markInterrupted();
+
+    expect(orphans.map((attempt) => attempt.id)).toEqual([run.id]);
+    expect(await attempts.get(run.id)).toMatchObject({ state: 'failed', reason: 'process-death', agentDurationMs: null });
+  });
+});
+
+describe('isExecutionFailure', () => {
+  it('counts a failed Run as an execution failure', () => {
+    expect(isExecutionFailure({ state: 'failed' })).toBe(true);
+  });
+
+  it('does not treat completed, cancelled, or still-running Runs as failures', () => {
+    expect(isExecutionFailure({ state: 'completed' })).toBe(false);
+    expect(isExecutionFailure({ state: 'cancelled' })).toBe(false);
+    expect(isExecutionFailure({ state: 'running' })).toBe(false);
+  });
+});
+
+describe('failureReasonKey', () => {
+  it("uses the Attempt's disposition-kind reason when present (ADR-0001 #388 S-E)", () => {
+    expect(failureReasonKey({ attemptReason: 'escalate', detailReason: 'boom' })).toBe('escalate');
+    expect(failureReasonKey({ attemptReason: 'guardrail-trip', detailReason: null })).toBe('guardrail-trip');
+  });
+
+  it("folds an 'interrupted' reason into process-death when no Attempt disposition exists", () => {
+    expect(failureReasonKey({ attemptReason: null, detailReason: 'interrupted' })).toBe('process-death');
+  });
+
+  it('buckets any other free-text reason as a generic error, and a bare failure as unknown', () => {
+    expect(failureReasonKey({ attemptReason: null, detailReason: 'some unique error message' })).toBe('failed');
+    expect(failureReasonKey({ attemptReason: null, detailReason: null })).toBe('unknown');
+  });
+});
+
+describe('failuresByReason', () => {
+  it('counts execution failures by reason bucket, collapsing free text via the Attempt disposition', () => {
+    const failures: FailedAttempt[] = [
+      { attemptReason: 'failed', detailReason: 'epic branch missing' },
+      { attemptReason: 'failed', detailReason: 'a totally different message' },
+      { attemptReason: 'process-death', detailReason: 'interrupted' },
+      { attemptReason: null, detailReason: 'interrupted' },
+      { attemptReason: 'guardrail-trip', detailReason: 'budget: 60m' },
+      { attemptReason: null, detailReason: null },
+    ];
+    expect(failuresByReason(failures)).toEqual({
+      failed: 2,
+      'process-death': 2,
+      'guardrail-trip': 1,
+      unknown: 1,
     });
+  });
+
+  it('returns an empty map for no failures', () => {
+    expect(failuresByReason([])).toEqual({});
   });
 });

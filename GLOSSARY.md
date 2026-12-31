@@ -16,6 +16,18 @@ at least one, and the last cannot be deleted. Deleting one is guarded (no
 in-flight work) and cascades to its Tasks, Attempts, and Conversations.
 _Avoid_: project, repo, context
 
+**Home Repo**:
+A **Workspace** whose directory is a git repository with other independent git
+repositories checked out inside it. It has one board and one Resolved Tracker,
+its own; its Tasks can change its **Child Repos**.
+_Avoid_: meta-repo, agent repo, monorepo, parent repo
+
+**Child Repo**:
+A git repository checked out inside a **Home Repo**, with its own history,
+remote and base branch. It is not a submodule, and the Home Repo does not track
+its files.
+_Avoid_: submodule, nested repo, sub-repo, project
+
 **Scope**:
 Whether a view is bound to one Workspace or to the whole instance. Two values:
 **Workspace scope** (the default — every page reads only the active Workspace)
@@ -85,28 +97,38 @@ ADR-0001.
 _Avoid_: job, item, run (deleted concept)
 
 **Attempt**:
-One iteration of a Task's implement→verify loop, and the single execution
-noun: it carries the Session it prompts over, Usage, Cost, guardrail scoping,
-the transcript locator, and its timeline of Steps (Implementation →
-Verification per command → per Critic), ending at a verdict. A failed verdict —
-command fail, critic reject, or `inconclusive` — feeds the next
-Attempt in the same worktree (counter +1); `maxAttempts` reached →
-*escalated*. The Attempt is the history unit on the Ticket page; a
-commit-your-work nudge increments nothing. The system never creates a new
-Ticket in response to failure. Crash recovery reasons about Attempts
-directly. An Epic is workable too — its Verification and resolve loop run as
-Attempts attached to the Epic (see Epic Attempt, ADR-0028).
-_Avoid_: retry, reattempt (old loop mechanisms collapsed into this counter);
-run, phase, candidate, self-heal (all deleted concepts, ADR-0001)
+One run of a Ticket's Task Execution Workflow, like a GitHub Actions run, and
+the single execution noun: it carries the Session it prompts over, Usage, Cost,
+guardrail scoping, the transcript locator, and its list of Step runs, ending at
+a verdict. A start or a Retry creates an Attempt; Accept and Resume continue
+the same one. A failed verdict — command fail, critic reject, or
+`inconclusive` — loops into the next **Pass** of the workflow's `attempts:`
+block inside the same Attempt and worktree; the block's `max` reached →
+*escalated*. The Attempt is the history unit on the Ticket page, shown as a
+header (state, cost, duration, model), a Pass selector, and its Step runs as
+ordered, expandable rows (ADR-0059). A commit-your-work nudge increments
+nothing. The system never creates a new Ticket in response to failure. Crash
+recovery reasons about Attempts directly. An Epic is workable too — see Epic
+Attempt (ADR-0028, ADR-0057).
+_Avoid_: retry, reattempt (use Retry for the operator action, Pass for the
+loop iteration); run, phase, candidate, self-heal (deleted concepts, ADR-0001)
 
-**Step**:
-One individually undertaken step within an Attempt, each a timeline row with
-its own logs and outcome: the **Implementation Step** (the agent implements
-and commits — only the agent ever commits), one **Verification Step** per
-configured command (ordered, fail-fast) and one per **Critic** (parallel), the
-commands gating the critics. There is no rebase step — base movement is
-reconciled by the merge commit, never by re-basing the work (ADR-0001).
-_Avoid_: task (the board unit), run, phase, stage
+**Pass**:
+One iteration of a workflow's `attempts:` block inside one Attempt, numbered
+from 1 and stored as `workflow_step_runs.attempt`, surfaced as `pass`. A failed
+Pass starts the next; `max` Passes exhausted → *escalated*. The Attempt view
+shows a Pass selector only when more than one Pass ran.
+_Avoid_: attempt (that is the whole run), iteration, round
+
+**Step run**:
+One execution of one workflow step within an Attempt, recorded in
+`workflow_step_runs`, the only step record. It has an outcome (none while
+running), summary, outputs, and for agent and critic steps its Session,
+harness, model and usage. Its kind follows the step's action: rebase, agent,
+check (`run`, `command`, `post-merge-check`), marker (`verify`), critic,
+publish (`merge`, `open-pr`, `artifact`), tracker (`close-ticket`, `comment`),
+cleanup. A Task's `currentStep` is its running Step run (ADR-0059).
+_Avoid_: step (alone, for the record), phase, stage
 
 **Activity Event**:
 One ACP `session/update` (message chunk, thought, tool call, plan update)
@@ -121,7 +143,7 @@ _Avoid_: log line, message, run event (pre-reset name)
 A small, immutable recorded signal an Attempt emits (agent-finish, verdicts,
 guardrail trips, lifecycle transitions) that routing derives from: every
 lifecycle transition is a deterministic function of recorded Facts — agent
-judgment lives inside the Implementation and Verification Steps, never in routing.
+judgment lives inside agent and critic Step runs, never in routing.
 _Avoid_: event (that is the Activity Event stream), log line, marker
 
 **Blocker**:
@@ -169,7 +191,7 @@ repo's `origin` remote (github.com, gitlab.com, otherwise a host that answers
 Forgejo's version endpoint or GitLab's web manifest); git is never detected and needs an explicit
 override. Overridable per Workspace. Independent of the Resolved Tracker: a Jira
 Workspace still has a Code Repository, and a Forgejo Workspace usually has the
-same host for both.
+same host for both. In a **Home Repo**, each **Child Repo** has its own.
 _Avoid_: code host, git provider, remote
 
 **Configured Tracker**:
@@ -216,8 +238,8 @@ disable global entries and add its own, never edit a global one; a label is
 unique within the resolved list. When an issue
 carries several, the first in the list wins, and the Ticket shows which label
 decided. Labels match case-insensitively. Precedence: an operator's explicit
-setting on the Ticket, then the Routing Label, then the Workspace default, then
-the global default. All-or-nothing: a Routing Label applies only when the operator
+setting on the Ticket, then the Routing Label, then the Route Classifier, then
+the Workspace default, then the global default. All-or-nothing: a Routing Label applies only when the operator
 has set neither Harness nor Model on the Ticket; setting either disables the route
 entirely. Re-resolved at every Attempt start, so relabelling an
 escalated Ticket retries it on the new route; an Attempt in flight is never
@@ -228,6 +250,29 @@ Workspace or global default. Distinct from Triage Labels, which mark workflow ro
 settings. Native Tasks carry no labels, so are never routed. (ADR-0049.)
 _Avoid_: agent label (an Agent is a running Session, not a configured choice),
 harness label, model label, profile
+
+**Route Classifier**:
+An AI decision that picks a Ticket's Harness + Model when neither the operator
+nor a Routing Label has. It reads the Ticket (title, description, labels) and
+its history (Attempt number, the previous Attempt's verdict and failure
+reason) and chooses one **Model Option**, giving a one-line reason. Backed
+by a TypeSafe decision model, an OpenAI-compatible endpoint, or a configured
+Harness. Re-run at every Attempt start, so it can move a failing Ticket to a
+stronger Model or another Harness (a Harness change starts a cold Session).
+If it cannot decide, it abstains and the Workspace default applies, visibly in
+Activity. Its Cost is counted on the Attempt it routed. Critics are never
+classified.
+_Avoid_: router, model picker, auto-routing
+
+**Model Option**:
+One operator-defined choice the Route Classifier may pick: a Harness + Model
+with a description of when it fits ("cheap, small fixes"), identified by a
+short code (e.g. `opus-deep`). The Route Classifier never picks outside the
+list, and a Task Execution Workflow step may name an option by its code.
+Defined globally as a list that a Workspace overlays additively, like Routing
+Labels; a Ticket may override an existing option for itself. A code resolves
+Ticket first, then Workspace, then global.
+_Avoid_: route candidate, profile, tier, preset
 
 **Secret**:
 A per-Workspace named credential (a Forgejo token, a Jira API token) stored
@@ -316,17 +361,59 @@ _Avoid_: story, ticket
 On a mirrored Task, the tracker ref of the parent Map issue; absent on native
 Tasks and on mirrored issues that belong to no Map.
 
-**Workflow**:
+**Issue Workflow**:
 Which mattpocock workflow a mirrored issue belongs to — **wayfinder**
 (charting: a Map and its decision tickets) or **implement** (build tickets
 from `/to-tickets`). Distinct skills, distinct roles, never conflated.
-Derived from labels.
-_Avoid_: pipeline, mode
+Derived from labels. Says what kind of work an issue is; how an Attempt
+executes it is the Task Execution Workflow.
+_Avoid_: Workflow (bare — ambiguous with Task Execution Workflow), pipeline,
+mode
+
+**Task Execution Workflow**:
+The definition of a Ticket's whole execution process: which Steps an Attempt
+runs and in what order, how each outcome moves to the next Step, how a failed
+Attempt loops into the next one and when the loop ends in Escalation, where an
+Escalation action resumes, and what happens at Merge and after it. Assigned
+like a Routing Label, with a Workspace and global default. The process
+Harmonic runs today is seeded on boot as ordinary, editable workflows (`implement`, `research`, `epic`). Written as steps that each call a **Workflow Action**,
+branch on step outcomes, read per-execution variables, and wrap the Attempt
+loop in one bounded block.
+_Avoid_: Workflow (bare), pipeline, phase, stage, mode, playbook
+
+**Workflow Action**:
+One built-in operation a Task Execution Workflow step can call: rebase, an
+agent turn, a verify command, a Critic, Merge, the post-merge check, ticket
+close, a tracker comment, cleanup, or an arbitrary shell command. The set is
+closed: operators compose Workflow Actions, they do not write new ones. Each
+reports an outcome (pass, fail, inconclusive, conflict) and outputs.
+_Avoid_: Action (bare — Escalation's Retry / Accept / Close are its actions),
+job, task, plugin
+
+**Workflow Label**:
+An operator-defined tracker label that picks a Ticket's Task Execution
+Workflow. A list separate from Routing Labels and independent of Harness and
+Model. Same rules: ordered, first match wins, defined globally with an
+additive Workspace overlay. Precedence: an operator's explicit choice on the
+Ticket, then the Workflow Label, then the Workspace default, then the global
+default. Resolved once when the Ticket starts working, never mid-loop.
+_Avoid_: routing label (that picks Harness + Model), workflow tag
+
+**Workflow Classifier**:
+An AI decision that picks a Ticket's Task Execution Workflow when neither the
+operator nor a Workflow Label has. A separate per-Workspace switch from the
+Route Classifier, off by default, and it shares that classifier's backend and
+settings. It chooses by name and description from the global library. Runs when
+the Ticket starts working and on Retry, never per Attempt, so an in-flight Ticket
+never switches. A wayfinder research Ticket is not classified. If it cannot
+decide, it abstains to the Workspace default, visibly in Activity. Its Cost is a
+routing line on the Ticket, separate from implementation Cost. Not a Step.
+_Avoid_: router, workflow picker, auto-workflow
 
 **Wayfinder Type**:
-The kind of a `workflow = wayfinder` decision ticket: *research*, *prototype*,
-*grilling*, or *task*. Null for *implement* Tasks — "implementation" is a
-Workflow, never a Wayfinder Type.
+The kind of an Issue Workflow *wayfinder* decision ticket: *research*,
+*prototype*, *grilling*, or *task*. Null for *implement* Tasks —
+"implementation" is an Issue Workflow, never a Wayfinder Type.
 
 **Agent-workable**:
 The derived flag that makes a Ticket eligible for pickup: `ready-for-agent`
@@ -334,8 +421,10 @@ present (the positive opt-in gate, re-synced from labels on every re-poll,
 issue #230) AND no open Blockers AND no Epic Hold. Never stored. **HITL is not in Harmonic**:
 a mirrored issue without the label is a human-only Ticket — it stays visible
 on the board (it may block others; rendered muted with a distinct HITL icon)
-but takes no actions and is updated only by mirroring until the tracker
-closes it. Assignment is never consulted. Ticket closure is a tracker act,
+but the Auto-Runner never picks it up and it is updated only by mirroring until
+the tracker closes it. The operator may still start it manually with **Run now**
+once it has no open Blockers; an Epic member gets its integration branch for
+that run like any agent-workable member. Assignment is never consulted. Ticket closure is a tracker act,
 mirrored in as an **output side-effect, never a control path** (ADR-0004): success is the verification
 verdict plus merge.
 _Avoid_: drive, afk, hitl (as stored modes — all deleted), mode, assignee
@@ -363,7 +452,7 @@ _Avoid_: downgrade, fallback, handoff, adopt / note-to-critic / un-escalate
 The prompt Harmonic injects to auto-run a mirrored Ticket: a settings
 template (global default, per-Workspace override — ADR-0009) of a workflow
 slash-command plus a short preamble, filled from the Task — `{skill}` from
-its Workflow / Wayfinder Type (research→`/research`,
+its Issue Workflow / Wayfinder Type (research→`/research`,
 implement→`/implement`), plus `{ref}` `{url}` `{title}` `{body}`. The
 preamble tells the agent to resolve the ticket end-to-end and comment +
 close it via the tracker doc's `gh` mechanics; the skills stay the source of
@@ -400,6 +489,10 @@ it. Its mere existence is the Epic's only persisted execution state. It is cut
 when the first worktree-mode Member becomes ready, so an Epic whose Members are
 all direct-mode never has one; Harmonic never switches the base checkout's
 branch.
+When a Member runs in Kubernetes it is also published to `origin`, in every
+repo, and deleted there on retirement unless it holds unmerged commits.
+In a **Home Repo** it is cut in every switched-on **Child Repo** too, each off
+the branch checked out there.
 _Avoid_: feature branch, epic branch
 
 **Refresh**:
@@ -407,7 +500,9 @@ Keeping an Integration branch fresh: whenever the default branch advances,
 merge it **into** each live Integration branch (merge, never rebase — Member
 worktrees fork off it and a rebase would rewrite history under them), under
 the same merge mutex as every other merge. A refresh conflict gets one
-bounded agent merge-resolution turn; a refresh that cannot complete is
+bounded agent merge-resolution turn, and whole-Epic integration waits while
+that turn runs in the Home Repo or any Child Repo; a refresh that cannot
+complete is
 **recorded quietly and retried on the next trigger, never raised as an
 operator hold** (ADR-0001). "Rebase" is not used anywhere in the model.
 _Avoid_: sync, catch-up merge
@@ -447,23 +542,27 @@ is complete, before the Epic merges to the default branch — the same command +
 Critic primitives as a Task stage, run **in place** in the Epic's worktree —
 catching breakage in the union of Members that each passed alone. A non-pass no
 longer just fail-safes: it drives a bounded **resolve loop** (see Epic Attempt),
-escalating the Epic only when the Attempt limit is spent (ADR-0028).
+escalating the Epic only when the Attempt limit is spent (ADR-0028). Expressed
+as steps of the Epic's Task Execution Workflow (ADR-0057).
 _Avoid_: whole-epic verification (renamed), final check
 
 **Epic Attempt**:
 An Attempt attached to an **Epic**, not a Task — the execution noun for the Epic
 Pre-Merge Verification and its resolve loop. Its loop is **inverted** from a
 Task's: it **verifies first** and spawns an agent **only on failure** (a clean
-first pass runs no agent). The resolve agent works in the Epic's worktree on
-`epic/<ref>`, driven by the editable **Epic resolve prompt**
-(`verify.epic.resolvePrompt`) plus injected failing-verifier feedback, bounded
-by normal `maxAttempts`; exhaustion Escalates the Epic through the same surface
-as a Task (ADR-0028).
+first pass runs no agent). It runs the Epic's Task Execution Workflow (the
+bundled `epic` one by default): one Epic Attempt per run, each verify pass a
+step-run attempt, as for a Ticket. The resolve agent works in the Epic's
+worktree on `epic/<ref>` with injected failing-step feedback, bounded by the
+workflow's `attempts.max`; exhaustion Escalates the Epic through the same
+surface as a Task (ADR-0028, ADR-0057). Rows from before ADR-0057, one per
+verify pass, remain as history.
 _Avoid_: integration task, epic run
 
 **Whole-Epic integrate**:
 Merging the Integration branch into the default branch — a merge commit under
-the mutex, the post-merge check on the merged default tip (the one **detached**
+the mutex (in a **Home Repo**, one in every changed repo, or in none), the
+post-merge check on the merged default tip (the one **detached**
 check left in the system, ADR-0028), revert-and-escalate on red (ADR-0001) —
 then retiring the branch. Runs only when the integrate gate is open and Epic
 Pre-Merge Verification passes; a cheap ancestor check first keeps it idempotent
@@ -579,7 +678,7 @@ satisfies dependent Tickets.
 
 **Merge**:
 The Ticket-level step after a passing verdict, one policy on every path
-(ADR-0001): under an in-process mutex per Workspace repository, an ordinary merge commit of the ticket
+(ADR-0001): under an in-process mutex per repository, an ordinary merge commit of the ticket
 branch — onto the Integration branch for an Epic Member, onto develop
 otherwise — then the deterministic verify commands once on the merged base
 tip. Green releases the mutex; red discards the merge and escalates. A
@@ -590,7 +689,9 @@ no one's commit is overwritten (ADR-0040). A verdict attaches to the Attempt,
 never to a SHA. When the merged branch is checked out in the base checkout,
 Harmonic brings its files forward path by path. It never switches that
 checkout's branch, overwrites the operator's uncommitted work, or lets a dirty
-checkout block the merge (ADR-0039).
+checkout block the merge (ADR-0039). A Task spanning several repos publishes
+only once every changed repo's merge is built, holding their mutexes in one
+fixed order. A rerun skips repos already merged (ADR-0060).
 _Avoid_: accept, merge gate, land (banned)
 
 ### Pause and Resume
@@ -646,12 +747,13 @@ _Avoid_: warm timer, cache TTL, warm clock
 
 **Harness**:
 An agent CLI that Harmonic drives to execute Attempts — Claude (Claude Code),
-Codex, Copilot, or OpenCode — exclusively over ACP. A **closed set of four**:
+Codex, Copilot, OpenCode, or Antigravity — exclusively over ACP. A **closed set of five**:
 each needs a code Adapter, so operators tune a Harness's config (command, args,
 env, its Model catalog) but cannot add a Harness. Each Harness owns a **Model
 catalog** and a single **`cacheWarmSeconds`** — the warm-window estimate that
-seeds a Session's derived warm-until. OpenCode runs unattended via its
-`--auto` spawn flag (it has no full-access ACP mode to flip into), and is a
+seeds a Session's derived warm-until. OpenCode and Antigravity have no
+full-access ACP mode, so each is given full access when it is spawned for an
+unattended Attempt; their Conversations still ask. OpenCode is a
 multi-**Provider** router whose catalog can be discovered at runtime (see
 Harness Capability). (ADR-0025.)
 _Avoid_: agent (ambiguous), backend, provider (a Provider is what a routing
@@ -679,12 +781,16 @@ _Avoid_: feature, plugin, extension
 
 **Model**:
 A first-class entry in a Harness's **Model catalog** —
-`{ id, price, contextWindow }` — the unit a Task, Conversation, or Subagent
+`{ id, price, contextWindow, subagentOnly }` — the unit a Task, Conversation, or Subagent
 pins. Owned by its Harness, so the same id may carry a *different* price under a
 different Harness (Copilot). The catalog is **open**: a custom id is a valid
 entry with no price / context window, so its Cost is flagged *incomplete*, never
 a fake zero. Selecting a different Harness **resets** the Model to that Harness's
-default rather than carrying a stale value. Cache warmth is a Harness property
+default rather than carrying a stale value. An entry may be **Subagent only**:
+priced so that Cost stays complete, but never offered as a choice, because the
+Harness runs it only for its own Subagents. Where a Harness treats reasoning
+effort as part of the model id (Antigravity), each effort is its own Model.
+Cache warmth is a Harness property
 (`cacheWarmSeconds`), not the Model's. (ADR-0022.)
 _Avoid_: model string, model name (a Model is a catalog entry, not a bare id)
 
@@ -733,8 +839,8 @@ enabled — the one-click **automation gate** that stops *new* pickups. It does
 orthogonal control (an operator may leave running Tasks alone while switching
 automation off, or freeze everything mid-flight without disabling automation).
 It also honours the Work Context
-House Rule as a pick predicate: it will not start an Attempt into a Work
-Context already occupied by a working Ticket.
+House Rule: it will not start an Attempt into a Work Context another Ticket
+already holds.
 _Avoid_: daemon, worker pool
 
 **Guardrail**:
@@ -757,29 +863,61 @@ The (Working Directory + branch) an automatic execution occupies — in *direct*
 mode the shared directory on its live branch, in *worktree* mode the Task's own
 worktree and branch. The unit of the **House Rule**: at most **one automatic
 execution per Work Context** may be working at once, so unverified work is
-never stacked on top of. Enforced by the Auto-Runner as a pick predicate
-(ADR-0001) — a scheduler predicate, never a lease.
+never stacked on top of. In *direct* mode it covers every repo the Ticket can
+change: two direct-mode Tickets take turns when one's Working Directory is the
+other's, or is a usable, switched-on **Child Repo** of it (ADR-0060). A
+*working* or *paused* Ticket holds it. The rule applies to every start, by the
+Auto-Runner or by hand; a Ticket that has to wait stays *ready* and names the
+holder. Checked when a Ticket starts (ADR-0001), never a lease.
 _Avoid_: workspace (that is the board container), sandbox
 
 **Verification**:
-The automated gate between implementation and Merge, run at **three configured
-stages**: `verify.task.preMerge` (in the worktree), `verify.task.postMerge`
-(after the merge to the Epic, revert-on-red), and the **Epic Pre-Merge
-Verification** (`verify.epic.preMerge`). Each stage is a pair of lists —
-**verify commands** (ordered, fail-fast, one Verification Step each) that
-**gate** the **Critics** (parallel, all-must-pass, every critic's feedback
-collected before the retry). A stage with zero verifiers passes; resolved
-global default with **per-stage, id-keyed** Workspace verifier overlays (ADR-0037). Any command
-fail or critic reject/*inconclusive* is a **failed Attempt** — feedback into
-the next Attempt, counter +1 (ADR-0003, ADR-0028). The verdict attaches to the
-Attempt, never to a SHA (ADR-0001); Merge never re-checks it. Everything runs
-**in place** in the worktree for that stage. Post-merge commands share the
-administrative worktree where their merge was built (ADR-0039).
-_Avoid_: review gate (deleted), Review Task / single critic (superseded — a
-Critic is a listable verifier now), validation, lint, test (more than either)
+The automated gate between implementation and Merge. For a Ticket it is the
+`run:`, `command` and `critic` steps of its Task Execution Workflow: commands
+run in order and fail fast, **Critics** run in parallel and all must pass, and
+any command fail or critic reject/*inconclusive* is a **failed Attempt**, with
+feedback into the next Attempt and the counter +1 (ADR-0003, ADR-0053). The
+`verify` step is a marker that always passes, and the Task-side
+`verify.task.*` settings are removed (ADR-0055). The **Epic Pre-Merge
+Verification** (`verify.epic.preMerge`) stays a configured stage of command and
+critic lists with **per-stage, id-keyed** Workspace overlays (ADR-0028,
+ADR-0037). The verdict attaches to the Attempt, never to a SHA (ADR-0001);
+Merge never re-checks it. Everything runs **in place** in the worktree for that
+stage.
+_Avoid_: review gate (deleted), Review Task / single critic (superseded), validation, lint, test (more than either)
+
+**Prompt Library**:
+The named prompts Harmonic and operators keep, each with a code and a
+description of what it is for. A Task Execution Workflow step uses a prompt
+either by its code or as literal text written into the step. A prompt may
+include another by code, so shared text is defined once. Bundled prompts ship
+unchanging; saving an edit to one creates an operator prompt under a new code. The pieces outside it are the Critic's
+read-only restraint and verdict contract, which the engine appends because it
+parses the reply.
+_Avoid_: template store, prompt bank, snippets
+
+**Execution Target**:
+Where a Task Execution Workflow step runs, named by `runs_on` on the workflow
+or on one step. `local` (the Harmonic host) is built in; operators add named
+Kubernetes targets, each starting a fresh pod per Ticket or per step.
+Configured globally; a Workspace may restrict which it uses.
+_Avoid_: runner (Auto-Runner), worker, node, agent (a running Session),
+sandbox
+
+**Repository Proxy**:
+The one git gateway a Kubernetes Execution Target's pods use, deployed once
+per cluster. It holds the real Code Repository credentials; a pod only holds
+a per-Ticket pass that lets it fetch its base branch and its own Ticket branch
+and push (force included) to that branch alone. Tags, deletes, other refs and
+forge API calls are refused. Harmonic's own checkpoint pushes go through it
+too.
+_Avoid_: git proxy, mirror, gateway (bare)
 
 **Critic**:
-A read-only reviewer verifier — its own Harness, model, and prompt — that judges
+A step in a Task Execution Workflow, not a separately configured thing: a
+read-only agent turn with its own Harness, Model and prompt (from the Prompt
+Library by code, or literal text) that judges the work in place and returns a
+verdict. Today's description follows. A read-only reviewer verifier — its own Harness, model, and prompt — that judges
 the candidate **in place**, **listable per stage** (many per stage, run in
 parallel, all-must-pass). A **task Critic** carries a prompt **pair**
 (`issuePrompt` / `noIssuePrompt`), chosen at run time by whether the Task has a
@@ -795,30 +933,13 @@ _Avoid_: review, reviewer Task (the single-critic name, superseded)
 
 **Resolved Prompt**:
 The final text actually sent to a Session for one prompt turn — an operator
-template with its tokens filled and every Harmonic-appended Prompt Fragment
-concatenated. It is exactly what the transcript renders and the Archive keeps,
+template with its tokens filled, every included prompt expanded, and the
+engine-appended Critic restraint and verdict contract concatenated. It is exactly what the transcript renders and the Archive keeps,
 and it is immutable once sent: editing the configured prompt changes only later
 turns (the settings "compiled preview" is the same assembly shown against sample
 tokens, not a record of what was sent).
 _Avoid_: compiled prompt (that is the settings preview), assembled prompt,
 final prompt
-
-**Prompt Fragment**:
-A named, individually-editable piece that composes into a Resolved Prompt — e.g.
-the critic's revision block, the read-only restraint, or the JSON verdict
-contract. Each is a setting (baseline default plus per-Workspace override,
-ADR-0022); a Fragment shared across prompts (the restraint) is defined once and
-reused rather than copied. Structural glue — ordering and whitespace — stays in
-code and is not a Fragment.
-_Avoid_: prompt piece, prompt section, snippet, segment
-
-**Prompt Anatomy**:
-The ordered Prompt Templates and Prompt Fragments that compose one kind of
-Resolved Prompt (Implementation turn, mid-Attempt nudges, merge conflict
-resolvers, Epic verification fix, critic review), and the condition under which
-each is included. Declared once in `src/domain/prompt-anatomy.ts`; the Prompts
-tab, its counts and search, and the compiled preview are generated from it.
-_Avoid_: message anatomy, prompt pieces
 
 **Continuation rule**:
 The deterministic choice at Attempt N+1: continue the prior Session (feedback
@@ -846,8 +967,8 @@ _Avoid_: root process (fine inside Process-Tree internals; the UI term is Agent)
 **Subagent**:
 A nested agent a Harness spawns within an Attempt or Conversation — itself a
 token-spending session with its own model and Usage. Discovered from the
-Harness's native logs; its Usage rolls up into the parent's. Claude and
-Copilot spawn them; Codex does not.
+Harness's native logs; its Usage rolls up into the parent's. Claude,
+Codex, Copilot and Antigravity spawn them.
 _Avoid_: helper, child task
 
 **Process Tree**:
@@ -860,7 +981,8 @@ _Avoid_: call graph
 **Harness Adapter**:
 The per-Harness code module behind which all harness-specific knowledge
 lives: spawn tweaks (quirk workarounds), the model pin — spawn-time env
-(Claude, Codex) or ACP `session/set_model` after `session/new` (Copilot) —
+(Claude, Codex) or ACP `session/set_model` after `session/new` (Copilot,
+OpenCode, Antigravity) —
 and the Usage Collector. Keyed by Harness; operator config holds only
 what is genuinely operator-tunable. Carries an **optional** `capabilities`
 extension point (see Harness Capability) that a Harness declares only if it
@@ -870,8 +992,8 @@ _Avoid_: plugin, driver
 **Usage Collector**:
 The per-Harness mechanism that parses the Harness's native session logs into
 Usage and the Process Tree — a per-model token breakdown across the parent and
-every Subagent session. Claude and Codex read jsonl transcripts; Copilot and
-OpenCode read their SQLite session stores. Each Harness has exactly one. ACP result metadata and OTel
+every Subagent session. Claude, Codex and Antigravity read jsonl transcripts;
+Copilot and OpenCode read their SQLite session stores. Each Harness has exactly one. ACP result metadata and OTel
 are no longer the source (see ADR 0009).
 _Avoid_: log parser (it is more than one log)
 

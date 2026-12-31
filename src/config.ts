@@ -5,23 +5,16 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { z } from 'zod';
-import { verdictContractError } from './verification/critic-schema.js';
+import { HARNESS_IDS } from './domain/harness.js';
 import { isModelPriced, pricesForHarness } from './domain/pricing.js';
-import { routingLabelIssueMessage, routingLabelIssues } from './domain/setting-override.js';
-import {
-  PROMPT_FRAGMENT_NAMES,
-  PROMPT_FRAGMENTS,
-  missingPromptFragmentTokens,
-  unknownFragmentRefs,
-  unknownFragmentIssues,
-  UNKNOWN_FRAGMENT_MESSAGE,
-  promptFragmentOverrideKey,
-  type PromptFragmentName,
-  type PromptFragmentOverrideKey,
-} from './domain/prompt-fragments.js';
+import { unconfiguredHarnessReason } from './domain/route.js';
+import { modelChoiceRefusal } from './domain/model-catalog.js';
+import { routingLabelIssueMessage, routingLabelIssues, workflowLabelIssues } from './domain/setting-override.js';
 
-export const HARNESS_IDS = ['claude', 'codex', 'copilot', 'opencode'] as const;
-export type HarnessId = (typeof HARNESS_IDS)[number];
+export const excludedDirectorySchema = z.string().min(1).refine(
+  (path) => path === path.split('/').filter(Boolean).join('/') && !path.includes('\\') && !path.split('/').includes('.') && !path.split('/').includes('..'),
+  'excluded directory must be a canonical relative path within the workspace',
+);
 
 export const ISOLATION_MODES = ['direct', 'worktree'] as const;
 export type IsolationMode = (typeof ISOLATION_MODES)[number];
@@ -29,36 +22,6 @@ export type IsolationMode = (typeof ISOLATION_MODES)[number];
 export const PRIORITIES = ['high', 'normal', 'low'] as const;
 export type Priority = (typeof PRIORITIES)[number];
 
-export const MERGE_FATES = ['auto-merge', 'open-PR', 'artifact'] as const;
-export type MergeFate = (typeof MERGE_FATES)[number];
-
-/** A Prompt Fragment's text: its `{fragment.<name>}` references must all name a Prompt Fragment, so none can reach the agent literally. */
-export function fragmentTemplateSchema(example: string): z.ZodString {
-  return z
-    .string()
-    .min(1)
-    .refine((text) => unknownFragmentRefs(text).length === 0, { message: UNKNOWN_FRAGMENT_MESSAGE })
-    .meta({ example });
-}
-
-export function promptFragmentSchema(name: PromptFragmentName): z.ZodString {
-  const required = PROMPT_FRAGMENTS[name].required;
-  return fragmentTemplateSchema(PROMPT_FRAGMENTS[name].label)
-    .refine((text) => missingPromptFragmentTokens(name, text).length === 0, {
-      message: `must contain ${required.map((token) => `{${token}}`).join(' ')}`,
-    })
-    .refine((text) => name !== 'criticVerdictContract' || verdictContractError(text) === undefined, {
-      message: 'must ask the critic for a JSON object with a "verdict" key and a "summary" key; without it every critic run is inconclusive',
-    });
-}
-
-export const promptFragmentsShape = Object.fromEntries(
-  PROMPT_FRAGMENT_NAMES.map((name) => [name, promptFragmentSchema(name)]),
-) as Record<PromptFragmentName, z.ZodString>;
-
-export const promptFragmentOverrideShape = Object.fromEntries(
-  PROMPT_FRAGMENT_NAMES.map((name) => [promptFragmentOverrideKey(name), promptFragmentSchema(name).nullable().optional()]),
-) as Record<PromptFragmentOverrideKey, z.ZodOptional<z.ZodNullable<z.ZodString>>>;
 
 export const modelPriceSchema = z.object({
   input: z.number().nonnegative().meta({ example: 3 }),
@@ -71,6 +34,8 @@ export const modelCatalogEntrySchema = z.object({
   id: z.string().min(1).meta({ example: 'sonnet-5' }),
   price: modelPriceSchema.optional(),
   contextWindow: z.number().int().positive().optional().meta({ example: 200000 }),
+  /** Priced for Cost but never selectable: the Harness runs it only for its own Subagents (ADR-0061). */
+  subagentOnly: z.boolean().optional().meta({ example: false }),
 });
 
 export const harnessConfigSchema = z.object({
@@ -126,7 +91,7 @@ export type VerificationCommand = z.infer<typeof verificationCommandSchema>;
  * An agent critic verifier: a read-only reviewer Harness with its own prompt and
  * model that judges the candidate diff.
  */
-const verificationCriticIdentitySchema = z.object({
+export const verificationCriticIdentitySchema = z.object({
   /** Stable identity, independent of `name` (operator-facing, not guaranteed
    * unique); assigned once on create when absent, never regenerated for an item
    * that already has one. */
@@ -141,12 +106,6 @@ const verificationCriticIdentitySchema = z.object({
   timeoutSeconds: z.number().int().positive().default(300).meta({ example: 300 }),
 });
 
-export const taskVerificationCriticSchema = verificationCriticIdentitySchema.extend({
-  issuePrompt: z.string().min(1).meta({ example: 'Review task {taskId} against issue {ref}: {title}. {description}' }),
-  noIssuePrompt: z.string().min(1).meta({ example: 'Review task {taskId} — {title}: {description}. Judge the candidate change.' }),
-});
-export type TaskVerificationCritic = z.infer<typeof taskVerificationCriticSchema>;
-
 export const epicVerificationCriticSchema = verificationCriticIdentitySchema.extend({
   prompt: z
     .string()
@@ -160,7 +119,7 @@ export type EpicVerificationCritic = z.infer<typeof epicVerificationCriticSchema
  * reorders/disables a global verifier by `ref` (its id) without editing it; a
  * `local` entry inlines a Workspace-owned verifier, fully editable.
  */
-function overlayEntrySchema<TItemKey extends string, TItem extends z.ZodType>(
+export function overlayEntrySchema<TItemKey extends string, TItem extends z.ZodType>(
   itemKey: TItemKey,
   itemSchema: TItem,
 ) {
@@ -176,25 +135,19 @@ function overlayEntrySchema<TItemKey extends string, TItem extends z.ZodType>(
 export const verificationCommandOverlayEntrySchema = overlayEntrySchema('command', verificationCommandSchema);
 export type VerificationCommandOverlayEntry = z.infer<typeof verificationCommandOverlayEntrySchema>;
 
-export const taskVerificationCriticOverlayEntrySchema = overlayEntrySchema('critic', taskVerificationCriticSchema);
-export type TaskVerificationCriticOverlayEntry = z.infer<typeof taskVerificationCriticOverlayEntrySchema>;
-
 export const epicVerificationCriticOverlayEntrySchema = overlayEntrySchema('critic', epicVerificationCriticSchema);
 export type EpicVerificationCriticOverlayEntry = z.infer<typeof epicVerificationCriticOverlayEntrySchema>;
 
 /** Overlay array: `null`/absent inherits every global in global order, enabled; a present array is the ordered overlay (ADR-0037). */
 export const verificationCommandOverrideSchema = z.array(verificationCommandOverlayEntrySchema);
-export const taskVerificationCriticOverrideSchema = z.array(taskVerificationCriticOverlayEntrySchema);
 export const epicVerificationCriticOverrideSchema = z.array(epicVerificationCriticOverlayEntrySchema);
 
 /** One verification stage; commands run before its independent critic list. */
-const verificationStageSchema = <TCritic extends z.ZodType>(criticSchema: TCritic) => z.object({
+export const verificationStageSchema = <TCritic extends z.ZodType>(criticSchema: TCritic) => z.object({
   commands: z.array(verificationCommandSchema),
   critics: z.array(criticSchema),
 });
-export const taskVerificationStageSchema = verificationStageSchema(taskVerificationCriticSchema);
 export const epicVerificationStageSchema = verificationStageSchema(epicVerificationCriticSchema);
-export type TaskVerificationStage = z.infer<typeof taskVerificationStageSchema>;
 export type EpicVerificationStage = z.infer<typeof epicVerificationStageSchema>;
 
 /** Wall-clock is mandatory; tokens and cost are opt-in (null = unset). The effective config is snapshotted onto an Attempt at start. */
@@ -220,11 +173,9 @@ export function unpricedModelsForCostCap(
     for (const m of harness.models) if (!isModelPriced(m.id, prices)) configured.add(`${harnessId}/${m.id}`);
     if (!isModelPriced(harness.defaultModel, prices)) configured.add(`${harnessId}/${harness.defaultModel}`);
   }
-  for (const stage of [config.verify.task.preMerge, config.verify.task.postMerge, config.verify.epic.preMerge]) {
-    for (const critic of stage.critics) {
-      const harness = config.harnesses[critic.harness];
-      if (harness && !isModelPriced(critic.model, pricesForHarness(harness))) configured.add(`${critic.harness}/${critic.model}`);
-    }
+  for (const critic of config.verify.epic.preMerge.critics) {
+    const harness = config.harnesses[critic.harness];
+    if (harness && !isModelPriced(critic.model, pricesForHarness(harness))) configured.add(`${critic.harness}/${critic.model}`);
   }
   return [...configured];
 }
@@ -239,28 +190,34 @@ export function criticModelMessage(critic: { name: string; model: string; harnes
   return `critic${critic.name ? ` "${critic.name}"` : ''} model '${critic.model}' is not in the ${critic.harness} harness's model list`;
 }
 
-/** Every Critic in `verify` whose Model is missing from its Harness's non-empty catalog. */
 export function criticModelIssues(
   verify: Pick<AppConfig, 'verify'>['verify'],
   harnesses: AppConfig['harnesses'],
 ): Array<{ path: (string | number)[]; message: string }> {
-  const stages = [
-    ['task', 'preMerge', verify.task.preMerge],
-    ['task', 'postMerge', verify.task.postMerge],
-    ['epic', 'preMerge', verify.epic.preMerge],
-  ] as const;
-  return stages.flatMap(([scope, phase, stage]) => stage.critics.flatMap((critic, index) => {
+  return verify.epic.preMerge.critics.flatMap((critic, index) => {
+    const path = ['verify', 'epic', 'preMerge', 'critics', index, 'model'];
+    const refusal = modelChoiceRefusal(harnesses, critic.harness, critic.model);
+    if (refusal) return [{ path, message: refusal }];
     const models = harnesses[critic.harness]?.models ?? [];
     if (models.length === 0 || models.some((m) => m.id === critic.model)) return [];
-    return [{ path: ['verify', scope, phase, 'critics', index, 'model'], message: criticModelMessage(critic) }];
-  }));
+    return [{ path, message: criticModelMessage(critic) }];
+  });
 }
 
-/** True when no verifier is configured for any stage. */
-export function verifyChannelsUnconfigured(verify: Pick<AppConfig, 'verify'>['verify']): boolean {
-  return [verify.task.preMerge, verify.task.postMerge, verify.epic.preMerge].every(
-    (stage) => stage.commands.length === 0 && stage.critics.length === 0,
-  );
+export function saveTimeModelChoiceIssues(config: AppConfig): Array<{ path: (string | number)[]; message: string }> {
+  const { harnesses, chat, classifier } = config;
+  const choices: Array<{ path: (string | number)[]; harness: string; model: string | null }> = [
+    ...Object.entries(harnesses).map(([id, { defaultModel }]) => ({ path: ['harnesses', id, 'defaultModel'], harness: id, model: defaultModel })),
+    { path: ['chat', 'model'], ...chat },
+    ...config.routingLabels.map(({ harness, model }, index) => ({ path: ['routingLabels', index, 'model'], harness, model })),
+    ...config.modelOptions.map(({ harness, model }, index) => ({ path: ['modelOptions', index, 'model'], harness, model })),
+    { path: ['classifier', 'model'], harness: classifier.harness ?? config.defaults.harness, model: classifier.model },
+  ];
+  const refused = choices.flatMap(({ path, harness, model }) => {
+    const message = model === null ? null : modelChoiceRefusal(harnesses, harness, model);
+    return message ? [{ path, message }] : [];
+  });
+  return [...refused, ...criticModelIssues(config.verify, harnesses)];
 }
 
 export const EXPORT_STATES = ['done', 'cancelled', 'deleted'] as const;
@@ -295,7 +252,7 @@ export const redactPatternsSchema = z.array(redactPatternSchema);
 export const routingLabelSchema = z.object({
   label: z.string().trim().min(1).meta({ example: 'reasoning' }),
   harness: z.enum(HARNESS_IDS).meta({ example: 'claude' }),
-  /** Empty means the Harness's default model; ids are not validated against the catalog. */
+  /** Empty means the Harness's default model. */
   model: z.string().meta({ example: 'claude-opus-5-5' }),
 });
 export type RoutingLabel = z.infer<typeof routingLabelSchema>;
@@ -304,6 +261,69 @@ export type RoutingLabel = z.infer<typeof routingLabelSchema>;
 export const routingLabelOverlayEntrySchema = overlayEntrySchema('routingLabel', routingLabelSchema);
 export type RoutingLabelOverlayEntry = z.infer<typeof routingLabelOverlayEntrySchema>;
 export const routingLabelOverrideSchema = z.array(routingLabelOverlayEntrySchema);
+
+export const workflowLabelSchema = z.object({
+  label: z.string().trim().min(1).meta({ example: 'bug' }),
+  workflow: z.string().min(1).meta({ example: 'implement' }),
+});
+export type WorkflowLabel = z.infer<typeof workflowLabelSchema>;
+
+export const workflowLabelOverlayEntrySchema = overlayEntrySchema('workflowLabel', workflowLabelSchema);
+export type WorkflowLabelOverlayEntry = z.infer<typeof workflowLabelOverlayEntrySchema>;
+export const workflowLabelOverrideSchema = z.array(workflowLabelOverlayEntrySchema);
+
+export const CLASSIFIER_BACKENDS = ['typesafe', 'openai-compatible', 'harness'] as const;
+export const DEFAULT_CLASSIFIER_TIMEOUT_SECONDS = 30;
+export const DEFAULT_TYPESAFE_MODEL = 'typesafe/jev-1.13';
+
+export const classifierEndpointSchema = z.object({
+  baseUrl: z.url().meta({ example: 'https://api.openai.com/v1' }),
+  model: z.string().trim().min(1).meta({ example: 'gpt-5-mini' }),
+  /** Name of the ADR-0046 Secret holding the API key; the key itself is never stored here. */
+  apiKeySecret: z.string().regex(/^[A-Za-z0-9_.-]{1,64}$/, 'a secret name is 1-64 letters, digits, `_`, `.` or `-`').meta({ example: 'CLASSIFIER_API_KEY' }),
+});
+export type ClassifierEndpoint = z.infer<typeof classifierEndpointSchema>;
+
+export const modelOptionSchema = z.object({
+  /** The Model Option's code: what the classifier returns and workflow steps reference. Unique across the global list and a Workspace's local entries. */
+  id: z.string().trim().min(1).regex(/^[a-z0-9][a-z0-9-]*$/, { message: 'model option code must be lowercase letters, digits and hyphens' }).meta({ example: 'cheap-fix' }),
+  /** Any id: a Harness that is not configured is refused with ADR-0049's wording, not a generic enum error. */
+  harness: z.string().trim().min(1).meta({ example: 'claude' }),
+  model: z.string().trim().min(1).meta({ example: 'claude-haiku-5-5' }),
+  description: z.string().trim().min(1).meta({ example: 'cheap, small fixes' }),
+});
+export type ModelOption = z.infer<typeof modelOptionSchema>;
+export const modelOptionsSchema = z.array(modelOptionSchema);
+
+/** A `global` entry's `ref` is the Global Model Option's id. */
+export const modelOptionOverlayEntrySchema = overlayEntrySchema('modelOption', modelOptionSchema);
+export type ModelOptionOverlayEntry = z.infer<typeof modelOptionOverlayEntrySchema>;
+export const modelOptionOverrideSchema = z.array(modelOptionOverlayEntrySchema);
+
+interface ModelOptionIssue {
+  index: number;
+  field: 'harness' | 'model';
+  message: string;
+}
+
+export function modelOptionIssues(options: readonly ModelOption[], harnesses: AppConfig['harnesses']): ModelOptionIssue[] {
+  const refused = options.flatMap((option, index): ModelOptionIssue[] => {
+    const message = modelChoiceRefusal(harnesses, option.harness, option.model);
+    return message ? [{ index, field: 'model', message }] : [];
+  });
+  return [...unlistedModelOptionIssues(options, harnesses), ...refused];
+}
+
+function unlistedModelOptionIssues(options: readonly ModelOption[], harnesses: AppConfig['harnesses']): ModelOptionIssue[] {
+  return options.flatMap((option, index): ModelOptionIssue[] => {
+    const harness = (harnesses as Record<string, HarnessConfig | undefined>)[option.harness];
+    if (!harness) return [{ index, field: 'harness' as const, message: unconfiguredHarnessReason(option.harness, null) }];
+    if (harness.models.length > 0 && !harness.models.some((m) => m.id === option.model)) {
+      return [{ index, field: 'model' as const, message: `model option '${option.id}' model '${option.model}' is not in the ${option.harness} harness's model list` }];
+    }
+    return [];
+  });
+}
 
 export const appConfigSchema = z.object({
   /** Operator-chosen display name; feeds the sidebar heading and browser title. Empty (the default) falls back to "Harmonic". */
@@ -326,14 +346,21 @@ export const appConfigSchema = z.object({
     priority: z.enum(PRIORITIES).meta({ example: 'normal' }),
     /** Agentic resolve-turns a rebase conflict gets before it escalates; 0 escalates on the first conflict. */
     conflictResolveTurns: z.number().int().min(0).meta({ example: 2 }),
+    workflow: z.string().min(1).nullable().meta({ example: null }),
+    epicWorkflow: z.string().min(1).nullable().meta({ example: null }),
   }),
   /** Ordered tracker-label → Harness + Model mappings for mirrored Tickets; the first match in list order wins. */
   routingLabels: z.array(routingLabelSchema).meta({ example: [{ label: 'reasoning', harness: 'claude', model: 'claude-opus-5-5' }] }),
+  workflowLabels: z.array(workflowLabelSchema).meta({ example: [{ label: 'bug', workflow: 'implement' }] }),
+  /** Ordered Model Options the Route Classifier may pick from; a Workspace adds its own on top. */
+  modelOptions: modelOptionsSchema.meta({ example: [{ id: 'cheap-fix', harness: 'claude', model: 'claude-haiku-5-5', description: 'cheap, small fixes' }] }),
   /** The default Harness and model a new Conversation starts with; a Workspace stores `null` to inherit. */
   chat: z.object({
     harness: z.enum(HARNESS_IDS).meta({ example: 'claude' }),
     model: z.string().meta({ example: 'claude-sonnet-5' }),
   }),
+  /** Folders hidden from the Files browser and directory pickers; seeds each new Workspace's own list. */
+  excludedDirectories: z.array(excludedDirectorySchema).meta({ example: ['.git', 'node_modules', 'dist'] }),
   /** `enabled` is the fleet-wide master switch gating every Workspace; `maxConcurrentAttempts` is the Host Ceiling a per-Workspace cap can never exceed. */
   autoRunner: z.object({
     enabled: z.boolean().meta({ example: true }),
@@ -344,6 +371,17 @@ export const appConfigSchema = z.object({
     enabled: z.boolean().meta({ example: false }),
     sendCap: z.number().int().min(1).meta({ example: 10 }),
   }),
+  /** Global defaults for the workflow classifier and the Route Classifier; a Workspace stores `null` to inherit any of them. */
+  classifier: z.object({
+    workflowEnabled: z.boolean().meta({ example: false }),
+    enabled: z.boolean().meta({ example: false }),
+    backend: z.enum(CLASSIFIER_BACKENDS).meta({ example: 'harness' }),
+    timeoutSeconds: z.number().int().min(1).meta({ example: 30 }),
+    typesafeModel: z.string().min(1).meta({ example: DEFAULT_TYPESAFE_MODEL }),
+    typesafeSecret: z.string().min(1).nullable().meta({ example: null }),
+    harness: z.string().min(1).nullable().meta({ example: null }),
+    model: z.string().min(1).nullable().meta({ example: null }),
+  }),
   /** Maximum failed implementation attempts before the ticket is escalated. */
   maxAttempts: z.number().int().min(1).meta({ example: 2 }),
   /** Reuse a warm Session into Attempt N+1 while its context occupancy stays
@@ -351,35 +389,24 @@ export const appConfigSchema = z.object({
    * token count (not a fraction), so it is independent of the model's window. */
   contextReuseTokenLimit: z.number().int().min(0).meta({ example: 200_000 }),
   editor: z.object({ maxFileSizeBytes: z.number().int().positive().meta({ example: 2_097_152 }) }),
-  /**
-   * `prompt` is the global Drive Prompt template; `unattendedReminder` is appended to every auto-driven turn;
-   * `continuePrompt` is the re-prompt nudge; `mergeFate` is the default fate of a completed worktree branch
-   * (research Tasks are always artifacts); `continueAttempts` is how many re-prompts an Attempt gets before it
-   * is verified as-is (0 = single turn).
-   */
   drive: z.object({
     prompt: z.string().meta({ example: 'Resolve tracker issue #{ref} ({url}).' }),
     unattendedReminder: z.string().meta({ example: 'Task {taskId} is running unattended.' }),
     continuePrompt: z.string().meta({ example: 'Continue Task {taskId}.' }),
-    mergeFate: z.enum(MERGE_FATES).meta({ example: 'auto-merge' }),
-    continueAttempts: z.number().int().min(0).meta({ example: 10 }),
     commitNudge: z.string().min(1).meta({ example: 'Commit the completed work now, then finish.' }),
   }),
   /** Operator-editable wrapper around a native Task's prompt (`{prompt}`, `{id}`, `{workingDir}`, `{harness}`, `{model}`); defaults to bare `{prompt}`. */
   taskPrompt: z.string().meta({ example: 'Work on {prompt}.' }),
   pauseMessage: z.string().min(1).meta({ example: 'Please finish the current turn, then pause and wait for further instructions.' }),
-  /** Named pieces of prompt text defined once and referenced from prompts as `{fragment.<name>}`. */
-  promptFragments: z.object(promptFragmentsShape),
   /** End a Conversation with no Turn for this many minutes; 0 disables. Fractional values are allowed. */
   conversationIdleTimeoutMinutes: z.number().nonnegative().meta({ example: 30 }),
   /** Trailing debounce for Working Directory watcher events. */
   fileWatcherDebounceMs: z.number().int().positive().meta({ example: 250 }),
-  /** Ordered verifier lists for each Task and Epic verification stage. */
+  /** Ordered verifier lists for the Epic verification stage. */
   verify: z.object({
-    task: z.object({ preMerge: taskVerificationStageSchema, postMerge: taskVerificationStageSchema }),
     epic: z.object({ preMerge: epicVerificationStageSchema, resolvePrompt: z.string().min(1), resolveSuffix: z.string().min(1).meta({ example: 'Work in the checked-out integration branch `{branch}`.' }) }),
   }),
-  /** `postMergeCheck` runs the verification commands on the merged base tip; the off-switch for slow suites. `conflictPrompt`/`epicConflictPrompt` open a conflict-resolution turn (`{turn}`, `{taskBranch}`, `{baseBranch}`, `{paths}`, `{fragment.conflictResolution}`). */
+  /** `postMergeCheck` runs the verification commands on the merged base tip; the off-switch for slow suites. `conflictPrompt`/`epicConflictPrompt` open a conflict-resolution turn (`{turn}`, `{taskBranch}`, `{baseBranch}`, `{baseDir}`, `{repoDir}`, `{paths}`, `${{ prompts.conflictResolution }}`). */
   merge: z.object({
     postMergeCheck: z.boolean(),
     conflictPrompt: z.string().min(1).meta({ example: '## Merge conflict resolution (turn {turn})\n{paths}' }),
@@ -427,7 +454,6 @@ export const appConfigSchema = z.object({
     }),
   }),
 }).superRefine((config, ctx) => {
-  for (const issue of unknownFragmentIssues(config)) ctx.addIssue({ code: 'custom', ...issue });
   for (const [id, harness] of Object.entries(config.harnesses)) {
     if (harness.models.length > 0 && !harness.models.some((model) => model.id === harness.defaultModel)) {
       ctx.addIssue({
@@ -451,6 +477,21 @@ export const appConfigSchema = z.object({
       path: ['routingLabels', issue.index, 'label'],
       message: routingLabelIssueMessage(issue, config.routingLabels[issue.index]?.label ?? ''),
     });
+  }
+  for (const issue of workflowLabelIssues(config.workflowLabels)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['workflowLabels', issue.index, 'label'],
+      message: routingLabelIssueMessage(issue, config.workflowLabels[issue.index]?.label ?? ''),
+    });
+  }
+  const seenOptionIds = new Set<string>();
+  config.modelOptions.forEach((option, index) => {
+    if (seenOptionIds.has(option.id)) ctx.addIssue({ code: 'custom', path: ['modelOptions', index, 'id'], message: `model option code '${option.id}' is already used` });
+    seenOptionIds.add(option.id);
+  });
+  for (const issue of unlistedModelOptionIssues(config.modelOptions, config.harnesses)) {
+    ctx.addIssue({ code: 'custom', path: ['modelOptions', issue.index, issue.field], message: issue.message });
   }
   const unpriced = unpricedModelsForCostCap(config.guardrails.budget, config);
   if (unpriced.length > 0) {
@@ -506,14 +547,48 @@ export function loadBaselineConfig(path: string = baselinePath): AppConfig {
 const baseline = loadBaselineConfig();
 
 export const AUTO_MODEL_SENTINEL = baseline.harnesses.copilot.defaultModel;
-export const DEFAULT_DRIVE_PROMPT = baseline.drive.prompt;
-export const UNATTENDED_REMINDER = baseline.drive.unattendedReminder;
-export const DEFAULT_CONTINUE_PROMPT = baseline.drive.continuePrompt;
-export const DEFAULT_TASK_PROMPT = baseline.taskPrompt;
-export const DEFAULT_PAUSE_MESSAGE = baseline.pauseMessage;
 
 export function baselineConfig(): AppConfig {
   return structuredClone(baseline);
+}
+
+interface LegacyModelData {
+  prices: Record<string, unknown>;
+  modelInfo: Record<string, unknown>;
+}
+
+function legacyFields({ prices, modelInfo }: LegacyModelData, id: string): { price?: unknown; contextWindow?: number } {
+  const info = isRecord(modelInfo[id]) ? modelInfo[id] : {};
+  return {
+    ...(isRecord(prices[id]) ? { price: prices[id] } : {}),
+    ...(typeof info.contextWindow === 'number' ? { contextWindow: info.contextWindow } : {}),
+  };
+}
+
+type LegacyMergeMode = 'fill-gaps' | 'replace';
+
+function withLegacyFields(model: unknown, legacy: LegacyModelData, mode: LegacyMergeMode): unknown {
+  const entry = typeof model === 'string' ? { id: model } : model;
+  if (!isRecord(entry) || typeof entry.id !== 'string') return entry;
+  const fillable = Object.entries(legacyFields(legacy, entry.id)).filter(([key]) => mode === 'replace' || entry[key] === undefined);
+  return { ...entry, ...Object.fromEntries(fillable) };
+}
+
+function migrateHarnessCatalog(
+  models: readonly unknown[],
+  mode: LegacyMergeMode,
+  legacy: LegacyModelData,
+  legacyModelIds: ReadonlySet<string>,
+): { catalog: unknown[]; needsMigration: boolean } {
+  const catalog = models.map((model) => withLegacyFields(model, legacy, mode));
+  for (const modelId of legacyModelIds) {
+    if (catalog.some((entry) => isRecord(entry) && entry.id === modelId)) continue;
+    catalog.push({ id: modelId, ...legacyFields(legacy, modelId) });
+  }
+  const needsMigration =
+    models.some((model) => typeof model === 'string') ||
+    (legacyModelIds.size > 0 && catalog.some((model, index) => model !== models[index]));
+  return { catalog, needsMigration };
 }
 
 function migrateLegacyModelCatalogs(base: AppConfig, overrides: unknown): unknown {
@@ -521,41 +596,16 @@ function migrateLegacyModelCatalogs(base: AppConfig, overrides: unknown): unknow
   const migrated = structuredClone(overrides);
   const prices = isRecord(migrated.prices) ? migrated.prices : {};
   const modelInfo = isRecord(migrated.modelInfo) ? migrated.modelInfo : {};
+  const legacy: LegacyModelData = { prices, modelInfo };
   const legacyModelIds = new Set([...Object.keys(prices), ...Object.keys(modelInfo)]);
-  const hasLegacyCatalogData = legacyModelIds.size > 0;
   const harnesses = isRecord(migrated.harnesses) ? migrated.harnesses : {};
 
   for (const [id, baseHarness] of Object.entries(base.harnesses)) {
     const override = harnesses[id];
     if (override !== undefined && !isRecord(override)) continue;
     const overrideModels: unknown[] | undefined = Array.isArray(override?.models) ? override.models : undefined;
-    const hasOverrideModels = overrideModels !== undefined;
     const models: readonly unknown[] = overrideModels ?? baseHarness.models;
-    const catalog = models.map((model) => {
-      const entry = typeof model === 'string' ? { id: model } : model;
-      if (!isRecord(entry) || typeof entry.id !== 'string') return entry;
-      const modelInfoEntry = modelInfo[entry.id];
-      const info = isRecord(modelInfoEntry) ? modelInfoEntry : {};
-      return {
-        ...entry,
-        ...((!hasOverrideModels || entry.price === undefined) && isRecord(prices[entry.id]) ? { price: prices[entry.id] } : {}),
-        ...((!hasOverrideModels || entry.contextWindow === undefined) && typeof info.contextWindow === 'number' ? { contextWindow: info.contextWindow } : {}),
-      };
-    });
-    if (hasLegacyCatalogData) {
-      for (const modelId of legacyModelIds) {
-        if (catalog.some((entry) => isRecord(entry) && entry.id === modelId)) continue;
-        const modelInfoEntry = modelInfo[modelId];
-        const info = isRecord(modelInfoEntry) ? modelInfoEntry : {};
-        catalog.push({
-          id: modelId,
-          ...(isRecord(prices[modelId]) ? { price: prices[modelId] } : {}),
-          ...(typeof info.contextWindow === 'number' ? { contextWindow: info.contextWindow } : {}),
-        });
-      }
-    }
-    const needsMigration = models.some((model) => typeof model === 'string')
-      || (hasLegacyCatalogData && catalog.some((model, index) => model !== models[index]));
+    const { catalog, needsMigration } = migrateHarnessCatalog(models, overrideModels !== undefined ? 'fill-gaps' : 'replace', legacy, legacyModelIds);
     if (needsMigration) harnesses[id] = { ...override, models: catalog };
   }
   if (Object.keys(harnesses).length > 0) migrated.harnesses = harnesses;

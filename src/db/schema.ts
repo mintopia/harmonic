@@ -1,15 +1,14 @@
 import { sql } from 'drizzle-orm';
 import { sqliteTable, integer, text, primaryKey, index, uniqueIndex, check, type AnySQLiteColumn } from 'drizzle-orm/sqlite-core';
-import type { Verdict } from '../verification/critic-schema.js';
-import type { PromptFragmentOverrides } from '../domain/prompt-fragments.js';
 import type { TicketRef, TicketState, TrackerRef } from '../tracker/adapter.js';
 import type { EscalationCause } from '../domain/task-routing.js';
+import type { VarRecord } from '../domain/workflow-vars.js';
 
 /** A Task is either authored here or a 1:1 projection of a tracker issue. */
 export const TASK_ORIGINS = ['native', 'mirrored'] as const;
 export type TaskOrigin = (typeof TASK_ORIGINS)[number];
-export const WORKFLOWS = ['wayfinder', 'implement'] as const;
-export type Workflow = (typeof WORKFLOWS)[number];
+export const ISSUE_WORKFLOWS = ['wayfinder', 'implement'] as const;
+export type IssueWorkflow = (typeof ISSUE_WORKFLOWS)[number];
 export const WAYFINDER_TYPES = ['research', 'prototype', 'grilling', 'task'] as const;
 export type WayfinderType = (typeof WAYFINDER_TYPES)[number];
 
@@ -29,7 +28,7 @@ export interface TrackerFacts {
 export const TASK_STATES = ['draft', 'ready', 'working', 'paused', 'escalated', 'done', 'cancelled'] as const;
 export type TaskState = (typeof TASK_STATES)[number];
 
-/** Transient merge indicator, orthogonal to `state`: `merging` while the candidate is being merged onto its base, `resolving-conflicts` once that merge hit conflicts a human must settle. Null at rest. */
+/** Transient merge indicator derived from the running step run, orthogonal to `state`. Null at rest. */
 export const MERGE_STATUSES = ['verifying', 'merging', 'resolving-conflicts'] as const;
 export type MergeStatus = (typeof MERGE_STATUSES)[number];
 
@@ -56,20 +55,19 @@ export type WorkspaceRow = WorkspaceIdentityRow & {
   conflictResolveTurns: number | null; maxConcurrentAttempts: number | null; autoRunnerEnabled: boolean | null;
   agentMessagesEnabled: boolean | null; agentMessagesSendCap: number | null;
   maxAttempts: number | null; contextReuseTokenLimit: number | null;
-  taskPreMergeCommands: string | null; taskPreMergeCritics: string | null;
-  taskPostMergeCommands: string | null; taskPostMergeCritics: string | null;
-  epicPreMergeCommands: string | null; epicPreMergeCritics: string | null; routingLabels: string | null;
+  routingLabels: string | null;
+  workflow: string | null; epicWorkflow: string | null; workflowLabels: string | null; workflowVars: string | null; workflowClassifierEnabled: boolean | null;
+  modelOptions: string | null; executionTargets: string[] | null; classifierEnabled: boolean | null; classifierBackend: 'typesafe' | 'openai-compatible' | 'harness' | null; classifierTimeoutSeconds: number | null;
+  classifierTypesafeModel: string | null; classifierTypesafeSecret: string | null; classifierHarness: string | null; classifierModel: string | null;
+  classifierEndpoint: string | null;
   guardrailBudget: string | null; guardrailProgress: boolean | null; toolTimeoutMinutes: number | null;
-  drivePrompt: string | null; driveUnattendedReminder: string | null; driveContinuePrompt: string | null;
-  driveMergeFate: string | null; driveContinueAttempts: number | null; taskPrompt: string | null; pauseMessage: string | null;
-  driveCommitNudge: string | null; mergeConflictPrompt: string | null; mergeEpicConflictPrompt: string | null;
-  mergeEpicRefreshPrompt: string | null; verifyEpicResolveSuffix: string | null;
+  pauseMessage: string | null; mergeEpicConflictPrompt: string | null; mergeEpicRefreshPrompt: string | null;
   exportEnabled: boolean | null; exportDirectoryPath: string | null; exportRedactPatterns: string | null;
   exportS3Endpoint: string | null; exportS3Region: string | null; exportS3Bucket: string | null; exportS3Prefix: string | null;
   exportS3ForcePathStyle: boolean | null; exportS3AccessKeyId: string | null; exportS3SecretAccessKey: string | null;
   exportIncludeStates: string | null;
-  configuredTracker: string | null; codeRepository: 'github' | 'gitlab' | 'forgejo' | 'git' | null; triageLabels: string | null; archiveRetentionDays: number | null; archiveRetentionMaxTotalMB: number | null;
-} & PromptFragmentOverrides;
+  configuredTracker: string | null; codeRepository: 'github' | 'gitlab' | 'forgejo' | 'git' | null; disabledChildRepos: string[] | null; childCodeRepositories: Record<string, 'github' | 'gitlab' | 'forgejo' | 'git'> | null; triageLabels: string | null; archiveRetentionDays: number | null; archiveRetentionMaxTotalMB: number | null;
+};
 
 /** `jobKey` is the job name plus optional Workspace id, so SQLite's NULL-distinct unique semantics can't duplicate global job rows. */
 export const scheduledJobs = sqliteTable('scheduled_jobs', {
@@ -95,6 +93,24 @@ export const processGroups = sqliteTable('process_groups', {
   startedAt: integer('started_at').notNull(),
 });
 
+export const HOME_REPO_PATH = '.';
+
+export interface TaskRepo {
+  path: string;
+  baseBranch: string | null;
+  baseOid: string | null;
+}
+
+export interface AttemptRepoDiff extends TaskRepo {
+  headOid: string | null;
+  stat: string | null;
+}
+
+export interface RepoPullRequest {
+  repo: string;
+  url: string;
+}
+
 export const tasks = sqliteTable('tasks', {
   id: integer('id').primaryKey({ autoIncrement: true }),
   prompt: text('prompt').notNull(),
@@ -115,15 +131,28 @@ export const tasks = sqliteTable('tasks', {
   /** The mirrored issue's portable number; the upsert key. Null on native Tasks. */
   trackerRef: text('tracker_ref').$type<TrackerRef>(),
   /** wayfinder (charting) | implement (build tickets). Derived from labels. */
-  workflow: text('workflow').$type<Workflow>(),
+  issueWorkflow: text('issue_workflow').$type<IssueWorkflow>(),
+  /** The Workflow Library version this Ticket is pinned to, as `<name>@<version>`; null until it starts on one. */
+  workflowRef: text('workflow_ref'),
+  /** The Workflow Library name the operator chose at creation; becomes `workflowRef` when the Ticket starts working. */
+  workflowRequested: text('workflow_requested'),
+  /** How `workflowRef` was resolved; null until the Ticket starts on a workflow. */
+  workflowChosen: text('workflow_chosen').$type<WorkflowChosen>(),
+  workflowLabel: text('workflow_label'),
+  execution: text('execution', { mode: 'json' }).$type<TaskExecution>(),
+  /** The workflow classifier's one-line reason when `workflowChosen` is `classifier`, or why it abstained; null when it was not consulted. */
+  workflowReason: text('workflow_reason'),
+  /** JSON: Usage and Cost of the workflow classifier call, a routing line separate from any Attempt's Cost. */
+  workflowRoutingUsage: text('workflow_routing_usage'),
+  workflowRoutingCost: text('workflow_routing_cost'),
+  workflowVarOverrides: text('workflow_var_overrides', { mode: 'json' }).$type<VarRecord>(),
+  workflowVars: text('workflow_vars', { mode: 'json' }).$type<VarRecord>(),
   /** research/prototype/grilling/task; null for implement and native Tasks. */
   wayfinderType: text('wayfinder_type').$type<WayfinderType>(),
   /** Why the Ticket is `escalated`; null otherwise. */
   escalationReason: text('escalation_reason'),
   /** The machine-readable form of `escalationReason` when the cause has one; null otherwise. */
   escalationCause: text('escalation_cause', { mode: 'json' }).$type<EscalationCause>(),
-  /** Live merge indicator, orthogonal to `state`; null at rest. */
-  mergeStatus: text('merge_status').$type<MergeStatus>(),
   /** Merged, but the tracker ticket close failed and is outstanding. */
   ticketClosePending: integer('ticket_close_pending', { mode: 'boolean' }).notNull().default(false),
   /** The parent Map issue's number, for the query-time Map rollup. Not a Dependency edge. */
@@ -136,12 +165,16 @@ export const tasks = sqliteTable('tasks', {
   trackerParent: text('tracker_parent').$type<TrackerRef>(),
   trackerBlockedBy: text('tracker_blocked_by', { mode: 'json' }).$type<TicketRef[]>(),
   trackerLabels: text('tracker_labels', { mode: 'json' }).$type<string[]>(),
+  /** Ticket-scoped Model Option overrides (code, Harness, Model); null when none. */
+  modelOptionOverrides: text('model_option_overrides', { mode: 'json' }).$type<Array<{ id: string; harness: string; model: string }>>(),
   /** The ticket's title at last scan, verbatim (`prompt` is the derived title+body blend). */
   trackerTitle: text('tracker_title'),
   trackerBody: text('tracker_body'),
   trackerUrl: text('tracker_url'),
   trackerCreatedAt: text('tracker_created_at'),
   archiveId: text('archive_id'),
+  /** Null in worktree mode and until the Task first starts (ADR-0060). */
+  repos: text('repos', { mode: 'json' }).$type<TaskRepo[]>(),
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 }, (t) => [
@@ -187,10 +220,6 @@ export const taskDependencies = sqliteTable(
 /** One pass through a Ticket's implement → verify loop. */
 export const ATTEMPT_STATES = ['running', 'passed', 'failed', 'escalated', 'cancelled'] as const;
 export type AttemptState = (typeof ATTEMPT_STATES)[number];
-export const STEP_TYPES = ['rebase', 'implementation', 'verification', 'review'] as const;
-export type StepType = (typeof STEP_TYPES)[number];
-export const STEP_STATES = ['pending', 'running', 'passed', 'failed', 'skipped', 'cancelled'] as const;
-export type StepState = (typeof STEP_STATES)[number];
 
 export const attempts = sqliteTable('attempts', {
   id: integer('id').primaryKey({ autoIncrement: true }),
@@ -229,14 +258,25 @@ export const attempts = sqliteTable('attempts', {
    * when the attempt settles; null in direct mode or before settle. The card and
    * Task detail both read this so they can never disagree (issue #36). */
   stat: text('stat'),
+  repoDiffs: text('repo_diffs', { mode: 'json' }).$type<AttemptRepoDiff[]>(),
   /** The branch-head OID captured at implementation end; null when nothing is verifiable. */
   verifiedHeadOid: text('verified_head_oid'),
-  /** The private ref (`refs/harmonic/direct/attempt-<id>`) a direct Attempt's head is pinned to; null for worktree Attempts. */
-  verifiedRef: text('verified_ref'),
   /** JSON: aggregate usage from the ACP prompt result. */
   usage: text('usage'),
   /** JSON: Cost frozen when the final Usage is recorded. */
   cost: text('cost'),
+  /** JSON: Usage and Cost of the Route Classifier call that routed this Attempt; a separate line, never a Step's or the implementation Cost. */
+  routingUsage: text('routing_usage'),
+  routingCost: text('routing_cost'),
+  /** How the Route Classifier decided this Attempt: `classifier` chose an option, `abstained` fell to the default; null when it was not consulted. */
+  routeKind: text('route_kind', { enum: ['classifier', 'abstained'] }),
+  /** The Model Option id the classifier chose; null unless `routeKind` is `classifier`. */
+  routeOption: text('route_option'),
+  /** The classifier's one-line reason, or the abstention cause. */
+  routeReason: text('route_reason'),
+  /** The chosen option's 1-based place in the Model Option list the classifier saw, and that list's length; null unless `routeKind` is `classifier`. */
+  routeOptionPosition: integer('route_option_position'),
+  routeOptionCount: integer('route_option_count'),
   /** JSON: latest live-usage snapshot, overwritten on a coarse cadence and on finish. */
   liveUsage: text('live_usage'),
   /** JSON: `ResolvedGuardrails` snapshotted at Attempt start; a later config change never alters it. */
@@ -248,8 +288,10 @@ export const attempts = sqliteTable('attempts', {
   model: text('model'),
   /** Free-text detail behind {@link reason}; null while running or when the kind needs none. */
   detail: text('detail'),
-  /** The PR/MR the open-PR Merge Fate created for this Attempt's branch; null when none was opened (other fates, or a Code Repository that opens none). */
+  /** The first of {@link pullRequests}, and the only record of an older Attempt's PR/MR. */
   pullRequestUrl: text('pull_request_url'),
+  /** Every PR/MR open for this Attempt, one per changed repo; null when none was opened, or the Attempt predates it. */
+  pullRequests: text('pull_requests', { mode: 'json' }).$type<RepoPullRequest[]>(),
 }, (t) => [
   uniqueIndex('attempts_task_number_unique').on(t.taskId, t.number),
   uniqueIndex('attempts_epic_number_unique').on(t.workspaceId, t.epicRef, t.number),
@@ -271,20 +313,61 @@ export function isEpicAttempt(attempt: AttemptRow): attempt is EpicAttemptRow {
   return attempt.taskId === null && attempt.workspaceId !== null && attempt.epicRef !== null;
 }
 
-/** Individually visible work within an Attempt. `logLocator` points to its transcript/output. */
-export const steps = sqliteTable('steps', {
+export const TASK_EXECUTION_POD_STATES = ['pending', 'running', 'deleted', 'lost'] as const;
+export type TaskExecutionPodState = (typeof TASK_EXECUTION_POD_STATES)[number];
+
+export interface TaskExecution {
+  target: string;
+  podName: string | null;
+  podState: TaskExecutionPodState;
+  namespace: string;
+  image: string;
+  source: 'workflow' | 'step';
+}
+
+export const WORKFLOW_CHOSEN = ['explicit', 'label', 'classifier', 'workspace', 'global'] as const;
+export type WorkflowChosen = (typeof WORKFLOW_CHOSEN)[number];
+export const WORKFLOW_STEP_OUTCOMES = ['pass', 'fail', 'inconclusive', 'conflict', 'skipped'] as const;
+export type WorkflowStepOutcome = (typeof WORKFLOW_STEP_OUTCOMES)[number];
+
+/** One execution of a Task Execution Workflow step; `outcome` is null while the step runs. */
+export const workflowStepRuns = sqliteTable('workflow_step_runs', {
   id: integer('id').primaryKey({ autoIncrement: true }),
-  attemptId: integer('attempt_id').notNull().references(() => attempts.id),
-  type: text('type').$type<StepType>().notNull(),
+  /** Exactly one owner: a Task, or a stored Epic identified by workspace and tracker refs. */
+  taskId: integer('task_id').references(() => tasks.id),
+  workspaceId: integer('workspace_id').references(() => workspaces.id, { onDelete: 'cascade' }),
+  epicRef: text('epic_ref').$type<TrackerRef>(),
+  workflowRef: text('workflow_ref').notNull(),
+  stepId: text('step_id').notNull(),
   position: integer('position').notNull(),
-  state: text('state').$type<StepState>().notNull().default('pending'),
-  command: text('command'),
-  verdict: text('verdict'),
-  logLocator: text('log_locator'),
-  startedAt: integer('started_at'),
+  action: text('action').notNull(),
+  outcome: text('outcome').$type<WorkflowStepOutcome>(),
+  /** JSON `{stdout, exitCode}`, secrets already masked. */
+  outputs: text('outputs'),
+  summary: text('summary'),
+  resolvedPrompt: text('resolved_prompt'),
+  /** The `attempts:` block pass (1-based) this step ran in; null outside the block. */
+  attempt: integer('attempt'),
+  startedAt: integer('started_at').notNull(),
   endedAt: integer('ended_at'),
-}, (t) => [uniqueIndex('steps_attempt_position_unique').on(t.attemptId, t.position)]);
-export type StepRow = typeof steps.$inferSelect;
+  /** The Attempt row this run belongs to; null only for rows from before it was recorded. */
+  attemptId: integer('attempt_id').references(() => attempts.id),
+  /** Agent and critic steps: the Session that ran the step. */
+  sessionRowId: integer('session_row_id').references(() => sessions.id),
+  harness: text('harness'),
+  model: text('model'),
+  /** JSON usage snapshot; cost is derived on read. */
+  usage: text('usage'),
+}, (t) => [
+  index('workflow_step_runs_attempt_idx').on(t.attemptId, t.id),
+  index('workflow_step_runs_task_idx').on(t.taskId, t.workflowRef, t.stepId),
+  index('workflow_step_runs_epic_idx').on(t.workspaceId, t.epicRef, t.workflowRef, t.stepId),
+  check(
+    'workflow_step_runs_exactly_one_owner',
+    sql`(${t.taskId} IS NOT NULL AND ${t.workspaceId} IS NULL AND ${t.epicRef} IS NULL) OR (${t.taskId} IS NULL AND ${t.workspaceId} IS NOT NULL AND ${t.epicRef} IS NOT NULL)`,
+  ),
+]);
+export type WorkflowStepRunRow = typeof workflowStepRuns.$inferSelect;
 
 /** Per-Attempt tool-call counts; Task and Epic totals are derived on read. */
 export const attemptToolCalls = sqliteTable(
@@ -540,6 +623,34 @@ export const secrets = sqliteTable('secrets', {
 }, (t) => [primaryKey({ columns: [t.workspaceId, t.name] })]);
 export type SecretRow = typeof secrets.$inferSelect;
 
+export const globalSecrets = sqliteTable('global_secrets', {
+  name: text('name').primaryKey(),
+  ciphertext: text('ciphertext').notNull(),
+  nonce: text('nonce').notNull(),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+});
+
+export const EXECUTION_TARGET_AUTH_METHODS = ['kubeconfig', 'in-cluster'] as const;
+export type ExecutionTargetAuthMethod = (typeof EXECUTION_TARGET_AUTH_METHODS)[number];
+
+export const executionTargets = sqliteTable('execution_targets', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  name: text('name').notNull(),
+  enabled: integer('enabled', { mode: 'boolean' }).notNull().default(true),
+  authMethod: text('auth_method', { enum: EXECUTION_TARGET_AUTH_METHODS }).notNull(),
+  namespace: text('namespace').notNull(),
+  defaultImage: text('default_image').notNull(),
+  cpu: text('cpu').notNull(),
+  memory: text('memory').notNull(),
+  concurrencyLimit: integer('concurrency_limit').notNull(),
+  repositoryProxyUrl: text('repository_proxy_url').notNull(),
+  kubeconfigSecret: text('kubeconfig_secret'),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+}, (t) => [uniqueIndex('execution_targets_name_idx').on(t.name)]);
+export type ExecutionTargetRow = typeof executionTargets.$inferSelect;
+
 /** Persisted facts for tracker containers that deliberately have no Task row, currently Maps. */
 export const trackerContainers = sqliteTable('tracker_containers', {
   workspaceId: integer('workspace_id').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
@@ -573,6 +684,8 @@ export const epics = sqliteTable('epics', {
   state: text('state').$type<EpicLifecycleState>().notNull(),
   /** Member refs snapshotted at integration (JSON int array); null while live. */
   memberRefs: text('member_refs', { mode: 'json' }).$type<TrackerRef[]>(),
+  /** The `name@version` Epic workflow pinned when Epic Pre-Merge Verification last started; null before the first run. */
+  workflowRef: text('workflow_ref'),
 }, (t) => [primaryKey({ columns: [t.workspaceId, t.trackerRef] })]);
 export type EpicRow = typeof epics.$inferSelect;
 
@@ -591,43 +704,6 @@ export const epicMergeEvents = sqliteTable('epic_merge_events', {
 export type EpicMergeEventRow = typeof epicMergeEvents.$inferSelect;
 
 export type AttemptEventRow = typeof attemptEvents.$inferSelect;
-
-export const VERIFICATION_MECHANISMS = ['critic', 'command'] as const;
-export type VerificationMechanism = (typeof VERIFICATION_MECHANISMS)[number];
-
-/** Append-only log of Verification attempts, one total order per Attempt via `seq`. `inputOid` is per-row because an Attempt can be re-verified against more than one head. */
-export const verificationAttempts = sqliteTable('verification_attempts', {
-  id: integer('id').primaryKey({ autoIncrement: true }),
-  attemptId: integer('attempt_id')
-    .notNull()
-    .references(() => attempts.id),
-  /** Monotonic per-Attempt sequence (1-based). */
-  seq: integer('seq').notNull(),
-  ts: integer('ts').notNull(),
-  mechanism: text('mechanism').$type<VerificationMechanism>().notNull(),
-  inputOid: text('input_oid').notNull(),
-  /** 'pass' | 'fail' | 'inconclusive' (`verification/critic-schema.ts`'s `Verdict`). */
-  verdict: text('verdict').$type<Verdict>().notNull(),
-  summary: text('summary').notNull(),
-  /** Raw verifier output (the critic's agent text), capped by the caller. */
-  output: text('output').notNull(),
-  /** Archive-relative key (under the Attempt's archive directory) of the complete, uncapped command output; null when `output` was not truncated, the log was not saved, or for a critic. */
-  fullOutputKey: text('full_output_key'),
-  /** Archive locator (relative to the Attempt's archive directory) of the critic's Resolved Prompt `prompt.md`; null for the command verifier, a critic run without an Archive, and pre-locator rows. The prompt text lives only in the Archive. */
-  promptKey: text('prompt_key'),
-  /** Locator for the critic's native harness transcript; null for the command verifier or a harness with no native JSONL. Server-only. */
-  transcriptPath: text('transcript_path'),
-  /** The critic harness id that produced {@link transcriptPath}; may differ from the builder's. */
-  harness: text('harness'),
-  /** The critic turn's `AttemptUsage` as JSON, resolved from the critic session
-   * log after it settled; null for the command verifier and where usage could
-   * not be read. Feeds the critic's own slice of Task Stats. */
-  usage: text('usage'),
-}, (t) => [
-  uniqueIndex('verification_attempts_attempt_seq_unique').on(t.attemptId, t.seq),
-]);
-
-export type VerificationAttemptRow = typeof verificationAttempts.$inferSelect;
 
 /** Cost `limit_value`/`observed_value` are stored in micro-USD (USD × 1e6); the human USD floats ride in `payload`. */
 export const GUARDRAIL_DIMENSIONS = ['wall-clock', 'tokens', 'cost', 'progress', 'tool-timeout'] as const;

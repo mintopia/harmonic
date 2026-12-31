@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { bestEffort } from '../error-handling.js';
 import { forEachYielding } from '../reliability/yield.js';
@@ -6,8 +7,9 @@ import { Git } from './git.js';
 
 const EPIC_REFRESH_WORKTREE_PREFIX = 'epic-refresh-';
 
-export function epicRefreshWorktreePath(worktreesDir: string, epicRef: TrackerRef): string {
-  return join(worktreesDir, `${EPIC_REFRESH_WORKTREE_PREFIX}${epicRef}`);
+export function epicRefreshWorktreePath(worktreesDir: string, { ref, repoDir, childPath }: { ref: TrackerRef; repoDir: string; childPath?: string }): string {
+  const repo = childPath === undefined ? '' : `-${createHash('sha256').update(repoDir).digest('hex').slice(0, 12)}`;
+  return join(worktreesDir, `${EPIC_REFRESH_WORKTREE_PREFIX}${ref}${repo}`);
 }
 
 export interface SweepEpicRefreshWorktreesDeps {

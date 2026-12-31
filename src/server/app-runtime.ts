@@ -1,18 +1,23 @@
+import { join } from 'node:path';
 import { defaultBranchPostMerge, type PostMergeHook } from '../execution/branch-merge.js';
 import type { AsyncDbHandle } from '../db/async.js';
 import { dropIndexForPath } from '../execution/code-index.js';
 import { Git } from '../execution/git.js';
+import { removeTaskWorktree } from '../execution/task-worktree.js';
+import { LOCAL_TARGET } from '../execution/execution-targets.js';
 import { BranchRetirementCoordinator } from '../execution/branch-retirement.js';
-import { type MergeEffectExec, ticketCloseEffect } from '../domain/merge.js';
-import type { TaskRow, AttemptRow } from '../db/schema.js';
+import { attempts as attemptsTable, type TaskRow, type AttemptRow } from '../db/schema.js';
+import { desc, eq } from 'drizzle-orm';
 import { CrashRecoveryCoordinator } from '../execution/crash-recovery.js';
 import { Runner } from '../execution/runner.js';
+import { convertEditedEpicFixPrompts } from '../domain/epic-fix-prompt.js';
 import { TaskArchive } from '../archive/task-archive.js';
-import { backfillCriticPromptKeys } from '../archive/critic-prompt-backfill.js';
 import { TranscriptCapture } from '../execution/transcript-capture.js';
 import { EpicOperations } from '../execution/epic-operations.js';
 import { ConversationDriver, createHarnessProcessSpawn } from '../execution/conversation-driver.js';
 import { AutoRunner } from '../execution/auto-runner.js';
+import { TargetGate } from '../execution/target-gate.js';
+import { forEachYielding } from '../reliability/yield.js';
 import { GlobalPause } from '../execution/global-pause.js';
 import { GitCircuitBreaker } from '../execution/git-failure.js';
 import { EventLoopMonitor } from '../reliability/event-loop-monitor.js';
@@ -20,7 +25,9 @@ import { HostLoadSampler } from '../host-load.js';
 import { WorkspaceWatcher } from '../domain/workspace-watcher.js';
 import { logger } from '../logger.js';
 import { ProcessGroupJournal } from '../execution/process-groups.js';
-import { attempted, errorMessage, type FireAndForget } from '../error-handling.js';
+import { errorMessage, type FireAndForget } from '../error-handling.js';
+import { createTypesafeClassifierBackend } from '../domain/typesafe-classifier.js';
+import { RouteClassifier, createHarnessClassifierBackend, createOpenAiCompatibleClassifierBackend } from '../domain/route-classifier.js';
 import { createAcpCriticDrive } from '../verification/critic.js';
 import { createChildProcessSpawn } from '../verification/command-verifier.js';
 import { singleFlight } from '../reliability/single-flight.js';
@@ -28,22 +35,26 @@ import type { Scheduler } from '../scheduler/scheduler.js';
 import { AutoDrive } from '../execution/auto-drive.js';
 import { TrackerPollerManager } from '../tracker/manager.js';
 import { TrackerEpicService, type EpicService } from '../tracker/epic-service.js';
+import { WorkflowStepRunStore } from '../domain/workflow-step-runs.js';
 import type { MirrorClaim } from '../execution/auto-runner.js';
 import { operationRegistry, startOperation } from '../telemetry/operations.js';
 import { EventBus } from './bus.js';
 import { SettingsUpdateAvailabilityStore } from '../upgrade/update-check.js';
 import { UpgradeCoordinator, type UpgradeCancellation, type UpgradeIdleHandoffOutcome } from '../upgrade/upgrade-coordinator.js';
-import { AttemptSettleCoordinator } from '../domain/attempt-settle.js';
 import { SessionRetirementCoordinator } from '../domain/session-retirement-coordinator.js';
 import { EscalationService } from '../domain/escalation.js';
 import type { AppOptions } from './app-context.js';
 import type { Stores } from './app-stores.js';
 import type { WorktreeServices } from './app-worktrees.js';
-import { createPostMergeCheck } from '../verification/post-merge-check.js';
 import type { DistributionMode } from '../distribution-mode.js';
 import { touchStartupProgress } from '../reliability/startup-progress.js';
 import { createTrackerResolver } from '../tracker/adapter.js';
 import { createRepositoryResolver } from '../repository/resolve.js';
+import { withLibraryPrompts } from '../domain/prompt-library-sources.js';
+import type { PromptLibrary } from '../domain/prompt-library-store.js';
+import type { WorkflowLibrary } from '../domain/workflow-library-store.js';
+import { defaultPodApiFactory } from '../execution/kubernetes-pods.js';
+import { RepositoryPassService } from '../repository-proxy/pass-service.js';
 
 function createLifecycleTracking(
   bus: EventBus,
@@ -79,11 +90,20 @@ function createLifecycleTracking(
     sessionStore,
     attempts,
     (repoDir, worktreePath) =>
-      Git.removeWorktree(repoDir, worktreePath)
+      removeTaskWorktree(repoDir, worktreePath)
         .then(() => dropIndexForPath(worktreePath)),
     undefined,
     undefined,
-    (run, info) => recordAttemptLifecycleBestEffort(run, { event: 'retired', worktree: info.worktree, ...(info.error !== undefined ? { error: info.error } : {}) }),
+    (run, worktree, outcome) => {
+      switch (outcome.kind) {
+        case 'removed':
+          return recordAttemptLifecycleBestEffort(run, { event: 'retired', worktree });
+        case 'kept':
+          return recordAttemptLifecycleBestEffort(run, { event: 'worktree-kept', worktree, reason: outcome.clones });
+        case 'failed':
+          return recordAttemptLifecycleBestEffort(run, { event: 'retired', worktree, error: outcome.error });
+      }
+    },
   );
   const drainRetirement = singleFlight(() => sessionRetirement.drain());
   const branchRetirement = new BranchRetirementCoordinator(attempts, tasks, Git, logger.error, (attemptId, payload) =>
@@ -97,20 +117,17 @@ async function runStartupRecovery(deps: {
   attempts: Stores['attempts'];
   tasks: Stores['tasks'];
   auth: Stores['auth'];
-  operatorSettle: AttemptSettleCoordinator;
-  postMergeCheck: ReturnType<typeof createPostMergeCheck>;
-  postMerge: PostMergeHook;
   bus: EventBus;
   archive: TaskArchive;
   sessionTranscriptPath: (sessionRowId: number) => Promise<string | null>;
+  stepRuns: WorkflowStepRunStore;
 }): Promise<void> {
-  const { attempts, tasks, auth, operatorSettle, postMergeCheck, postMerge, bus, archive, sessionTranscriptPath } = deps;
-  const crashRecovery = new CrashRecoveryCoordinator(attempts, tasks, operatorSettle, {
-    runPostMergeCheck: postMergeCheck,
-    postMerge,
+  const { attempts, tasks, auth, bus, archive, sessionTranscriptPath, stepRuns } = deps;
+  const crashRecovery = new CrashRecoveryCoordinator(attempts, tasks, {
     onEpicAttemptInterrupted: (attempt) => { bus.emit('attempt_changed', attempt); },
     archive,
     sessionTranscriptPath,
+    stepRuns,
   });
   await crashRecovery.reconcile();
   for (const orphan of await tasks.list({ state: 'working' })) {
@@ -136,7 +153,7 @@ function createObservability(
     () => settingsStore.getGlobal().fileWatcherDebounceMs,
     {
       fsChanged: (workspaceId) => bus.emit('fs_changed', { workspaceId }),
-      gitStatus: (workspaceId, entries) => bus.emit('git_status', { workspaceId, entries }),
+      gitStatus: (workspaceId, status) => bus.emit('git_status', { workspaceId, ...status }),
     },
     async (workspaceId) => (await workspaces.list()).find((workspace) => workspace.id === workspaceId),
   );
@@ -192,6 +209,7 @@ export interface Runtime {
   sessionRetirement: SessionRetirementCoordinator;
   drainRetirement: () => Promise<number>;
   runner: Runner;
+  routeClassifier: RouteClassifier;
   globalPause: GlobalPause;
   escalation: EscalationService;
   autoDrive: AutoDrive;
@@ -208,6 +226,8 @@ export interface Runtime {
 
 export async function createRuntime(deps: {
   opts: AppOptions;
+  promptLibrary: PromptLibrary;
+  workflowLibrary: WorkflowLibrary;
   stores: Stores;
   worktrees: WorktreeServices;
   bus: EventBus;
@@ -220,7 +240,7 @@ export async function createRuntime(deps: {
   fireAndForget: FireAndForget;
 }): Promise<Runtime> {
   const { opts, bus, scheduler, asyncDb, worktreesDir, managedWorktreesRoot, distributionMode, runningVersion, fireAndForget } = deps;
-  const { tasks, attempts, taskEvents, settingsStore, workspaces, conversations, permissionRules, auth, notifier, epicMergeEvents, verificationAttempts, sessions: sessionStore, secrets } = deps.stores;
+  const { tasks, attempts, taskEvents, settingsStore, workspaces, conversations, permissionRules, auth, notifier, epicMergeEvents, sessions: sessionStore, secrets } = deps.stores;
   const resolveTracker = createTrackerResolver(secrets);
   const resolveRepository = createRepositoryResolver(secrets);
 
@@ -271,17 +291,6 @@ export async function createRuntime(deps: {
     fireAndForget(() => notifier.notify('task.failed', task, { reason }), { op: 'notifier.taskFailed', level: 'warn', context: { taskId: task.id } });
   const onTaskMerged = (task: TaskRow): void =>
     fireAndForget(() => notifier.recordMerged(task), { op: 'notifier.taskMerged', level: 'warn', context: { taskId: task.id } });
-  const operatorSettle = new AttemptSettleCoordinator(
-    tasks,
-    attempts,
-    (run) => {
-      fireAndForget(() => runnerRef?.finishRunOperation(run.id), { op: 'runner.finishRunOperation', level: 'warn', context: { attemptId: run.id } });
-      bus.emit('attempt_changed', run);
-    },
-    sessionRetirement,
-    branchRetirement,
-    { onFailedAttemptRequeued, onTaskMerged },
-  );
   const archive = new TaskArchive({
     dataDir: opts.dataDir,
     ensureArchiveId: (taskId) => tasks.ensureArchiveId(taskId),
@@ -293,28 +302,13 @@ export async function createRuntime(deps: {
       }
     },
   });
-  const transcripts = new TranscriptCapture(sessionStore, verificationAttempts, () => settingsStore.getGlobal());
-  const postMergeCheck = createPostMergeCheck({
-    getWorkspace: async (workspaceId) => {
-      if (workspaceId === null) return undefined;
-      const result = await attempted(() => workspaces.get(workspaceId), {
-        op: 'postMerge.resolveWorkspace', level: 'error', context: { workspaceId },
-      });
-      return result.ok ? result.value : undefined;
-    },
-    getConfig: () => settingsStore.getGlobal(),
-    verificationAttempts,
-    attempts,
-    criticDrive,
-    commandSpawn,
-    fireAndForget,
-    archive,
-    transcripts,
-  });
+  const promptConfig = () => withLibraryPrompts(settingsStore.getGlobal(), deps.promptLibrary);
+  const transcripts = new TranscriptCapture(sessionStore, promptConfig);
   touchStartupProgress(opts.dataDir);
   await runStartupRecovery({
-    attempts, tasks, auth, operatorSettle, postMergeCheck, postMerge, bus, archive,
+    attempts, tasks, auth, bus, archive,
     sessionTranscriptPath: (id) => transcripts.ensureSessionTranscript(id),
+    stepRuns: new WorkflowStepRunStore(asyncDb),
   });
   touchStartupProgress(opts.dataDir);
   const getWorkspaceRow = async (id: number | null) => {
@@ -326,7 +320,6 @@ export async function createRuntime(deps: {
     }
   };
   const autoDrive = new AutoDrive(
-    () => settingsStore.getGlobal(),
     (task) => trackerManagerRef?.urlFor(task.workspaceId, task.trackerRef) ?? null,
     resolveTracker,
     getWorkspaceRow,
@@ -356,44 +349,31 @@ export async function createRuntime(deps: {
       }, { op: 'autoDrive.recordTicketCloseFailed', level: 'warn', context: { taskId: task.id } });
     },
     resolveRepository,
-    (run, url) => attempts.update(run.id, { pullRequestUrl: url }).then(() => undefined),
+    (run, opened) => attempts.update(run.id, { pullRequestUrl: opened[0]?.url ?? null, pullRequests: opened }).then(() => undefined),
   );
-  const mergeEffectsFor = (task: TaskRow, run: AttemptRow): MergeEffectExec[] => {
-    const effects: MergeEffectExec[] = [];
-    const trackerRef = task.trackerRef;
-    if (trackerRef != null) {
-      effects.push(ticketCloseEffect(trackerRef, () => autoDrive.closeCompleted(task), () => tasks.setTicketClosePending(task.id, true)));
-    }
-    if (task.isolationMode !== 'worktree') return effects;
-    if (!run.branch || !run.baseBranch || !run.verifiedHeadOid) return effects;
-    const baseBranch = run.baseBranch;
-    const branch = run.branch;
-    return [
-      {
-        effect: 'target-ref',
-        idempotencyKey: `${baseBranch}<-${branch}`,
-        expected: { baseBranch, branch },
-        apply: async () => {
-          const outcome = await runnerRef!.mergeAcceptedBranch(task, run);
-          if (outcome.kind === 'escalated') return { ok: false, detail: outcome.message, observed: { reason: outcome.reason } };
-          return { ok: true, observed: { baseBranch, branch, oid: outcome.mergeOid } };
-        },
-      },
-      ...effects,
-    ];
-  };
   const epicOperations = new EpicOperations();
   const gitBreaker = new GitCircuitBreaker();
-  const runner = new Runner(tasks, asyncDb, () => settingsStore.getGlobal(), {
+  await convertEditedEpicFixPrompts(deps.promptLibrary, settingsStore.getGlobal(), settingsStore.getRetired());
+  const routeClassifier = new RouteClassifier(promptConfig, {
+    typesafe: createTypesafeClassifierBackend({ reveal: (workspaceId, name) => secrets.reveal(workspaceId, name) }),
+    harness: createHarnessClassifierBackend({ drive: criticDrive, getConfig: () => settingsStore.getGlobal() }),
+    'openai-compatible': createOpenAiCompatibleClassifierBackend({ reveal: (workspaceId, name) => secrets.reveal(workspaceId, name) }),
+  }, () => deps.promptLibrary.enginePrompts());
+  const runner = new Runner(tasks, asyncDb, promptConfig, {
     isGloballyPaused: () => globalPauseRef?.isLatched ?? false,
     onGloballyPaused: async (taskId) => { await globalPauseRef?.track(taskId); },
     events: {
       onAttemptEvent: (event) => bus.emit('attempt_event', event),
       onAttemptLogEvent: (event) => bus.emitAttemptLog(event),
-      onCriticLogEvent: (event) => bus.emitCriticLog(event),
       onAttemptFinished: (run) => bus.emit('attempt_changed', run),
       onAttemptUsage: (payload) => bus.emit('attempt_usage', payload),
-      onStepChanged: (taskId) => bus.emit('step_changed', { taskId }),
+      onStepChanged: (taskId) => fireAndForget(
+        async () => {
+          const latest = await asyncDb.read((db) => db.select({ id: attemptsTable.id }).from(attemptsTable).where(eq(attemptsTable.taskId, taskId)).orderBy(desc(attemptsTable.id)).limit(1).get());
+          bus.emit('step_changed', { taskId, attemptId: latest?.id ?? null });
+        },
+        { op: 'app.stepChanged', level: 'debug', context: { taskId } },
+      ),
       onEpicMergeStep: (payload) => bus.emit('epic_changed', payload),
       onTaskEvent: (taskId) => bus.emit('step_changed', { taskId }),
     },
@@ -403,6 +383,7 @@ export async function createRuntime(deps: {
     worktreesDir,
     spendGuardrail: opts.runnerTuning?.spendGuardrail,
     criticDrive,
+    routeClassifier,
     commandSpawn,
     spawnProcessGroup,
     fireAndForget,
@@ -419,6 +400,14 @@ export async function createRuntime(deps: {
     getWorkspace: getWorkspaceRow,
     agentMessages: deps.stores.agentMessages,
     archive,
+    promptLibrary: deps.promptLibrary,
+    workflows: {
+      library: deps.workflowLibrary,
+      secrets,
+      workspaceName: async (workspaceId) => (await workspaces.get(workspaceId)).name,
+      pods: { targets: deps.stores.executionTargets, passes: new RepositoryPassService(deps.stores.globalSecrets), apiFactory: opts.podApiFactory ?? defaultPodApiFactory },
+      podTranscriptDir: join(opts.dataDir, 'pod-transcripts'),
+    },
   });
   runnerRef = runner;
   const globalPause = new GlobalPause(tasks, runner, asyncDb);
@@ -427,13 +416,11 @@ export async function createRuntime(deps: {
   touchStartupProgress(opts.dataDir);
   await runner.backfillUsage();
   touchStartupProgress(opts.dataDir);
-  await backfillCriticPromptKeys({ db: asyncDb, archive, getTask: (taskId) => tasks.get(taskId) });
-  touchStartupProgress(opts.dataDir);
-  const escalation = new EscalationService(attempts, tasks, operatorSettle, mergeEffectsFor, {
+  const escalation = new EscalationService(attempts, tasks, {
     resume: (task, guidance, options) => runner.resumeWithGuidance(task, guidance, options),
     cleanup: (task, run) => runner.cleanupClosed(task, run),
     candidateHead: (task, run) => runner.candidateHead(task, run),
-    advance: (task, run, failedStep) => runner.advanceAccepted(task, run, failedStep),
+    acceptWorkflow: (task, run) => runner.acceptWorkflowStep(task, run),
   });
   touchStartupProgress(opts.dataDir);
   await drainRetirement();
@@ -444,6 +431,19 @@ export async function createRuntime(deps: {
       await trackerManagerRef?.coordinatorFor(task.workspaceId)?.advertiseClaim(task);
     },
   };
+  deps.stores.executionTargets.attachTickets({
+    byTarget: async () => {
+      const found = new Map<string, { running: number[]; waiting: number[] }>();
+      await forEachYielding(await tasks.list({ state: ['ready', 'working'] }), async (task) => {
+        const target = (await runner.kubernetesTargetOfTask(task)) ?? LOCAL_TARGET;
+        const entry = found.get(target) ?? { running: [], waiting: [] };
+        (task.state === 'working' ? entry.running : entry.waiting).push(task.id);
+        found.set(target, entry);
+      });
+      return found;
+    },
+    escalate: (taskId, reason) => runner.escalateForTarget(taskId, reason),
+  });
   const autoRunner = new AutoRunner(
     tasks,
     attempts,
@@ -454,6 +454,7 @@ export async function createRuntime(deps: {
       mirror,
       epicBaseNotReady: (task) => epicServiceRef?.epicBaseNotReady(task) ?? 'ready',
       gitBreaker,
+      targetGate: new TargetGate({ targets: deps.stores.executionTargets, targetOf: (task) => runner.kubernetesTargetOfTask(task) }),
       onSkipReasonChanged: (task) => bus.emit('task_changed', task),
     },
   );
@@ -469,16 +470,22 @@ export async function createRuntime(deps: {
     () => workspaces.list(),
     {
       integration: {
-        getConfig: () => settingsStore.getGlobal(),
+        getConfig: promptConfig,
+        prompts: () => deps.promptLibrary.enginePrompts(),
         mergeEpicIntegration: (input) => runnerRef!.mergeEpicIntegration(input),
-        criticDrive,
         commandSpawn,
+        workflows: {
+          library: deps.workflowLibrary,
+          stepRuns: new WorkflowStepRunStore(asyncDb),
+          secrets,
+          resolvePrompt: (text) => deps.promptLibrary.resolve(text),
+          drive: { run: (req) => (req.task ? runnerRef!.runEpicAgentTurn(req) : criticDrive.run(req)) },
+        },
       },
       operations: epicOperations,
       dispatchRefreshResolution: (target, detail, escalate, retry) => runnerRef!.enqueueEpicRefreshResolution(target, detail, escalate, retry),
       epicMergeEvents,
       epicAttempts: attempts,
-      dispatchEpicResolution: (input) => runnerRef!.resolveEpicVerification(input),
       worktreesDir,
       onEpicAttemptChanged: (attempt) => bus.emit('attempt_changed', attempt),
       onEpicMergeStep: (payload) => bus.emit('epic_changed', payload),
@@ -490,9 +497,7 @@ export async function createRuntime(deps: {
           context: payload,
         });
       },
-      verificationAttemptStore: verificationAttempts,
       fireAndForget,
-      archive,
       resolveAdapter: resolveTracker,
     },
   );
@@ -515,6 +520,7 @@ export async function createRuntime(deps: {
     sessionRetirement,
     drainRetirement,
     runner,
+    routeClassifier,
     globalPause,
     escalation,
     autoDrive,

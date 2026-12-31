@@ -30,7 +30,7 @@ const agentFacts = (ref: number): TrackerFacts => ({
 const mirroredAfk = (ref: number, over: Partial<MirrorInput> = {}): MirrorInput => ({
   trackerRef: trackerRef(ref),
   prompt: `ticket ${ref}`,
-  workflow: 'implement',
+  issueWorkflow: 'implement',
   wayfinderType: null,
   mapRef: null,
   closed: false,
@@ -549,22 +549,28 @@ describe('AutoRunner — Work Context House Rule pick predicate (ADR-0001)', () 
   it('announces a Task only when its skip reason changes, so a live board never keeps a stale one', async () => {
     const blocker = await tasks.create({ prompt: 'blocker', workingDir: freshDir() });
     const dependent = await tasks.create({ prompt: 'dependent', workingDir: freshDir(), dependsOn: [blocker.id] });
-    const announced: number[] = [];
+    const reasons: (string | undefined)[] = [];
 
-    const { ar, started } = build({ onSkipReasonChanged: (task) => announced.push(task.id) });
+    const { ar, started } = build({
+      onSkipReasonChanged: (task) => {
+        expect(task.id).toBe(dependent.id);
+        reasons.push(ar.skipReasonFor(task.id));
+      },
+    });
     ar.poke();
     await vi.waitFor(() => expect(started).toEqual([blocker.id]));
-    await vi.waitFor(() => expect(ar.skipReasonFor(dependent.id)).toBe(`blocked-by #${blocker.id}`));
-    await vi.waitFor(() => expect(announced).toEqual([dependent.id]));
+    await vi.waitFor(() => expect(reasons).toEqual([`blocked-by #${blocker.id}`]));
 
     ar.poke();
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(announced).toEqual([dependent.id]);
+    await ar['inFlight'].drain();
+    expect(reasons).toEqual([`blocked-by #${blocker.id}`]);
 
     await tasks.setState(blocker.id, 'done');
     ar.poke();
-    await vi.waitFor(() => expect(announced).toEqual([dependent.id, dependent.id]));
-    expect(ar.skipReasonFor(dependent.id)).toBeUndefined();
+    await ar['inFlight'].drain();
+    expect(reasons.length).toBeGreaterThan(1);
+    expect(reasons.at(-1)).toBeUndefined();
+    for (let i = 1; i < reasons.length; i++) expect(reasons[i]).not.toBe(reasons[i - 1]);
   });
 
   it('an escalated occupant no longer holds the context — its Run settled and the branch is evidence, not live work', async () => {

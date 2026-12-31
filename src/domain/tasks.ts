@@ -1,6 +1,7 @@
+import type { VarRecord } from './workflow-vars.js';
 import { trackerRef, type TrackerRef } from '../tracker/adapter.js';
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, inArray, isNotNull, isNull, notInArray, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, notInArray, or, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import type { AsyncDbHandle } from '../db/async.js';
 import {
@@ -16,8 +17,10 @@ import {
   TASK_STATES,
   type TaskRow,
   type RawTaskRow,
+  type TaskRepo,
+  type TaskExecution,
+  type WorkflowChosen,
   type TaskState,
-  type MergeStatus,
   type WorkspaceRow,
   type TrackerFacts,
   type TrackerContainerRow,
@@ -26,11 +29,14 @@ import {
   type EpicRow,
 } from '../db/schema.js';
 import { resolveWorkspace } from './workspaces.js';
+import { modelChoiceRefusal } from './model-catalog.js';
 import { defaultRoute, routeApplies, RoutingService, type RoutingScope } from './routing.js';
 import { resolveScoped } from './setting-override.js';
 import { harnessConfig } from './route.js';
+import { isModelOptionDefined, type ModelOptionOverride, resolveClassifierSettings } from './model-options.js';
 import type { EscalationCause, TaskRouting } from './task-routing.js';
-import { HARNESS_IDS, ISOLATION_MODES, PRIORITIES, type AppConfig } from '../config.js';
+import { ISOLATION_MODES, PRIORITIES, modelOptionIssues, modelOptionSchema, type AppConfig } from '../config.js';
+import { HARNESS_IDS } from './harness.js';
 import { DomainError } from './errors.js';
 import { logger } from '../logger.js';
 import { decideTaskDeletion, type DeletionDecision } from './task-deletion.js';
@@ -42,9 +48,11 @@ import { DEFAULT_TRIAGE_LABELS, loadTriageLabels, storedTriageLabels, type Triag
 import { withTaskLock } from './task-lock.js';
 import type { StoredEpicRecord } from './epic-derivation.js';
 import { TaskBlockerGraph } from './task-blocker-graph.js';
+import { EpicMergeEventStore } from './epic-merge-events.js';
 import { EpicHoldIndexCache } from './epic-hold-cache.js';
 import { hasEpicKindBlockers, namesEpicBlocker, unsatisfiedEpicBlockers, type EpicBlocker, type EpicHoldIndex } from './epic-hold.js';
 import { TaskMirror, type MirrorInput } from './task-mirror.js';
+import { WorkContextQueue } from './work-context-queue.js';
 export type { MirrorInput } from './task-mirror.js';
 
 export const createTaskInputSchema = z.object({
@@ -63,11 +71,15 @@ export const createTaskInputSchema = z.object({
    * Omitted ⇒ resolves at spawn to the working dir's current branch. Not an
    * inheritable default: it never resolves against a Workspace/global value. */
   baseBranch: z.string().min(1).optional().meta({ example: 'integration/epic-42' }),
+  /** A Workflow Library name; the Ticket runs it, pinned to the current version when it starts working. */
+  workflow: z.string().min(1).optional().meta({ example: 'implement' }),
 });
 export type CreateTaskInput = z.infer<typeof createTaskInputSchema>;
 
+const modelOptionOverrideSchema = modelOptionSchema.pick({ id: true, harness: true, model: true });
+
 export const updateTaskInputSchema = createTaskInputSchema
-  .omit({ state: true, dependsOn: true, workspaceId: true })
+  .omit({ state: true, dependsOn: true, workspaceId: true, workflow: true })
   .partial()
   .extend({
     harness: createTaskInputSchema.shape.harness.nullable(),
@@ -76,6 +88,8 @@ export const updateTaskInputSchema = createTaskInputSchema
     priority: createTaskInputSchema.shape.priority.nullable(),
     conflictResolveTurns: createTaskInputSchema.shape.conflictResolveTurns.nullable(),
     baseBranch: createTaskInputSchema.shape.baseBranch.nullable(),
+    /** Replaces the Ticket's Model Option overrides; each changes only the Harness/Model of a code defined in the Workspace or globally. */
+    modelOptionOverrides: z.array(modelOptionOverrideSchema).optional().meta({ example: [{ id: 'cheap-fix', harness: 'claude', model: 'claude-haiku-5-5' }] }),
   });
 export type UpdateTaskInput = z.infer<typeof updateTaskInputSchema>;
 
@@ -193,6 +207,8 @@ export interface TaskWithDeps extends TaskRow {
    * inherited field from a pinned one, since the row's own fields are resolved. */
   overrides: TaskOverrides;
   routing: TaskRouting | null;
+  /** The Workspace's Route Classifier is on; lets the API tell "operator setting won" from "never consulted". */
+  classifierEnabled: boolean;
 }
 
 /** A scheduler candidate with its unfinished local dependency ids. */
@@ -255,11 +271,20 @@ function trackerFactColumns(facts: TrackerFacts) {
 
 type TriageLabelsByWorkspace = ReadonlyMap<number, TriageLabels>;
 
+/** What the workflow classifier left on a Ticket: its reason (or abstention cause) and the JSON of its routing Usage and Cost. */
+export interface WorkflowClassifierRecord {
+  reason: string | null;
+  routingUsage: string | null;
+  routingCost: string | null;
+}
+export const NO_CLASSIFIER: WorkflowClassifierRecord = { reason: null, routingUsage: null, routingCost: null };
+
 export class TaskService {
   private readonly blockerGraph: TaskBlockerGraph;
   private readonly mirror: TaskMirror;
   private readonly epicHold: EpicHoldIndexCache;
   readonly routing: RoutingService;
+  readonly workContexts: WorkContextQueue;
   private beforeDelete: (task: TaskRow) => Promise<void> = async () => {};
 
   constructor(
@@ -274,6 +299,7 @@ export class TaskService {
   ) {
     this.epicHold = new EpicHoldIndexCache(this.db);
     this.routing = new RoutingService(this.db, this.getConfig, this.getWorkspaces);
+    this.workContexts = new WorkContextQueue({ listTasks: (state) => this.list({ state }), getWorkspaces: this.getWorkspaces, recordEpicBranchStep: async (workspaceId, epicRef, step) => { await new EpicMergeEventStore(this.db).append(workspaceId, epicRef, step); } });
     this.blockerGraph = new TaskBlockerGraph(this.db, {
       get: (id) => this.get(id),
       withDeps: (task) => this.withDeps(task),
@@ -323,7 +349,7 @@ export class TaskService {
 
   /** A mirrored Attempt in flight keeps the Harness/Model it started with; relabelling applies from the next Attempt. */
   private isRoutePinned(raw: RawTaskRow): boolean {
-    return IN_FLIGHT_STATES.includes(raw.state) && raw.origin === 'mirrored' && routeApplies(raw);
+    return IN_FLIGHT_STATES.includes(raw.state) && routeApplies(raw);
   }
 
   private async runningRoutes(taskIds: readonly number[]): Promise<Map<number, { harness: string; model: string }>> {
@@ -467,9 +493,31 @@ export class TaskService {
     }
   }
 
+  private assertModelSelectable({ harness, model }: { harness: string; model: string }): void {
+    const refusal = modelChoiceRefusal(this.getConfig().harnesses, harness, model);
+    if (refusal) throw new DomainError('validation', `model: ${refusal}`);
+  }
+
+  private async assertModelOptionOverrides(task: TaskRow, overrides: readonly ModelOptionOverride[]): Promise<void> {
+    const config = this.getConfig();
+    const workspace = await this.resolveWorkspace(task.workspaceId ?? undefined);
+    const seen = new Set<string>();
+    overrides.forEach((override, index) => {
+      if (seen.has(override.id)) throw new DomainError('validation', `modelOptionOverrides.${index}.id: model option code '${override.id}' is listed twice`);
+      seen.add(override.id);
+      if (!isModelOptionDefined(override.id, workspace, config)) {
+        throw new DomainError('validation', `modelOptionOverrides.${index}.id: model option code '${override.id}' is not defined in this Workspace or globally`);
+      }
+    });
+    const [first] = modelOptionIssues(overrides.map((o) => ({ ...o, description: o.id })), config.harnesses);
+    if (first) throw new DomainError('validation', `modelOptionOverrides.${first.index}.${first.field}: ${first.message}`);
+  }
+
   async create(input: CreateTaskInput): Promise<TaskRow> {
     const workspace = await this.resolveWorkspace(input.workspaceId);
     this.assertHarnessConfigured(input.harness);
+    const target = defaultRoute(this.getConfig(), workspace, null, input.harness ?? null);
+    this.assertModelSelectable({ harness: target.harness, model: input.model ?? target.model });
     const dependsOn = [...new Set(input.dependsOn ?? [])];
     for (const depId of dependsOn) await this.get(depId);
     const now = Date.now();
@@ -486,6 +534,7 @@ export class TaskService {
           priority: input.priority ?? null,
           conflictResolveTurns: input.conflictResolveTurns ?? null,
           baseBranch: input.baseBranch ?? null,
+          workflowRequested: input.workflow ?? null,
           workingDir: input.workingDir ?? workspace.workingDir,
           state,
           archiveId: randomUUID(),
@@ -662,6 +711,19 @@ export class TaskService {
     await this.emitEpicHeldMembers(workspaceId, trackerRef);
   }
 
+  async epicWorkflowRef(workspaceId: number, ref: TrackerRef): Promise<string | null> {
+    const row = await this.db.read((db) =>
+      db.select({ workflowRef: epics.workflowRef }).from(epics).where(and(eq(epics.workspaceId, workspaceId), eq(epics.trackerRef, ref))).get(),
+    );
+    return row?.workflowRef ?? null;
+  }
+
+  async setEpicWorkflowRef(workspaceId: number, ref: TrackerRef, workflowRef: string): Promise<void> {
+    await this.db.write(async (db) => {
+      await db.update(epics).set({ workflowRef }).where(and(eq(epics.workspaceId, workspaceId), eq(epics.trackerRef, ref))).run();
+    });
+  }
+
   /** Mark the durable Epic as passing through its whole-Epic verification and merge gate. */
   async markEpicIntegrating(workspaceId: number, trackerRef: TrackerRef): Promise<void> {
     await this.db.write(async (db) => {
@@ -785,21 +847,36 @@ export class TaskService {
   /**
    * Atomically claim a ready Task for a scheduler. A concurrent scheduler sees
    * `undefined`, so local Task state is the cross-process ownership lock.
+   * Throws {@link WorkContextHeldError}, leaving the Task ready, when it must wait its turn.
    */
   async claimReady(id: number): Promise<TaskRow | undefined> {
+    return this.claim(id, (task, flip) => this.workContexts.admit(task, flip));
+  }
+
+  /** Claim a ready Task only to escalate it: no agent runs, so it never waits for its Work Context. */
+  async claimForEscalation(id: number): Promise<TaskRow | undefined> {
+    return this.claim(id, (_task, flip) => flip());
+  }
+
+  private async claim(id: number, admit: (task: TaskRow, flip: (repos?: TaskRepo[]) => Promise<RawTaskRow | undefined>) => Promise<RawTaskRow | undefined>): Promise<TaskRow | undefined> {
     return withTaskLock(id, async () => {
-      const claimed = await this.db.write((db) =>
-        db
-          .update(tasks)
-          .set({ state: 'working', updatedAt: Date.now() })
-          .where(and(eq(tasks.id, id), eq(tasks.state, 'ready')))
-          .returning()
-          .get(),
+      const ready = await this.db.read((db) => db.select().from(tasks).where(and(eq(tasks.id, id), eq(tasks.state, 'ready'))).get());
+      if (!ready) return undefined;
+      const claimed = await admit(await this.resolve(ready), (repos) =>
+        this.db.write((db) =>
+          db
+            .update(tasks)
+            .set({ state: 'working', ...(repos ? { repos } : {}), updatedAt: Date.now() })
+            .where(and(eq(tasks.id, id), eq(tasks.state, 'ready')))
+            .returning()
+            .get(),
+        ),
       );
       if (!claimed) return undefined;
       const scope = await this.routing.scopeFor(claimed.workspaceId);
       const { harness, model, ...defaults } = this.resolveDefaults(claimed, scope);
-      const pinned = claimed.origin === 'mirrored' ? defaults : { harness, model, ...defaults };
+      const classified = routeApplies(claimed) && resolveClassifierSettings(scope.workspace, this.getConfig()).enabled;
+      const pinned = claimed.origin === 'mirrored' || classified ? defaults : { harness, model, ...defaults };
       const row = await this.db.write((db) =>
         db
           .update(tasks)
@@ -811,6 +888,40 @@ export class TaskService {
       const task = await this.resolve(row ?? claimed);
       this.onChanged(task);
       this.onNotify('run.started', task);
+      return task;
+    });
+  }
+
+  async pinWorkflow(id: number, ref: string, chosen: WorkflowChosen, label: string | null = null, vars: VarRecord | null = null, classifier: WorkflowClassifierRecord = NO_CLASSIFIER): Promise<TaskRow> {
+    return this.writeWorkflowPin(id, ref, chosen, label, vars, classifier, isNull(tasks.workflowRef));
+  }
+
+  async repinWorkflow(id: number, ref: string, chosen: WorkflowChosen, label: string | null = null, vars: VarRecord | null = null, classifier: WorkflowClassifierRecord = NO_CLASSIFIER): Promise<TaskRow> {
+    return this.writeWorkflowPin(id, ref, chosen, label, vars, classifier);
+  }
+
+  async setWorkflowVarOverrides(id: number, overrides: VarRecord | null): Promise<TaskRow> {
+    return withTaskLock(id, async () => {
+      const stored = overrides && Object.keys(overrides).length > 0 ? overrides : null;
+      await this.db.write((db) => db.update(tasks).set({ workflowVarOverrides: stored, updatedAt: Date.now() }).where(eq(tasks.id, id)).run());
+      const task = await this.get(id);
+      this.onChanged(task);
+      return task;
+    });
+  }
+
+  private async writeWorkflowPin(id: number, ref: string, chosen: WorkflowChosen, label: string | null, vars: VarRecord | null, classifier: WorkflowClassifierRecord, unpinned?: SQL): Promise<TaskRow> {
+    return withTaskLock(id, async () => {
+      const row = await this.db.write((db) =>
+        db
+          .update(tasks)
+          .set({ workflowRef: ref, workflowChosen: chosen, workflowLabel: label, workflowVars: vars, workflowReason: classifier.reason, workflowRoutingUsage: classifier.routingUsage, workflowRoutingCost: classifier.routingCost, updatedAt: Date.now() })
+          .where(unpinned ? and(eq(tasks.id, id), unpinned) : eq(tasks.id, id))
+          .returning()
+          .get(),
+      );
+      const task = await this.get(id);
+      if (row) this.onChanged(task);
       return task;
     });
   }
@@ -840,10 +951,24 @@ export class TaskService {
       throw new DomainError('invalid_state', `task ${id} is ${task.state}; only draft, ready, or blocked tasks can be edited`);
     }
     this.assertHarnessConfigured(input.harness);
+    const { modelOptionOverrides, ...columns } = input;
+    if (input.harness !== undefined || input.model !== undefined) {
+      const raw = await this.getRaw(id);
+      const route = {
+        harness: input.harness === undefined ? raw.harness : input.harness,
+        model: input.model === undefined ? raw.model : input.model,
+      };
+      this.assertModelSelectable(this.resolveDefaults({ ...raw, ...route }, await this.routing.scopeFor(raw.workspaceId)));
+    }
+    if (modelOptionOverrides) await this.assertModelOptionOverrides(task, modelOptionOverrides);
     const row = await this.db.write((db) =>
       db
         .update(tasks)
-        .set({ ...input, updatedAt: Date.now() })
+        .set({
+          ...columns,
+          ...(modelOptionOverrides ? { modelOptionOverrides: modelOptionOverrides.length > 0 ? modelOptionOverrides : null } : {}),
+          updatedAt: Date.now(),
+        })
         .where(eq(tasks.id, id))
         .returning()
         .get(),
@@ -860,6 +985,13 @@ export class TaskService {
       }
       return this.setState(id, 'ready');
     });
+  }
+
+  async setExecution(id: number, execution: TaskExecution | null): Promise<TaskRow> {
+    const row = await this.db.write((db) =>
+      db.update(tasks).set({ execution, updatedAt: Date.now() }).where(eq(tasks.id, id)).returning().get(),
+    );
+    return await this.changed(row!);
   }
 
   async setTicketClosePending(id: number, pending: boolean): Promise<TaskRow> {
@@ -886,7 +1018,6 @@ export class TaskService {
         state: 'ready',
         escalationReason: null,
         escalationCause: null,
-        mergeStatus: null,
         updatedAt: Date.now(),
         feedback: null,
         continuationChoice: continuation ?? null,
@@ -923,7 +1054,7 @@ export class TaskService {
       const row = await this.db.write((db) =>
         db
           .update(tasks)
-          .set({ state: 'escalated', escalationReason: reason, escalationCause: cause ?? null, mergeStatus: null, updatedAt: Date.now() })
+          .set({ state: 'escalated', escalationReason: reason, escalationCause: cause ?? null, updatedAt: Date.now() })
           .where(eq(tasks.id, id))
           .returning()
           .get(),
@@ -985,22 +1116,13 @@ export class TaskService {
     });
   }
 
-  /**
-   * Claim a mirrored Task for the Auto-Runner in one compare-and-set step. If
-   * the Task left the ready frontier after the scheduler scanned it, the claim
-   * is rejected and the caller must treat it as a clean no-op.
-   */
-  async claimMirroredAutoRun(id: number): Promise<TaskRow | undefined> {
-    return withTaskLock(id, () => this.mirror.claimMirroredAutoRun(id));
-  }
-
   async setState(id: number, state: TaskState): Promise<TaskRow> {
     return withTaskLock(id, async () => {
       assertTaskTransition(id, (await this.getRaw(id)).state, state);
       const row = await this.db.write((db) =>
         db
           .update(tasks)
-          .set({ state, mergeStatus: null, updatedAt: Date.now(), ...(state === 'escalated' ? {} : { escalationReason: null, escalationCause: null }) })
+          .set({ state, updatedAt: Date.now(), ...(state === 'escalated' ? {} : { escalationReason: null, escalationCause: null }) })
           .where(eq(tasks.id, id))
           .returning()
           .get(),
@@ -1020,26 +1142,20 @@ export class TaskService {
     });
   }
 
-  /** Set the live merge indicator (`merging` / `resolving-conflicts`, or null at rest) and broadcast it. Orthogonal to `state`; every `setState`/`escalate`/`requeue` clears it. */
-  async setMergeStatus(id: number, mergeStatus: MergeStatus | null): Promise<TaskRow> {
-    const row = await this.db.write((db) =>
-      db.update(tasks).set({ mergeStatus, updatedAt: Date.now() }).where(eq(tasks.id, id)).returning().get(),
-    );
-    return await this.changed(row!);
-  }
-
   /**
    * Point a not-yet-spawned Task at a base branch. Idempotent: returns the
    * current row without writing when the value is unchanged. State-agnostic —
-   * the caller must only retarget pre-spawn Tasks.
+   * the caller must only retarget pre-spawn Tasks. A worktree Task's recorded
+   * repos pin the old base, so they are dropped.
    */
   async setBaseBranch(id: number, baseBranch: string | null): Promise<TaskRow> {
     const raw = await this.getRaw(id);
-    if (raw.baseBranch === baseBranch) return await this.resolve(raw);
+    const current = await this.resolve(raw);
+    if (raw.baseBranch === baseBranch) return current;
     const row = await this.db.write((db) =>
       db
         .update(tasks)
-        .set({ baseBranch, updatedAt: Date.now() })
+        .set({ baseBranch, ...(current.isolationMode === 'worktree' ? { repos: null } : {}), updatedAt: Date.now() })
         .where(eq(tasks.id, id))
         .returning()
         .get(),
@@ -1200,7 +1316,7 @@ export class TaskService {
       humanOnly: this.humanOnly(task, containerRefs, triage),
       isEpic: this.isEpic(task, containerRefs),
       overrides: this.overridesOf(raw),
-      routing: this.routing.routingOf(raw, await this.routing.scopeFor(raw.workspaceId)),
+      ...this.routing.routingFieldsOf(raw, await this.routing.scopeFor(raw.workspaceId)),
     };
   }
 
@@ -1293,7 +1409,7 @@ export class TaskService {
         humanOnly: this.humanOnly(task, containerRefs, triage),
         isEpic: this.isEpic(task, containerRefs),
         overrides: this.overridesOf(raw),
-        routing: this.routing.routingOf(raw, scopeOf(task.workspaceId)),
+        ...this.routing.routingFieldsOf(raw, scopeOf(task.workspaceId)),
       });
     });
     return result;

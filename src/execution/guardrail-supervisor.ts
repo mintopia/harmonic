@@ -9,7 +9,6 @@ import {
   wallClockTrip,
   formatBudgetReason,
   formatUnmeasurableReason,
-  countsTowardExecutionBudget,
   spendTrip,
   toMicroUsd,
 } from '../domain/guardrail-budget.js';
@@ -34,7 +33,7 @@ type GuardrailWorkspace = Pick<WorkspaceRow, 'guardrailBudget' | 'guardrailProgr
 
 /** The collaborators the supervisor reads, narrowed to the methods the guardrails touch. */
 export interface GuardrailDeps {
-  attempts: Pick<AttemptStore, 'get' | 'currentStepType'>;
+  attempts: Pick<AttemptStore, 'get'>;
   guardrailEvents: Pick<GuardrailEventStore, 'append'>;
   getWorkspace?: ((workspaceId: number | null) => Promise<GuardrailWorkspace | undefined>) | undefined;
   /** The live-usage snapshot for the spend poll: the spend guard advances the
@@ -218,15 +217,12 @@ export class GuardrailSupervisor {
     }
   }
 
-  /** One wall-clock watchdog fire. A trip only counts while a Step is actively running. */
   async evaluateWallClock(): Promise<void> {
     if (!this.budget) return;
     if (this.turn.isSettled()) return;
     const now = await this.deps.attempts.get(this.turn.attemptId);
     if (now.state !== 'running') return;
-    const stepType = await this.deps.attempts.currentStepType(this.turn.taskId, this.turn.attemptNumber);
-    if (!stepType) return;
-    const trip = wallClockTrip({ elapsedMs: Date.now() - now.startedAt, stepType, budget: this.budget });
+    const trip = wallClockTrip({ elapsedMs: Date.now() - now.startedAt, budget: this.budget });
     if (!trip) return;
     await this.appendAndSettle(
       now,
@@ -244,13 +240,12 @@ export class GuardrailSupervisor {
     if (this.turn.isSettled()) return;
     const now = await this.deps.attempts.get(this.turn.attemptId);
     if (now.state !== 'running') return;
-    const stepType = await this.deps.attempts.currentStepType(this.turn.taskId, this.turn.attemptNumber);
     const snap = await this.deps.sampleSnapshot(this.turn.attemptId);
     const observedTokens = snap ? totalTokensOf(snap.usage) : null;
     const cost = snap ? costOfUsages([snap.usage], this.priceTable) : null;
     const observedUsd = cost?.totalUsd ?? null;
     const costIncomplete = cost?.incomplete ?? true;
-    const outcome = spendTrip({ stepType, budget: this.budget, observedTokens, observedUsd, costIncomplete });
+    const outcome = spendTrip({ budget: this.budget, observedTokens, observedUsd, costIncomplete });
     if (outcome.kind === 'ok') {
       this.unmeasurableSince = null;
       return;
@@ -295,14 +290,11 @@ export class GuardrailSupervisor {
     await this.tripSpend(now, event, formatBudgetReason(trip));
   }
 
-  /** One tool-timeout watchdog fire: trip on the oldest outstanding tool call
-   * that has been open past the bound, but only while a counted Step is running. */
   async evaluateToolTimeout(): Promise<void> {
     if (!this.toolTimeoutMs) return;
     if (this.turn.isSettled()) return;
     const now = await this.deps.attempts.get(this.turn.attemptId);
     if (now.state !== 'running') return;
-    if (!countsTowardExecutionBudget(await this.deps.attempts.currentStepType(this.turn.taskId, this.turn.attemptNumber))) return;
     let oldest: { id: string; startedAt: number; title: string | null } | null = null;
     for (const [id, t] of this.outstandingTools) {
       if (!oldest || t.startedAt < oldest.startedAt) oldest = { id, startedAt: t.startedAt, title: t.title };

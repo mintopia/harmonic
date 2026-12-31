@@ -1,6 +1,7 @@
 import type { TrackerRef } from '../tracker/adapter.js';
 import { existsSync, mkdirSync } from 'node:fs';
 import { Git } from './git.js';
+import { WorktreeKeptError } from './unsaved-clones.js';
 import { epicRefreshWorktreePath } from './epic-refresh-sweep.js';
 import { bestEffort, reportFailure, type FireAndForget } from '../error-handling.js';
 import { integrationBranchName, type EpicRefreshResolveDispatchOutcome, type EpicRefreshResolveTarget } from './epic-coordinator.js';
@@ -13,6 +14,7 @@ import type { AttemptStore } from '../domain/attempts.js';
 import type { EpicMergeEventStore } from '../domain/epic-merge-events.js';
 import type { TaskArchive } from '../archive/task-archive.js';
 import { renderEpicRefreshPrompt } from './prompt-assembly.js';
+import type { EnginePrompts } from '../domain/bundled-prompts.js';
 import { resolveEpicResolverPrompts } from '../domain/setting-override.js';
 import { logger } from '../logger.js';
 
@@ -23,6 +25,7 @@ export interface EpicRefreshResolverDeps {
   epicMergeEvents: Pick<EpicMergeEventStore, 'append'>;
   onAttemptEvent?: RunnerEvents['onAttemptEvent'];
   getConfig: () => AppConfig;
+  prompts: () => EnginePrompts;
   getWorkspace: RunnerOptions['getWorkspace'];
   worktreesDir: string;
   criticDrive: RunnerOptions['criticDrive'];
@@ -64,14 +67,17 @@ export class EpicRefreshResolver {
     const { harness: harnessId, model, config: harness } = route;
 
     mkdirSync(this.deps.worktreesDir, { recursive: true });
-    const worktreePath = epicRefreshWorktreePath(this.deps.worktreesDir, target.ref);
+    const worktreePath = epicRefreshWorktreePath(this.deps.worktreesDir, target);
     try {
       if (!this.liveWorktrees.has(worktreePath)) {
         if (existsSync(worktreePath)) {
-          await bestEffort(() => Git.removeWorktree(target.repoDir, worktreePath), {
-            op: 'runner.enqueueEpicRefreshResolution.removeStaleWorktree',
-            level: 'warn',
-            context: { epicRef: target.ref, repoDir: target.repoDir, worktreePath },
+          await Git.removeWorktree(target.repoDir, worktreePath).catch((err: unknown) => {
+            if (err instanceof WorktreeKeptError) throw err;
+            reportFailure(err, {
+              op: 'runner.enqueueEpicRefreshResolution.removeStaleWorktree',
+              level: 'warn',
+              context: { epicRef: target.ref, repoDir: target.repoDir, worktreePath },
+            });
           });
         }
         await Git.pruneWorktrees(target.repoDir);
@@ -146,11 +152,12 @@ export class EpicRefreshResolver {
       if (args.conflicted) {
         const drive = this.deps.criticDrive;
         const resolver = resolveEpicResolverPrompts(await this.deps.getWorkspace?.(args.target.workspaceId), this.deps.getConfig());
-        const prompt = renderEpicRefreshPrompt(resolver.refreshPrompt, resolver.fragments, {
+        const prompt = renderEpicRefreshPrompt(resolver.refreshPrompt, this.deps.prompts(), {
           defaultBranch: args.target.defaultBranch,
           branch: args.branch,
           detail: args.conflictDetail,
           worktreePath: args.worktreePath,
+          repoDir: args.target.repoDir,
         });
         await this.archiveAndRecord(args.target, prompt);
         await drive.run({

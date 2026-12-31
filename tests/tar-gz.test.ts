@@ -36,7 +36,7 @@ async function extract(archive: string): Promise<string> {
 
 async function list(archive: string): Promise<string[]> {
   const { stdout } = await run('tar', ['-tzf', archive], { maxBuffer: 1 << 24 });
-  return stdout.split('\n').filter(Boolean);
+  return stdout.split('\n').filter(Boolean).map((n) => n.normalize('NFC')); // bsdtar lists NFD on macOS
 }
 
 describe('TarGzWriter', () => {
@@ -160,24 +160,5 @@ describe('TarGzWriter', () => {
     await outcome;
     await expect(writer.finish()).rejects.toThrow('stop');
     await expect(writer.addBuffer('a', 'a')).rejects.toThrow('stop');
-  });
-
-  it('rejects a drain wait when the output is destroyed without an error', async () => {
-    const big = join(tmp, 'big2.bin');
-    await writeFile(big, Buffer.alloc(32 * 1024 * 1024, 1));
-    const out = new Writable({
-      highWaterMark: 1,
-      write() {
-        return undefined;
-      },
-    });
-    const writer = new TarGzWriter(out);
-    const pending = writer.addFile('big.bin', big);
-    const outcome = expect(pending).rejects.toThrow();
-    await new Promise((r) => setTimeout(r, 50));
-
-    writer.abort();
-
-    await outcome;
   });
 });

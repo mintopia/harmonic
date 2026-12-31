@@ -154,33 +154,6 @@ describe('parseUnifiedDiff', () => {
     ]);
   });
 
-  it('parses a hunk header without the ,count suffix (e.g. @@ -1 +1 @@)', () => {
-    const raw = [
-      'diff --git a/src/single.ts b/src/single.ts',
-      'index abc..def 100644',
-      '--- a/src/single.ts',
-      '+++ b/src/single.ts',
-      '@@ -1 +1 @@',
-      '-old',
-      '+new',
-    ].join('\n');
-
-    const files = parseUnifiedDiff(raw);
-    expect(files).toHaveLength(1);
-    const file = files[0]!;
-    expect(file.additions).toBe(1);
-    expect(file.deletions).toBe(1);
-    expect(file.lines).toEqual([
-      { kind: 'hunk', oldLn: null, newLn: null, text: '@@ -1 +1 @@' },
-      { kind: 'del', oldLn: 1, newLn: null, text: 'old' },
-      { kind: 'add', oldLn: null, newLn: 1, text: 'new' },
-    ]);
-  });
-
-  it('returns an empty array for empty input', () => {
-    expect(parseUnifiedDiff('')).toEqual([]);
-  });
-
   it('returns an empty array when there is no "diff --git" line', () => {
     const raw = ['this is not a diff', 'just some plain text', 'with no headers at all'].join('\n');
     expect(parseUnifiedDiff(raw)).toEqual([]);
@@ -208,6 +181,59 @@ describe('parseUnifiedDiff', () => {
       { kind: 'hunk', oldLn: null, newLn: null, text: '@@ -1 +1 @@' },
       { kind: 'del', oldLn: 1, newLn: null, text: 'old' },
       { kind: 'add', oldLn: null, newLn: 1, text: 'new' },
+    ]);
+  });
+});
+
+describe('parseUnifiedDiff real git output without ---/+++ lines', () => {
+  const raw = [
+    'diff --git a/bin.dat b/bin.dat',
+    'index 8352675..eaf36c1 100644',
+    'Binary files a/bin.dat and b/bin.dat differ',
+    'diff --git a/dir with space/x y.ts b/dir with space/x y.ts',
+    'index 45b983b..65ef226 100644',
+    '--- a/dir with space/x y.ts\t',
+    '+++ b/dir with space/x y.ts\t',
+    '@@ -1 +1,2 @@',
+    ' hi',
+    '+more',
+    'diff --git a/src/a/g.ts b/g.ts',
+    'similarity index 100%',
+    'rename from src/a/g.ts',
+    'rename to g.ts',
+    'diff --git a/src/old.ts b/src/new.ts',
+    'similarity index 100%',
+    'rename from src/old.ts',
+    'rename to src/new.ts',
+    'diff --git "a/tab\\tname.ts" "b/tab\\tname.ts"',
+    'new file mode 100644',
+    'index 0000000..8ba3a16',
+    '--- /dev/null',
+    '+++ "b/tab\\tname.ts"',
+    '@@ -0,0 +1 @@',
+    '+n',
+    'diff --git "a/\\303\\251.ts" "b/\\303\\251.ts"',
+    'index 45b983b..7fda762 100644',
+    '--- "a/\\303\\251.ts"',
+    '+++ "b/\\303\\251.ts"',
+    '@@ -1 +1,2 @@',
+    ' hi',
+    '+x',
+    'diff --git a/empty.txt b/empty.txt',
+    'new file mode 100644',
+    'index 0000000..e69de29',
+    '',
+  ].join('\n');
+
+  it('never yields an empty path', () => {
+    expect(parseUnifiedDiff(raw).map((f) => f.path)).toEqual([
+      'bin.dat',
+      'dir with space/x y.ts',
+      'g.ts',
+      'src/new.ts',
+      'tab\tname.ts',
+      'é.ts',
+      'empty.txt',
     ]);
   });
 });

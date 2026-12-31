@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
 import type { Attempt, Task } from '../types';
 import { parseSkipReasonTaskRef } from '../skip-reason-model';
+import { TargetWaitChip, TargetWaitProps } from './TargetWaitChip';
 import { Icon } from './Icon';
 import { useAsyncResource } from '../useAsyncResource';
 import { gateForAttempt } from '../ticket-gate-model';
@@ -12,25 +13,28 @@ import { Gate } from './ticket/Gate';
 import { TaskActions } from './TaskActions';
 import { LifecycleTimeline } from './ticket/LifecycleTimeline';
 import { runFailureBannerLabel, runForAttempt } from '../attempt-timeline-model';
-import { contentPanel, defaultSelection, harnessLabel, taskStats, type ContentSelection } from '../task-detail-model';
+import { contentPanel, defaultSelection, taskStats, type ContentSelection } from '../task-detail-model';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import { isAtLiveEdge } from '../follow-tail-model';
 import { labelType, mergeStatusPill, statePillShape } from '../ui';
 import { useScrollToPanel } from '../useScrollToPanel';
 import { useTicketAttempts } from './useTicketAttempts';
 import { useAttemptLogStream } from './useAttemptLogStream';
-import { useAttemptVerification } from './useAttemptVerification';
 import { useLiveUsage } from './useLiveUsage';
 import { useTicketPageData } from './useTicketPageData';
 import { StatsPanel, statsAttemptsOf } from './ticket/StatsPanel';
 import { StatePill } from './ticket/shared';
 import { Description } from './ticket/Description';
-import { Metrics, Properties } from './ticket/Metrics';
-import { TaskProgressBar } from './ticket/TaskProgressBar';
+import { AgentFact, Metrics, Properties } from './ticket/Metrics';
+import { ExecutionRow } from './ticket/TargetParts';
+import { ModelOptionOverrides } from './ticket/ModelOptionOverrides';
 import { ExportPanel } from './ticket/ExportPanel';
 import { taskExportTarget } from '../export-targets';
 import { ChangesPane, NoRunsYet } from './ticket/ChangesPane';
 import { AttemptsNav, PanelNav } from './ticket/AttemptsNav';
-import { AttemptPanel } from './ticket/AttemptPanel';
+import { AttemptPanel, OutlineSteps } from './ticket/AttemptPanel';
+import { nextUnexecutedStep, workflowEscalationNotes } from '../task-actions-model';
+import { TicketVariables } from './WorkflowVarsEditors';
 import { UnconfiguredHarnessGate, UnconfiguredHarnessMessage } from './ticket/UnconfiguredHarnessGate';
 
 export function TicketPage({
@@ -77,9 +81,8 @@ export function TicketPage({
   const selectedRunId = selectedRun?.id ?? null;
 
   const { events, logUnavailable, fromArchive } = useAttemptLogStream(selectedRunId);
-  const { verificationAttempts, verifierStatuses } = useAttemptVerification(selectedRunId);
 
-  const { allTasks, detail, timelineEvents, maxAttempts, workspaceName, commandConfigured, guardrailEvents } = useTicketPageData(
+  const { allTasks, detail, timelineEvents, workspaceName, guardrailEvents, workflowSteps } = useTicketPageData(
     task,
     selectedRunId,
   );
@@ -93,7 +96,7 @@ export function TicketPage({
 
   const latestAttemptId = runs[runs.length - 1]?.id ?? null;
   const liveStat = useAsyncResource(
-    anyRunning && latestAttemptId !== null ? () => api.attemptDiff(latestAttemptId).then((d) => d.stat) : null,
+    anyRunning && latestAttemptId !== null ? () => api.attemptDiff(latestAttemptId).then((d) => ({ stat: d.stat, repos: d.repos })) : null,
     [anyRunning, latestAttemptId],
     { pollMs: 2_000 },
   );
@@ -135,7 +138,7 @@ export function TicketPage({
   const unconfiguredHarness = task.state === 'escalated' && task.escalationCause?.kind === 'harness_unconfigured' ? task.escalationCause : null;
   const skipHolderId = parseSkipReasonTaskRef(task.skipReason);
   const gateModel = gateForAttempt({ task, runs, selectedAttemptId: selectedRunId });
-  const failedStep = latestAttempt?.steps.slice().reverse().find((step) => step.state === 'failed')?.type ?? null;
+  const workflowNotes = task.state === 'escalated' ? workflowSteps ? workflowEscalationNotes(workflowSteps) : null : null;
   const panel = contentPanel(resolved);
   const selectAttempt = (attempt: Attempt) => onSelect({ kind: 'attempt', attemptNumber: attempt.number });
   const selectRunById = (runId: number) => {
@@ -143,6 +146,8 @@ export function TicketPage({
     if (run) onSelect({ kind: 'attempt', attemptNumber: run.number });
   };
   const selectedFile = resolved.kind === 'file' ? resolved.path : null;
+  const selectedRepo = resolved.kind === 'file' ? resolved.repo : undefined;
+  const repoDiffs = liveStat.data?.repos ?? task.repoDiffs;
 
   return (
     <div className="flex h-full flex-col">
@@ -177,12 +182,13 @@ export function TicketPage({
                 <span className="font-data text-[12.5px]">epic/{parentEpicRef ?? task.mapRef}</span>
               </button>
             )}
-            <div className="flex flex-wrap items-start gap-4 pb-1">
-              <h1 className="min-w-0 max-w-[680px] flex-1 text-[26px] font-extrabold leading-[1.15] tracking-[-0.03em] [overflow-wrap:anywhere] max-sm:basis-full">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+              <h1 className="min-w-0 text-[26px] font-extrabold leading-[1.15] tracking-[-0.03em] text-balance [overflow-wrap:anywhere]">
                 {cardTitle(task.summary)}
               </h1>
-              <span className="mt-2.5 flex shrink-0 items-center gap-1.5 max-sm:mt-0">
+              <span className="flex shrink-0 items-center gap-1.5">
                 <StatePill state={task.state} />
+                <TargetWaitChip wait={task.targetWait} />
                 {task.mergeStatus && (
                   <span className={mergeStatusPill(task.mergeStatus)}>{task.mergeStatus.replace(/-/g, ' ')}</span>
                 )}
@@ -197,23 +203,22 @@ export function TicketPage({
               </span>
             </div>
 
-            <div className="mt-3 grid grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] gap-11 max-rail:grid-cols-1 max-rail:gap-3">
-              <div className="min-w-0">
-                {(detail?.prompt ?? task.prompt) != null && (
-                  <Description prompt={detail?.prompt ?? task.prompt ?? ''} />
-                )}
-              </div>
-              <div className="min-w-0">
-                <Metrics task={task} runs={runs} live={liveUsage} now={now} />
-                <Properties task={task} allTasks={allTasks} workspaceName={workspaceName} />
-              </div>
+            {task.targetWait && <TargetWaitProps wait={task.targetWait} />}
+
+            {task.execution && <ExecutionRow execution={task.execution} branch={task.branch} agent={<AgentFact task={task} attempts={attempts} />} />}
+
+            <div className="mt-5">
+              <Metrics task={task} runs={runs} live={liveUsage} now={now} />
+              <Properties task={task} allTasks={allTasks} workspaceName={workspaceName} latestVersion={workflowSteps?.latestVersion ?? null} attempts={attempts} />
             </div>
-
-            <TaskProgressBar task={task} attempts={runs} attemptDetails={attempts} commandConfigured={commandConfigured} />
-
-            <ExportPanel target={taskExportTarget(task.id)} finished={task.state === 'done' || task.state === 'cancelled'} refreshKey={timelineEvents.length} />
-
-            {task.skipReason && (
+            {(detail?.prompt ?? task.prompt) != null && (
+              <div className="mt-5 max-w-[78ch]">
+                <Description prompt={detail?.prompt ?? task.prompt ?? ''} />
+              </div>
+            )}
+            <ModelOptionOverrides task={detail ?? task} onChanged={onChanged} />
+            <div className="mt-6">
+            {task.skipReason && !task.targetWait && (
               <div className="mb-4 text-small text-muted">
                 <span className={labelType}>Waiting to run</span> —{' '}
                 {skipHolderId === null ? (
@@ -242,7 +247,7 @@ export function TicketPage({
               </div>
             )}
             {task.state === 'escalated' && (
-              <div className="mb-4">
+              <div className="mb-8">
               <div className="rounded-md bg-await-tint px-3 py-2 text-small">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-await">
                   <Icon name="alert-triangle" className="size-3.5" />
@@ -252,7 +257,7 @@ export function TicketPage({
                       ? 'Verifying candidate'
                       : task.mergeStatus === 'merging'
                         ? 'Merging'
-                        : 'Escalated'}
+                        : (workflowNotes?.heading ?? 'Escalated')}
                 </span>
                 {escalationReason && (
                   <div className="mt-0.5 whitespace-pre-wrap break-words text-ink">
@@ -260,11 +265,20 @@ export function TicketPage({
                   </div>
                 )}
               </div>
+              {workflowNotes && (
+                <dl className="mt-2 grid gap-1 text-small text-ink" aria-label="What each action does">
+                  {([['Accept', workflowNotes.accept], ['Retry', workflowNotes.retry], ['Close', workflowNotes.close]] as const).filter(([name]) => name !== 'Accept' || task.hasCandidate).map(([name, text]) => (
+                    <div key={name}>
+                      <dt className="inline font-semibold">{name}</dt> <dd className="inline text-muted">{text}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
               {unconfiguredHarness && <UnconfiguredHarnessGate taskId={task.id} onChanged={onChanged} onClose={onClose} />}
               {gateModel.kind !== 'result' && (
                 <TaskActions
                   task={task}
-                  failedStep={failedStep}
+                  workflowNotes={workflowNotes}
                   variant="bar"
                   onEdit={(t) => {
                     onClose();
@@ -276,11 +290,26 @@ export function TicketPage({
               </div>
             )}
 
+            {workflowSteps && workflowSteps.workflowRef !== null && task.state === 'working' && (
+              <p className="mb-4 text-small text-muted">Pause: the in-flight turn finishes before the Ticket holds.</p>
+            )}
+            {workflowSteps && workflowSteps.workflowRef !== null && task.state === 'paused' && (
+              <p className="mb-4 text-small text-muted">
+                Resume continues at the next unexecuted step{nextUnexecutedStep(workflowSteps) ? <>, <code>{nextUnexecutedStep(workflowSteps)}</code></> : ''}.
+              </p>
+            )}
+
+            <TicketVariables taskId={task.id} />
+
+            <ExportPanel target={taskExportTarget(task.id)} finished={task.state === 'done' || task.state === 'cancelled'} refreshKey={timelineEvents.length} />
+
+            </div>
+
             {/* content panel: driven by the sidebar selection — Stats (default),
                 an Attempt, a changed-file diff, or the Timeline. */}
             <div ref={contentRef} className="min-w-0 border-t border-hairline">
               {panel.kind === 'diff' ? (
-                <ChangesPane task={task} attemptId={latestAttemptId} selectedFile={selectedFile ?? ''} running={anyRunning} />
+                <ChangesPane task={task} repoDiffs={repoDiffs} attemptId={latestAttemptId} selectedFile={selectedFile ?? ''} selectedRepo={selectedRepo} running={anyRunning} />
               ) : panel.kind === 'timeline' ? (
                 <LifecycleTimeline
                   events={timelineEvents}
@@ -300,17 +329,22 @@ export function TicketPage({
                     fromArchive={fromArchive}
                     following={following}
                     onToggleFollow={() => setFollowing((f) => !f)}
-                    verificationAttempts={verificationAttempts}
-                    verifierStatuses={verifierStatuses}
                     guardrailEvents={guardrailEvents}
-                    baseBranch={task.baseBranch}
+                    workflow={workflowSteps}
+                    showPending={selectedRun.id === latestAttemptId && (selectedRun.state === 'running' || task.state === 'paused')}
+                    execution={task.execution}
                     primaryModel={task.model}
                     agent={harnessLabel(task.harness)}
                     baseDir={attempts.find((a) => a.number === selectedRun.number)?.workingDir ?? task.workingDir}
                   />
                 ) : (
-                  <NoRunsYet task={task} onChanged={onChanged} />
+                  <>
+                    <OutlineSteps workflow={workflowSteps} />
+                    <NoRunsYet task={task} onChanged={onChanged} />
+                  </>
                 )
+              ) : runs.length === 0 ? (
+                <OutlineSteps workflow={workflowSteps} />
               ) : (
                 <StatsPanel stats={taskStats(statsAttemptsOf(runs, liveUsage))} />
               )}
@@ -325,20 +359,21 @@ export function TicketPage({
           <div className="min-h-0 flex-1 overflow-y-auto max-rail:overflow-visible max-rail:border-t max-rail:border-hairline max-rail:bg-surface">
             <AttemptsNav
               attempts={attempts}
-              maxAttempts={maxAttempts}
               selectedNumber={resolved.kind === 'attempt' ? resolved.attemptNumber : null}
               onSelect={selectAttempt}
             />
-            <PanelNav selected={resolved.kind === 'timeline' ? 'timeline' : resolved.kind === 'none' || resolved.kind === 'stats' ? 'stats' : null} onSelect={onSelect} />
+            <PanelNav selected={resolved.kind === 'timeline' ? 'timeline' : (resolved.kind === 'none' || resolved.kind === 'stats') && runs.length > 0 ? 'stats' : null} onSelect={onSelect} />
             <AttemptRail
               worktree={{
                 branch: task.branch,
                 baseBranch: task.baseBranch,
                 isolationMode: task.isolationMode,
-                stat: liveStat.data ?? task.stat,
+                stat: liveStat.data?.stat ?? task.stat,
+                repoDiffs,
               }}
               selectedFile={selectedFile}
-              onSelectFile={(path) => onSelect({ kind: 'file', path })}
+              selectedRepo={selectedRepo}
+              onSelectFile={(path, repo) => onSelect({ kind: 'file', path, repo })}
               onSelectChanges={() => onSelect({ kind: 'changes' })}
               taskState={task.state}
             />
@@ -349,7 +384,7 @@ export function TicketPage({
           <Gate
             model={gateModel}
             task={task}
-            failedStep={failedStep}
+            workflowNotes={workflowNotes}
             onEdit={(t) => {
               onClose();
               onEdit(t);

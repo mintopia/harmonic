@@ -16,10 +16,8 @@ whole instance:
 
 - the harnesses and their models (see [Harnesses](/run/harnesses/)),
 - model prices (so cost is accurate),
-- prompts and prompt fragments, on the Prompts tab (how Harmonic talks to
+- prompts, in the Prompt Library (how Harmonic talks to
   agents and how agents talk to each other),
-- the verification checks that run before a merge (commands and named
-  critics, in the order you set),
 - Routing Labels (see [Routing Labels](#routing-labels)),
 - notification channels,
 - permission rules,
@@ -58,99 +56,45 @@ you can re-point something that's still waiting in the queue.
 
 ## Prompts
 
-The **Prompts** tab shows every prompt Harmonic sends to an agent, organised
-by **Prompt Anatomy**: one anatomy for each kind of prompt, listed in the
-order the prompts are sent.
+The **Prompts** tab holds the **Prompt Library**: every prompt Harmonic sends to
+an agent, each with a code and a description of what it is for. Prompts that
+ship with Harmonic are **Bundled** and read-only. To change one, duplicate it
+and edit your copy.
 
-- **Implementation turn**: what an agent receives when an Attempt starts a turn.
-- **Nudges mid-Attempt**: the messages sent to a running Attempt between turns.
-- **Merge conflicts**: what the agent receives when it resolves a Task merge
-  conflict, an Epic merge conflict or an Epic refresh conflict.
-- **Epic verification fix**: what the agent receives when it fixes a failing
-  Epic verification.
-- **Critic review**: what a Critic receives when it reviews a candidate.
+A prompt can include another by its code, written `${{ prompts.<code> }}`, so
+shared text such as **Conflict resolution** is defined once and reused. The
+library covers:
 
-The tab has three columns on a wide window. The left column lists the anatomies
-and a search box. The middle column holds the parts of the selected anatomy as
-cards, in send order. The right column is the **compiled preview**, the text
-Harmonic would send. On a narrower window the anatomies appear as tabs across
-the top, and the compiled preview is behind a **Show compiled preview** button
-under the parts.
-
-### Parts
-
-Each card is one piece of a prompt. The card's tags show what it is:
-
-- **Template**: a prompt Harmonic sends as a whole, such as the Task prompt or
-  the Continue prompt.
-- **Fragment**: a named piece of text that other prompts include. A fragment
-  used by more than one prompt is tagged **Shared**, and editing it changes
-  every prompt that uses it.
-- **Per critic**: the Critic prompt, which is set on each Critic on the
-  Verification tab. The card links there.
-- **Modified**: the part has been changed. On a Workspace, it overrides the
-  global text.
-- **Fix**: the text is not valid yet. The card says what it must still contain.
-
-Some parts depend on the Task or the Attempt. A part that is sent only under
-a condition shows the condition, for example *when the previous Attempt failed
-Verification*. When a prompt has alternatives, such as a native Task or a
-mirrored one, the alternatives are shown as a group. The one used in the
-compiled preview is tagged **In preview**.
-
-Click a card to open its editor. A template's editor lists the placeholders it
-accepts. A fragment's editor says which placeholders must stay in its text.
-
-### Compiled preview
-
-The compiled preview shows the text that would be sent, joined in the same
-order the agent receives it. Its **Sample conditions** switch conditions on
-and off, such as *Previous Attempt failed Verification* or *Agent Messages on*,
-and choose between alternatives. Use it to check what an agent reads
-in a given situation. Changing a switch in the preview changes only the
-preview; it does not change any setting.
-
-### Search
-
-The **Search prompts…** box finds parts by their name, their description or
-their prompt text. It reports how many parts match and where, and selecting a
-match opens that part. Press Escape to clear the search.
-
-### Overriding per Workspace
-
-On a Workspace, a part that is not overridden shows the global text dimmed.
-Editing it saves a Workspace copy, which is then tagged **Modified**. **Revert**
-puts the part back to inheriting the global text. On the global settings,
-**Revert** restores the default Harmonic ships with.
-
-The **Epic resolve prompt** is global only. Its text is shown on a Workspace
-but can't be changed there.
-
-### What the parts are
-
-The parts include these prompt templates:
-
-- **Task prompt**: wraps a native Task's own prompt. The default, a bare
-  `{prompt}`, sends the prompt as written.
-- **Drive prompt**: the prompt for a mirrored ticket that Harmonic runs
-  unattended, with **Unattended reminder** added to every auto-driven turn.
-- **Continue prompt**: the re-prompt sent when a turn ends without the task
-  finishing or escalating.
-- **Commit nudge**: sent when a turn ends with uncommitted changes.
+- **Workflow prompts**: the prompts that workflow steps send, such as the
+  implement prompts, **Continue prompt** and **Commit nudge**. Workflows pick
+  them by code, so to change one, duplicate it and point the step at your copy.
 - **Pause message**: sent to a running Task when you pause it, asking the agent
   to finish its turn and wait.
-- **Merge conflict resolver**, **Epic merge conflict resolver** and **Epic
-  refresh resolver**: the turns that resolve a merge conflict, or a conflict
-  when an Epic branch is refreshed from the default branch.
-- **Epic resolve prompt** and **Epic verification resolver suffix**: the turns
-  that fix a failing Epic verification.
+- **Epic merge conflict resolver** and **Epic refresh resolver**: the turns
+  that resolve a conflict when an Epic is merged, or refreshed from the default
+  branch.
+- Shared pieces such as **Conflict resolution**, **Self-heal**, **Operator
+  message**, **Prior session**, the peer message prompts that shape how Attempts
+  see each other's messages, and the Critic prompts such as **Critic role**.
+  Tick **Include engine fragments** to list these. In your own version of
+  **Conflict resolution**, keep `{repoDir}`: it names the repo being merged.
+- **Child Repos** (`childRepos`) and its Critic version (`criticChildRepos`):
+  added to every agent and Critic step of a ticket with
+  [Child Repos](#child-repos), and to no other. They list each repo's path and
+  base branch and tell the agent to commit in every repo it changes. The Critic
+  also gets the base and candidate revisions of each changed repo. Keep
+  `{repos}` in your version: it is where the list goes.
 
-Prompt fragments are shared text, referenced from other prompts as
-`{fragment.<name>}`. They include **Read-only restraint**, **Conflict
-resolution**, **Self-heal**, **Operator message**, **Prior session**, the
-peer message fragments that shape how Attempts see each other's messages, and
-the Critic fragments such as **Critic role** and **Critic verdict contract**,
-which set the reply a Critic must give.
+When you save an edited engine fragment, keep the code the dialog suggests, such
+as `childRepos-edited`. Harmonic sends your version while it has that code;
+under any other code it is only a prompt you can include elsewhere.
+
+A Critic's own prompt is set on its `critic` step in
+[Workflows](/work/workflows/#configure-the-critic).
+
+Only **Pause message**, **Epic merge conflict resolver** and **Epic refresh
+resolver** can be overridden per Workspace. Everything else is customised
+through the Prompt Library and workflows.
 
 A prompt already sent is not rewritten. Edits apply the next time Harmonic
 sends that prompt. To see the prompt an Attempt was sent, read its archive on
@@ -208,7 +152,7 @@ mirroring to resolve the tracker*.
 declaration. Otherwise pick GitHub, GitLab, Forgejo, Jira or Local Markdown.
 Fields below change with the choice; required ones are marked *(required)*.
 
-- **GitHub** has no fields. It uses the `gh` login already on the host.
+- **GitHub** has no fields. It uses the `gh` login already on the host. It needs a recent `gh` CLI (2.45 and older fail with "Unknown JSON field"); distro packages are often too old, so install from the GitHub CLI site.
 - **GitLab** has one optional field, **Project**, which defaults to the
   repo's `origin` remote. It uses the `glab` login on the host.
 - **Local Markdown** has one field, **Folder**, the folder in the repo that
@@ -254,6 +198,34 @@ have unsaved edits.
 
 The Code Repository can differ from the tracker, for example Jira issues with
 code on GitHub.
+
+#### Child Repos
+
+When the Workspace's Working Directory holds other git repositories in
+folders below it, the section ends with a **Child Repos** list. Each row has
+a switch, the folder path and the branch checked out there. Every Child Repo
+is on by default; switch one off and save to leave it out. Submodules, linked
+worktrees and `node_modules` are not listed. The list is hidden when there are
+none.
+
+For setup, and for what a ticket does across several repos, see
+[Home Repos](/work/home-repos/).
+
+Each usable row also shows the forge detected from that repo's `origin`, or
+"None detected from the origin remote". Use the select below it to pick a
+different forge for that repo, or **Detected from origin** to go back. A
+Forgejo Child Repo adds the `FORGEJO_TOKEN` field above.
+
+A Child Repo that can't be used shows an **Unusable** chip, a switch that is
+off and can't be changed, and the reason:
+
+- **Not gitignored**: the Home Repo doesn't ignore the folder. Add the line
+  shown (copy it with the button) to the Working Directory's `.gitignore`;
+  Harmonic doesn't edit it for you.
+- **Detached HEAD**: the repository has no branch checked out. Check out a
+  branch in that folder.
+- **Whitespace in the path**: the path contains a space, tab or newline, so
+  workflow commands can't list it safely. Rename the folder to use it.
 
 ### Triage Labels
 
@@ -309,14 +281,8 @@ already customised their list.
   ticket's timeline records a *Route changed* event.
 - An Epic's own turns (resolving it, Refresh, and merge conflicts) route by
   the Epic's own labels, not by whichever Member happens to be running.
-- Verification Critics aren't routed by labels. Each Critic has its own
-  Harness and Model, and has no fallback to the Workspace or global default
-  Harness. A Critic's Model is picked from its Harness's model list, and saving
-  a Critic whose Model isn't in that list is rejected with an error naming both.
-- Critics saved before this rule were migrated when Harmonic loaded its
-  config. A Critic with no Harness got the one Harness whose model catalog
-  lists its Model. If none or several matched, it got the global default
-  Harness and a warning naming the Critic was logged. No Critic was removed.
+- Critics aren't routed by labels. Each `critic` step names its own Harness and
+  Model, with no fallback to the Workspace or global default Harness.
 
 ### What you see
 
@@ -341,21 +307,17 @@ and the Harness and offers two ways out:
 - **Retry** requeues the ticket and starts a new Attempt once the problem is
   fixed. See [Steering the fleet](/work/steering-the-fleet/#retry-accept-and-close).
 
-## Unattended drive
+## Merge-conflict turns
 
-These settings are on the **Execution** tab, under **Unattended drive**. They
-apply to mirrored tickets that Harmonic runs without anyone watching.
+On the **Running Tickets** tab, under **Bounding an Attempt**, **Merge-conflict
+turns** sets how many agent turns resolve a merge conflict before the work is
+escalated. It applies to a Ticket workflow's `merge` step and to Epic
+integration, and can be overridden per Workspace and per Ticket.
 
-- **Merge fate**: what happens to a finished Attempt's work. **Merge
-  automatically** (the default) merges the branch. **Open a pull request**
-  pushes the branch and opens one. **Leave the branch** keeps the branch for you
-  or CI to pick up. Merge fate applies to worktree-isolated Tasks, which have a
-  branch of their own.
-- **Continue attempts**: how many times an unfinished auto-driven Attempt is
-  re-prompted before it is treated as unresolved. The default is 10.
-
-Each can be overridden per Workspace. The text of the prompts these settings
-work with is on the [Prompts](#prompts) tab.
+What happens to finished work (merge, open a pull request, or leave the
+branch) is set by the workflow's publish step, not by a setting. See
+[Reviewing and merging](/work/reviewing-and-merging/). The text of the
+conflict prompts is on the [Prompts](#prompts) tab.
 
 ## Agent Messages
 

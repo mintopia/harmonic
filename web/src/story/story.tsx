@@ -3,38 +3,42 @@ import { api, ApiError } from '../api';
 import type { JSX } from 'react';
 import ReactDOM from 'react-dom/client';
 import '../index.css';
-import { GlobalVerificationSettings } from '../components/VerificationSettings';
 import { TicketPage } from '../components/TicketPage';
 import { ChatTranscript } from '../components/ticket/ChatTranscript';
 import { PromptSent } from '../components/ticket/Description';
-import type { AttemptLogEvent, VerifierStatus } from '../types';
+import type { AttemptLogEvent } from '../types';
 import { EpicPage } from '../components/EpicPage';
 import { StatsPage } from '../components/StatsPage';
 import { TimelinePage } from '../components/TimelinePage';
 import { Composer } from '../components/conversation/Composer';
 import { ConversationsPage } from '../components/ConversationLauncher';
 import { config as storyConfig, workspaces as storyWorkspaces } from './fixtures';
-import { Board } from '../components/Board';
+import { Board, TaskCard } from '../components/Board';
 import { ActivityView } from '../components/ActivityView';
 import { FilesPage } from '../components/FilesPage';
 import { CodeViewer } from '../components/CodeViewer';
 import { GlobalDashboard } from '../components/GlobalDashboard';
 import { ExtendGuardrailDialog } from '../components/ExtendGuardrailDialog';
-import { CriticSessions, Verification } from '../components/ticket/Verification';
 import { LifecycleTimeline } from '../components/ticket/LifecycleTimeline';
 import { MergeProgress } from '../components/MergeProgress';
 import { EpicIntegrationBar } from '../components/EpicIntegrationBar';
 import type { MergeStepEvent } from '../merge-progress-model';
 import { HintBanner } from '../components/HintBanner';
+import { ExecutionTargetsPanel } from '../components/ExecutionTargetsSettings';
+import { WorkspaceExecutionTargets } from '../components/WorkspaceExecutionTargets';
 import { SettingsPage } from '../components/SettingsPage';
 import { ExportPanel } from '../components/ticket/ExportPanel';
-import type { RoutingLabelOverlayEntry, TaskExportStatus, Workspace } from '../types';
+import type { AppConfig, RoutingLabelOverlayEntry, WorkflowLabelOverlayEntry, TaskExportStatus, Workspace } from '../types';
 import { RoutingLabelOverlayEditor } from '../components/RoutingLabelOverlayEditor';
 import { SecretField, IssueTrackerSection, CodeRepositorySection, TriageLabelsSection } from '../components/TrackerSettings';
+import { GlobalDefaultWorkflow, WorkflowLabelOverlayEditor, WorkflowLabelsEditor, WorkspaceDefaultWorkflow } from '../components/WorkflowLabelsEditor';
 import { SettingsSection } from '../components/SettingsSection';
 import { RetryDialog } from '../components/RetryDialog';
-import { PromptsTab } from '../components/prompts/PromptsTab';
-import { criticLog, task, boardEpic, boardTasks, doneEpic, runs, timeline, verificationAttempts as storyVerificationAttempts, verifierStatuses } from './fixtures';
+import { WorkflowsPage } from '../components/workflows/WorkflowsPage';
+import { runningStory, withWorkflowStory, workflowTaskFields } from './api-stub';
+import { PromptLibrary } from '../components/prompt-library/PromptLibrary';
+import { PromptsFlowProvider } from '../components/prompt-library/PromptsFlow';
+import { criticLog, task, boardEpic, boardTasks, doneEpic, timeline } from './fixtures';
 
 const mergedSteps: MergeStepEvent[] = [
   { step: 'started', baseBranch: 'develop', taskBranch: 'task/handoff-10-merge-visibility' },
@@ -80,78 +84,12 @@ function StoryFrame({ style, children }: { style?: React.CSSProperties; children
   );
 }
 
-function SettingsStory() {
-  const seed = structuredClone(storyConfig);
-  seed.verify.task.preMerge.commands = [
-    { id: 'cmd-test', command: 'npm', args: ['test'], env: {}, timeoutSeconds: 600 },
-    { id: 'cmd-typecheck', command: 'npm', args: ['run', 'typecheck'], env: {}, timeoutSeconds: 120 },
-  ];
-  seed.verify.task.preMerge.critics = [
-    {
-      id: 'critic-correctness',
-      name: 'Correctness',
-      issuePrompt:
-        "Review the diff for {title}. Flag correctness bugs, missing edge cases, and anything that breaks the issue's stated contract.",
-      noIssuePrompt: 'Review the diff for correctness. There is no issue to check against.',
-      model: 'claude-opus-5',
-      harness: 'claude',
-      timeoutSeconds: 300,
-    },
-    {
-      id: 'critic-security',
-      name: 'Security review',
-      issuePrompt: 'Check the diff for security regressions relevant to {title}.',
-      noIssuePrompt: 'Check the diff for security regressions.',
-      model: 'gpt-5.3-codex',
-      harness: 'codex',
-      timeoutSeconds: 300,
-    },
-    { id: 'critic-narration', name: '', issuePrompt: 'Flag narration comments and commented-out code in the diff.', noIssuePrompt: 'Flag narration comments.', model: '', harness: 'claude', timeoutSeconds: 300 },
-  ];
-  const [config, setConfig] = useState(seed);
+function PromptLibraryStory() {
   return (
-    <div style={{ minHeight: '100vh', background: 'var(--hm-canvas)', padding: 24 }}>
-      <div style={{ maxWidth: 760, margin: '0 auto' }}>
-        <section
-          style={{
-            background: 'var(--hm-surface)',
-            borderRadius: 12,
-            boxShadow: 'var(--hm-shadow-card)',
-            padding: 20,
-          }}
-        >
-          <h2 style={{ margin: 0, fontSize: '0.9375rem', fontWeight: 700 }}>Verification</h2>
-          <p style={{ margin: '2px 0 16px', color: 'var(--hm-muted)', fontSize: 13 }}>
-            What runs before work merges, in order.
-          </p>
-          <GlobalVerificationSettings config={config} setConfig={setConfig} fieldErrors={{}} />
-        </section>
-      </div>
-    </div>
-  );
-}
-
-function PromptsTabStory() {
-  const baseline = structuredClone(storyConfig);
-  const seed = structuredClone(storyConfig);
-  seed.promptFragments.selfHeal = `${seed.promptFragments.selfHeal}\nRe-read the failing output before you change anything.`;
-  seed.verify.task.preMerge.critics = [
-    { id: 'critic-correctness', name: 'Correctness', issuePrompt: 'Review the diff for {title}.', noIssuePrompt: 'Review the diff for correctness.', model: 'claude-opus-5', harness: 'claude', timeoutSeconds: 300 },
-  ];
-  const [config, setConfig] = useState(seed);
-  return (
-    <div style={{ minHeight: '100vh', background: 'var(--hm-canvas)', padding: 24 }}>
-      <PromptsTab
-        ctx={{
-          surface: 'global',
-          config,
-          baseline,
-          setConfig,
-          errors: {},
-          harnessPermissionModes: {},
-          channels: { list: [], onToggleEvent: () => {}, onCreated: () => {}, onDeleted: () => {} },
-        }}
-      />
+    <div style={{ minHeight: '100vh', background: 'var(--hm-canvas)', padding: 24, maxWidth: 1280, margin: '0 auto' }}>
+      <PromptsFlowProvider active>
+        <PromptLibrary />
+      </PromptsFlowProvider>
     </div>
   );
 }
@@ -174,20 +112,14 @@ function BoardStory() {
   );
 }
 
-function CriticRunningStory() {
-  const runningCritic: VerifierStatus[] = [{ mechanism: 'critic', state: 'running', reason: null, harness: 'claude' }];
+function TargetWaitCardsStory() {
+  const ready = { ...boardTasks.find((t) => t.state === 'ready')!, branch: 'harmonic/task-484' };
   return (
-    <StoryFrame style={{ padding: 30, maxWidth: 900 }}>
-      <Verification attempts={[]} statuses={runningCritic} run={runs[2]!} only="critic" />
-    </StoryFrame>
-  );
-}
-
-function CriticPromptsStory() {
-  return (
-    <StoryFrame style={{ padding: 30, maxWidth: 900 }}>
-      <Verification attempts={storyVerificationAttempts} statuses={verifierStatuses} run={runs[2]!} only="critic" />
-      <CriticSessions attempts={storyVerificationAttempts} run={runs[2]!} />
+    <StoryFrame style={{ padding: 24, display: 'flex', gap: 24, alignItems: 'flex-start', flexWrap: 'wrap' }}>
+      <TaskCard task={{ ...ready, id: 484, summary: 'Bulk-rename legacy fixtures', skipReason: 'waiting for k8s-prod', targetWait: { target: 'k8s-prod', disabled: false, running: 1, limit: 1, position: 2 } }} onOpen={() => {}} />
+      <div style={{ paddingBottom: 120 }}>
+        <TaskCard task={{ ...ready, id: 487, summary: 'Add pagination to the activity feed', skipReason: 'waiting for k8s-staging (disabled)', targetWait: { target: 'k8s-staging', disabled: true, running: 0, limit: 1, position: 1 } }} onOpen={() => {}} />
+      </div>
     </StoryFrame>
   );
 }
@@ -203,6 +135,21 @@ function ResolvedPromptsStory() {
   return (
     <StoryFrame style={{ padding: 30, maxWidth: 760, margin: '0 auto' }}>
       <ChatTranscript events={events} unavailable={false} model="claude-sonnet-5-5" agent="Claude" stepLabel="Implementation" attemptId={1} />
+    </StoryFrame>
+  );
+}
+
+function RouteClassifierPromptStory() {
+  const event = {
+    id: 1,
+    seq: 1,
+    ts: 1_756_000_000_000,
+    type: 'lifecycle',
+    payload: { event: 'route-classified', optionId: 'cheap-fix', reason: 'small test fix', locator: 'routing/classifier/prompt.md', promptIndex: 0 },
+  } as unknown as AttemptLogEvent;
+  return (
+    <StoryFrame style={{ padding: 30, maxWidth: 760, margin: '0 auto' }}>
+      <ChatTranscript events={[event]} unavailable={false} model="claude-sonnet-5-5" agent="Claude" stepLabel="Implementation" attemptId={1} />
     </StoryFrame>
   );
 }
@@ -238,11 +185,11 @@ function MultiTurnStory() {
     lifecycle(4, 'steer_delivered', { text: 'Use the existing cache helper.' }),
     lifecycle(5, 'prompt_sent'),
     say(6, 'Switched to the cache helper.'),
-    lifecycle(7, 'continue', { attempt: 1, locator: 'implementation/prompt.md', promptIndex: 2 }),
+    lifecycle(7, 'continue', { attempt: 1, locator: 'steps/1-resolve-5/prompt.md', promptIndex: 2 }),
     lifecycle(8, 'prompt_sent'),
     say(9, 'Ran the tests; they pass. Changes are not committed yet.'),
     lifecycle(10, 'finished', { stopReason: 'end_turn' }),
-    lifecycle(11, 'commit-nudge', { locator: 'implementation/prompt.md', promptIndex: 3 }),
+    lifecycle(11, 'commit-nudge', { locator: 'steps/1-resolve-5/prompt.md', promptIndex: 3 }),
     lifecycle(12, 'prompt_sent'),
     say(13, 'Committed the work.'),
   ];
@@ -446,6 +393,22 @@ function SettingsPageStory() {
   );
 }
 
+function ExecutionTargetsStory() {
+  return (
+    <StoryFrame style={{ padding: 24, maxWidth: 1000, margin: '0 auto' }}>
+      <ExecutionTargetsPanel hostCeiling={3} />
+    </StoryFrame>
+  );
+}
+
+function WorkspaceExecutionTargetsStory() {
+  return (
+    <StoryFrame style={{ padding: 24, maxWidth: 1000, margin: '0 auto' }}>
+      <WorkspaceExecutionTargets workspace={storyWorkspaces[0]!} savedKey="" onChange={() => {}} />
+    </StoryFrame>
+  );
+}
+
 function GuardrailStory() {
   return (
     <StoryFrame>
@@ -464,10 +427,22 @@ function EpicStory() {
 
 function TicketStory() {
   const routed = params.get('routing');
-  const routedTask = routed ? { ...task, routing: { applied: routed === 'applied', label: 'reasoning' } as never } : task;
-  const shown = params.get('state') === 'escalated'
-    ? { ...routedTask, state: 'escalated' as const, hasCandidate: true, escalationReason: 'escalated to human: repeated verification failures' }
+  const baseTask = withWorkflowStory ? { ...task, ...workflowTaskFields } : task;
+  const routedTask = routed ? { ...baseTask, routing: { applied: routed === 'applied', label: 'reasoning' } as never } : baseTask;
+  const withOverrides = params.get('overrides') === '1'
+    ? { ...routedTask, modelOptionOverrides: [{ id: 'cheap-fix', harness: 'claude', model: 'claude-haiku-5-5' }] }
     : routedTask;
+  const shown = runningStory
+    ? { ...withOverrides, state: 'working' as const, mergeStatus: null, escalationReason: null }
+    : params.get('pod') !== null
+    ? { ...withOverrides, state: 'working' as const, summary: 'Rework retry backoff in the mirror poller', branch: 'harmonic/task-482' }
+    : params.get('state') === 'ready'
+    ? { ...withOverrides, state: 'ready' as const, targetWait: params.get('wait') ? { target: 'k8s-prod', disabled: false, running: 1, limit: 1, position: 2 } : null, skipReason: params.get('wait') ? 'waiting for k8s-prod' : null }
+    : params.get('state') === 'escalated' && params.get('deleted') !== null
+      ? { ...withOverrides, state: 'escalated' as const, escalationReason: "escalated to human: Execution Target 'k8s-prod' was deleted. No Attempt was started. Change `runs_on` in the workflow, or add the target back in Settings > Running Tickets." }
+    : params.get('state') === 'escalated'
+      ? { ...withOverrides, state: 'escalated' as const, hasCandidate: true, escalationReason: 'escalated to human: repeated verification failures' }
+      : withOverrides;
   return (
     <StoryFrame style={{ height: '100vh' }}>
       <TicketPage
@@ -476,7 +451,7 @@ function TicketStory() {
         onChanged={() => {}}
         onClose={() => {}}
         onOpenTask={() => {}}
-        selection={{ kind: 'none' }}
+        selection={params.get('attempt') ? { kind: 'attempt', attemptNumber: Number(params.get('attempt')) } : { kind: 'none' }}
         onSelect={() => {}}
       />
     </StoryFrame>
@@ -536,6 +511,50 @@ function RoutingOverlayStory() {
   );
 }
 
+function WorkflowLabelsStory() {
+  const [config, setConfig] = useState<AppConfig>({
+    ...storyConfig,
+    workflowLabels: [
+      { label: 'security', workflow: 'Security review on label' },
+      { label: 'docs', workflow: 'Docs only' },
+    ],
+    defaults: { ...storyConfig.defaults, workflow: 'Migrated (global)' },
+  });
+  const [overlay, setOverlay] = useState<WorkflowLabelOverlayEntry[] | null>([
+    { kind: 'local', enabled: true, workflowLabel: { label: 'ci-only', workflow: 'Docs only' } },
+    { kind: 'global', ref: 'security', enabled: true },
+    { kind: 'global', ref: 'docs', enabled: false },
+    { kind: 'local', enabled: true, workflowLabel: { label: 'Security', workflow: 'Migrated (harmonic)' } },
+  ]);
+  const [workflow, setWorkflow] = useState<string | null>('Migrated (harmonic)');
+  return (
+    <StoryFrame style={{ padding: 24 }}>
+      <div style={{ maxWidth: 1000, margin: '0 auto', display: 'grid', gap: 24 }}>
+        <SettingsSection title="Workflow Labels" description="Map a tracker label to a Task Execution Workflow. When an issue carries several of these labels, the first one in this list wins. Matching ignores case.">
+          <WorkflowLabelsEditor config={config} onChange={setConfig} />
+        </SettingsSection>
+        <SettingsSection title="Global default workflow" ordinal="5" description="">
+          <GlobalDefaultWorkflow config={config} onChange={setConfig} />
+        </SettingsSection>
+        <SettingsSection title="Workflow Labels" description="Global rows are managed in Global settings. You can reorder them and turn them off here; labels you add are local to this Workspace.">
+          <WorkflowLabelOverlayEditor overlay={overlay} config={config} onChange={setOverlay} />
+        </SettingsSection>
+        <SettingsSection title="Workspace default workflow" ordinal="4" description="">
+          <WorkspaceDefaultWorkflow workflow={workflow} config={config} onChange={setWorkflow} />
+        </SettingsSection>
+      </div>
+    </StoryFrame>
+  );
+}
+
+function WorkflowTemplatesStory() {
+  return (
+    <StoryFrame>
+      <WorkflowsPage />
+    </StoryFrame>
+  );
+}
+
 function RetryStory() {
   const choices = {
     defaultHarness: 'claude',
@@ -558,15 +577,13 @@ function RetryStory() {
 }
 
 const STORIES: Record<string, () => JSX.Element> = {
-  settings: SettingsStory,
-  'prompts-tab': PromptsTabStory,
+  'prompt-library': PromptLibraryStory,
   board: BoardStory,
-  'critic-running': CriticRunningStory,
-  'critic-prompts': CriticPromptsStory,
   'epic-critic-prompt': EpicStory,
   transcript: TranscriptStory,
   'multi-turn': MultiTurnStory,
   'resolved-prompts': ResolvedPromptsStory,
+  'route-classifier-prompt': RouteClassifierPromptStory,
   timeline: TimelineStory,
   merge: MergeStory,
   compose: ComposeStory,
@@ -578,9 +595,13 @@ const STORIES: Record<string, () => JSX.Element> = {
   code: CodeStory,
   dashboard: DashboardStory,
   guardrail: GuardrailStory,
+  'execution-targets': ExecutionTargetsStory,
+  'target-wait-cards': TargetWaitCardsStory,
+  'workspace-execution-targets': WorkspaceExecutionTargetsStory,
   epic: EpicStory,
   'epic-done': EpicStory,
   'epic-resolver': EpicStory,
+  'epic-resolving': EpicStory,
   export: ExportStory,
   hints: HintsStory,
   'settings-error': SettingsPageStory,
@@ -589,7 +610,9 @@ const STORIES: Record<string, () => JSX.Element> = {
   tracker: TrackerStory,
   secrets: SecretsStory,
   'routing-overlay': RoutingOverlayStory,
+  'workflow-labels': WorkflowLabelsStory,
   retry: RetryStory,
+  'workflow-templates': WorkflowTemplatesStory,
 };
 
 function Story() {

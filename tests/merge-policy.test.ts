@@ -7,11 +7,8 @@ import { context, propagation, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node';
 import { Git } from '../src/execution/git.js';
-import { runMergePolicy, type MergePolicyDeps, type MergeStepEvent } from '../src/execution/merge-policy.js';
+import { buildMerge, publishMerge, runMergePolicy, type BuiltMerge, type MergeBuildDeps, type MergePolicyDeps, type MergePolicyInput, type MergeStepEvent } from '../src/execution/merge-policy.js';
 import { OperationRegistry, startOperation } from '../src/telemetry/operations.js';
-import { EpicIntegrationRunner } from '../src/tracker/epic-integration-runner.js';
-import { executionPlumbing } from './helpers.js';
-import { trackerRef } from '../src/tracker/adapter.js';
 
 const tmpDirs: string[] = [];
 
@@ -52,51 +49,6 @@ function neverCalled(name: string) {
 }
 
 describe('runMergePolicy (ADR-0001, "One merge policy, everywhere")', () => {
-  it('runs Epic post-merge commands sequentially in the merge operation worktree', async () => {
-    const repo = makeRepo();
-    await makeTaskBranch(repo, 'epic-42', (wt) => {
-      writeFileSync(join(wt, 'feature.txt'), 'feature\n');
-    });
-    const commands = [
-      {
-        id: 'produce', command: process.execPath,
-        args: ['-e', "require('node:fs').writeFileSync('artifact.txt', 'ok')"],
-        env: {}, timeoutSeconds: 10,
-      },
-      {
-        id: 'consume', command: process.execPath,
-        args: ['-e', "if (require('node:fs').readFileSync('artifact.txt', 'utf8') !== 'ok') process.exit(1)"],
-        env: {}, timeoutSeconds: 10,
-      },
-    ];
-    const runner = new EpicIntegrationRunner({
-      commandSpawn: executionPlumbing().commandSpawn,
-      workspace: { id: 1, workingDir: repo },
-      worktrees: { release: vi.fn(async () => {}) },
-      epics: { retireIntegrationBranch: vi.fn(async () => true) },
-      resolvePostMergeCommands: async () => commands,
-      mergeEpicIntegration: async (input) => runMergePolicy(
-        {
-          baseDir: input.repoDir,
-          baseBranch: input.defaultBranch,
-          taskBranch: input.integrationBranch,
-          conflictResolveTurns: 0,
-          postMergeCheck: true,
-        },
-        {
-          resolveConflictTurn: neverCalled('resolveConflictTurn'),
-          runPostMergeCheck: input.runPostMergeCheck,
-          escalate: vi.fn(async () => {}),
-        },
-      ),
-    });
-
-    const result = await runner.integrate({ repoDir: repo, epicRef: trackerRef(42), defaultBranch: 'main', integrationBranch: 'epic-42' });
-
-    expect(result.kind).toBe('merged');
-    expect(git(repo, 'show', 'main:feature.txt')).toBe('feature');
-  });
-
   it('merges a non-conflicting task branch with a real merge commit and does not escalate', async () => {
     const repo = makeRepo();
     await makeTaskBranch(repo, 'task-clean', (wt) => {
@@ -176,7 +128,7 @@ describe('runMergePolicy (ADR-0001, "One merge policy, everywhere")', () => {
         tmpDirs.push(wt);
         const checkout = join(wt, 'check');
         await Git.addDetachedWorktree(baseDir, checkout, mergeOid);
-        await Git.removeWorktree(baseDir, checkout);
+        await Git.removeWorktree(baseDir, checkout, { discardClones: true });
         return { pass: true, output: '' };
       }),
       escalate: vi.fn(async () => {}),
@@ -856,6 +808,115 @@ describe('runMergePolicy (ADR-0001, "One merge policy, everywhere")', () => {
     expect(resolveConflictTurn).toHaveBeenCalledTimes(1);
   });
 
+});
+
+describe('buildMerge and publishMerge (ADR-0060: build every merge before publishing any)', () => {
+  const input = (repo: string, overrides: Partial<MergePolicyInput> = {}): MergePolicyInput => ({
+    baseDir: repo,
+    baseBranch: 'main',
+    taskBranch: 'task',
+    conflictResolveTurns: 0,
+    postMergeCheck: true,
+    ...overrides,
+  });
+  const passingCheck = () => vi.fn(async () => ({ pass: true, output: '' }));
+  const commitOnMain = (repo: string, file: string, content: string): string => {
+    writeFileSync(join(repo, file), content);
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-m', `edit ${file}`);
+    return git(repo, 'rev-parse', 'main');
+  };
+  const repoState = (repo: string) => ({
+    refs: git(repo, 'for-each-ref'),
+    worktrees: git(repo, 'worktree', 'list', '--porcelain'),
+    status: git(repo, 'status', '--porcelain'),
+  });
+
+  async function built(repo: string, deps: MergeBuildDeps, overrides?: Partial<MergePolicyInput>): Promise<BuiltMerge> {
+    const outcome = await buildMerge(input(repo, overrides), deps);
+    if (outcome.kind !== 'built') throw new Error(outcome.message);
+    return outcome.merge;
+  }
+
+  it('builds and checks a conflicted merge without moving the base, then publishes that same build', async () => {
+    const repo = makeRepo();
+    await makeTaskBranch(repo, 'task', (wt) => writeFileSync(join(wt, 'base.txt'), 'task version\n'));
+    const baseTip = commitOnMain(repo, 'base.txt', 'main version\n');
+    const before = repoState(repo);
+    const resolveConflictTurn = vi.fn(async (ctx: { baseDir: string }) => {
+      writeFileSync(join(ctx.baseDir, 'base.txt'), 'resolved\n');
+      git(ctx.baseDir, 'add', 'base.txt');
+    });
+    const deps = { resolveConflictTurn, runPostMergeCheck: passingCheck() };
+
+    const merge = await built(repo, deps, { conflictResolveTurns: 1 });
+
+    expect(repoState(repo)).toEqual(before);
+    expect(deps.runPostMergeCheck).toHaveBeenCalledOnce();
+
+    expect(await publishMerge(merge, deps)).toEqual({ kind: 'merged', mergeOid: merge.mergeOid });
+    expect(git(repo, 'rev-parse', 'main')).toBe(merge.mergeOid);
+    expect(git(repo, 'rev-parse', 'main^1')).toBe(baseTip);
+    expect(readFileSync(join(repo, 'base.txt'), 'utf8')).toBe('resolved\n');
+    expect(resolveConflictTurn).toHaveBeenCalledOnce();
+    expect(deps.runPostMergeCheck).toHaveBeenCalledOnce();
+  });
+
+  it('leaves no ref or worktree behind when a built merge is never published', async () => {
+    const repo = makeRepo();
+    await makeTaskBranch(repo, 'task', (wt) => writeFileSync(join(wt, 'feature.txt'), 'feature\n'));
+    const before = repoState(repo);
+    let buildDir = '';
+    const runPostMergeCheck = vi.fn(async (_oid: string, dir: string) => {
+      buildDir = dir;
+      return { pass: true, output: '' };
+    });
+
+    const merge = await built(repo, { resolveConflictTurn: neverCalled('resolveConflictTurn'), runPostMergeCheck });
+
+    expect(existsSync(buildDir)).toBe(false);
+    expect(repoState(repo)).toEqual(before);
+    expect(git(repo, 'for-each-ref', '--contains', merge.mergeOid)).toBe('');
+  });
+
+  it('reconciles a held merge onto a base that moved, without re-running the check', async () => {
+    const repo = makeRepo();
+    await makeTaskBranch(repo, 'task', (wt) => writeFileSync(join(wt, 'feature.txt'), 'feature\n'));
+    const steps: MergeStepEvent[] = [];
+    const deps = { resolveConflictTurn: neverCalled('resolveConflictTurn'), runPostMergeCheck: passingCheck(), onStep: (e: MergeStepEvent) => steps.push(e) };
+    const merge = await built(repo, deps);
+    const movedTip = commitOnMain(repo, 'other.txt', 'other\n');
+
+    expect(await publishMerge(merge, deps)).toMatchObject({ kind: 'merged' });
+
+    expect(git(repo, 'rev-parse', 'main^1')).toBe(movedTip);
+    expect(git(repo, 'rev-parse', 'main^2')).toBe(git(repo, 'rev-parse', 'task'));
+    expect(git(repo, 'show', 'main:feature.txt')).toBe('feature');
+    expect(git(repo, 'show', 'main:other.txt')).toBe('other');
+    expect(deps.runPostMergeCheck).toHaveBeenCalledOnce();
+    expect(steps.map((s) => s.step)).toEqual(['post-check-passed', 'reconciled', 'checkout-synced']);
+  });
+
+  it('rebuilds and re-checks a held merge that conflicts with the moved base', async () => {
+    const repo = makeRepo();
+    await makeTaskBranch(repo, 'task', (wt) => writeFileSync(join(wt, 'base.txt'), 'task version\n'));
+    const deps = {
+      resolveConflictTurn: vi.fn(async (ctx: { baseDir: string }) => {
+        writeFileSync(join(ctx.baseDir, 'base.txt'), 'resolved\n');
+        git(ctx.baseDir, 'add', 'base.txt');
+      }),
+      runPostMergeCheck: passingCheck(),
+    };
+    const merge = await built(repo, deps, { conflictResolveTurns: 1 });
+    const movedTip = commitOnMain(repo, 'base.txt', 'main version\n');
+
+    expect(await publishMerge(merge, deps)).toMatchObject({ kind: 'merged' });
+
+    expect(git(repo, 'rev-parse', 'main^1')).toBe(movedTip);
+    expect(git(repo, 'show', 'main:base.txt')).toBe('resolved');
+    expect(deps.resolveConflictTurn).toHaveBeenCalledOnce();
+    expect(deps.runPostMergeCheck).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('runMergePolicy telemetry (ADR-0010, #387)', () => {

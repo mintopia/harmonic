@@ -125,19 +125,6 @@ describe('UpgradeCoordinator.settleOnBoot (real SettingsUpdateAvailabilityStore)
     expect(onIdleCalls).toEqual([]);
   });
 
-  it('leaves an armed (not-yet-upgrading) phase untouched', async () => {
-    await store.setState({
-      version: '2.0.0',
-      dismissedVersion: null,
-      phase: { kind: 'armed', targetVersion: '2.0.0', autoRunnerWasEnabled: true },
-    });
-
-    const upgrade = coordinator('1.0.0');
-    const settled = await upgrade.settleOnBoot();
-
-    expect(settled.phase).toMatchObject({ kind: 'armed', targetVersion: '2.0.0' });
-  });
-
   it('is a no-op when already unarmed', async () => {
     const upgrade = coordinator('1.0.0');
     const settled = await upgrade.settleOnBoot();

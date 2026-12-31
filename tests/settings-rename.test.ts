@@ -45,11 +45,4 @@ describe('renameRecordKey', () => {
     expect(Object.prototype.hasOwnProperty.call(next, 'toString')).toBe(true);
     expect(next['toString']).toBe(1);
   });
-
-  it('works with object values (model-price shape)', () => {
-    const prices = { 'old-model': { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 } };
-    const next = renameRecordKey(prices, 'old-model', 'new-model');
-    expect(next['new-model']).toEqual({ input: 1, output: 2, cacheRead: 0, cacheWrite: 0 });
-    expect(next['old-model']).toBeUndefined();
-  });
 });

@@ -7,7 +7,8 @@ import { computeContextUsage, formatContextUsage, formatTokenBreakdown } from '.
 import { formatCost } from '../../cost';
 import { DiscoveryModelPicker } from '../DiscoveryModelPicker.js';
 import { Icon } from '../Icon';
-import { formatModelLabel, providerLabel } from '../TaskIdentity';
+import { formatModelLabel } from '../TaskIdentity';
+import { harnessLabel } from '../../../../src/domain/harness.js';
 import { commandPickerState } from './command-picker-model.js';
 
 const fieldLabel = `mb-1 block ${labelType} text-muted`;
@@ -115,7 +116,7 @@ export function Composer({
   const locked = conversation !== null;
   const running = conversation?.state === 'active' && isTurnRunning(events);
   const displayedHarness = conversation?.harness ?? harness;
-  const models = (config.harnesses[harness]?.models ?? []).map((model) => model.id);
+  const models = config.harnesses[harness]?.models ?? [];
   const prefix = conversation?.commandPrefix;
   const picker = prefix ? commandPickerState(text, caret, prefix, conversation?.commands ?? []) : null;
   const pickerKey = picker ? `${picker.start}:${picker.end}:${caret}:${text}` : null;
@@ -222,7 +223,7 @@ export function Composer({
               >
                 {Object.keys(config.harnesses).map((h) => (
                   <option key={h} value={h}>
-                    {providerLabel(h)}
+                    {harnessLabel(h)}
                   </option>
                 ))}
               </select>
@@ -231,7 +232,7 @@ export function Composer({
               <label className={fieldLabel} htmlFor="conv-model">
                 Model
               </label>
-              <DiscoveryModelPicker id="conv-model" harness={harness} value={model} onChange={setModel} options={models} />
+              <DiscoveryModelPicker id="conv-model" harness={harness} value={model} onChange={setModel} catalog={models} />
             </div>
           </div>
           <div>
@@ -302,8 +303,8 @@ export function Composer({
           value={text}
           placeholder={
             running
-              ? `Message ${providerLabel(displayedHarness)}… (Enter queues it for after this turn)`
-              : `Message ${providerLabel(displayedHarness)}… (Enter to send, Shift+Enter for a newline)`
+              ? `Message ${harnessLabel(displayedHarness)}… (Enter queues it for after this turn)`
+              : `Message ${harnessLabel(displayedHarness)}… (Enter to send, Shift+Enter for a newline)`
           }
           onChange={(e) => {
             setText(e.target.value);
@@ -337,7 +338,7 @@ export function Composer({
                   aria-hidden
                   className={`size-1.5 rounded-full ${conversation.state === 'active' ? 'bg-ready-dot' : 'bg-faint'}`}
                 />
-                <span className="text-muted">{providerLabel(conversation.harness)}</span>
+                <span className="text-muted">{harnessLabel(conversation.harness)}</span>
                 <span className="font-data text-faint" title={conversation.model}>{formatModelLabel(conversation.model)}</span>
               </span>
               {formatCost(conversation.cost) && (

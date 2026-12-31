@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EpicRefresh, type EpicRefreshOutcome } from '../src/execution/epic-coordinator.js';
-import type { MergeIntoBaseOutcome } from '../src/execution/branch-merge.js';
+import { type MergeIntoBaseOutcome } from '../src/execution/branch-merge.js';
 import { openAsyncDb, type AsyncDbHandle } from '../src/db/async.js';
 import { baselineConfig } from '../src/config.js';
 import { TaskService } from '../src/domain/tasks.js';
@@ -14,12 +14,14 @@ import { Runner } from '../src/execution/runner.js';
 import { TrackerEpicService } from '../src/tracker/epic-service.js';
 import { mirrorScan } from '../src/tracker/mirror.js';
 import { type Ticket, trackerRef, type TrackerRef } from '../src/tracker/adapter.js';
-import type { CriticDriveRequest } from '../src/verification/critic.js';
-import type { SettingsStore } from '../src/server/settings-store.js';
+import { type CriticDriveRequest } from '../src/verification/critic.js';
+import { type SettingsStore } from '../src/server/settings-store.js';
 import { TaskArchive } from '../src/archive/task-archive.js';
 import { EpicMergeEventStore } from '../src/domain/epic-merge-events.js';
-import { readFileSync } from 'node:fs';
 import { executionPlumbing, allWorkspaces, makeSettingsStore, waitFor, seedWorkspace } from './helpers.js';
+import { bundledEnginePrompts } from '../src/domain/bundled-prompts.js';
+import { engineWiring, epicWorkflow, WORKFLOW_NAME } from './fixtures/epic-engine-harness.js';
+import { epicRefreshWorktreePath, sweepOrphanedEpicRefreshWorktrees } from '../src/execution/epic-refresh-sweep.js';
 
 const fakeGit = { revParse: async () => 'develop-tip' };
 
@@ -176,6 +178,24 @@ describe('EpicRefresh', () => {
       status: 'deferred', reason: 'branch is checked out',
     });
     expect(escalations).toEqual([]);
+  });
+
+  it('starts no corrective turn while the Epic is integrating, which has the branch checked out', async () => {
+    const dispatches: string[] = [];
+    let integrating = true;
+    const coordinator = new EpicRefresh({
+      git: fakeGit,
+      merge: async () => conflict('refresh conflict'),
+      dispatchResolve: async (_target, detail) => { dispatches.push(detail); return { status: 'dispatched' }; },
+      escalate: () => {},
+      isIntegrating: () => integrating,
+    });
+    const target = { ref: trackerRef(23), repoDir: '/repo', defaultBranch: 'develop' };
+
+    await expect(coordinator.refresh(target)).resolves.toMatchObject({ status: 'deferred' });
+    expect(dispatches).toEqual([]);
+    integrating = false;
+    await expect(coordinator.refresh(target)).resolves.toMatchObject({ status: 'resolving' });
   });
 
   it('does not record a resolution attempt until dispatch succeeds', async () => {
@@ -336,61 +356,6 @@ describe('epic refresh corrective turn (issue #315)', () => {
       return { outcome, driveCalls, escalations };
     }
 
-    async function resolveOn(epicLabels: string[], config = routedConfig()) {
-      const routedTasks = new TaskService(asyncDb, () => config, allWorkspaces(asyncDb, settingsStore));
-      const workspace = await new WorkspaceService(asyncDb, settingsStore).create({ name: 'Routed resolve', workingDir: repo });
-      await mirrorScan(routedTasks, [ticket({ ref: trackerRef(5), labels: epicLabels }), ticket({ ref: trackerRef(6), parent: trackerRef(5), labels: ['cheap'] })], workspace.id);
-      const attempts = new AttemptStore(asyncDb);
-      const attempt = await attempts.createForEpic({ workspaceId: workspace.id, epicRef: trackerRef(5) });
-      const liveWorktree = join(dir, 'epic-routed-resolve');
-      git(repo, 'worktree', 'add', liveWorktree, 'epic/5');
-      const driveCalls: CriticDriveRequest[] = [];
-      const runner = new Runner(routedTasks, asyncDb, () => config, {
-        ...executionPlumbing(),
-        worktreesDir: join(dir, 'worktrees'),
-        criticDrive: {
-          run: async (req) => {
-            driveCalls.push(req);
-            writeFileSync(join(req.cwd, 'resolved.txt'), 'fixed\n');
-            git(req.cwd, 'add', 'resolved.txt');
-            git(req.cwd, 'commit', '-m', 'Resolve verification');
-            return { output: 'fixed', permissionRequests: [] };
-          },
-        },
-      });
-      const result = await runner.resolveEpicVerification({
-        workspaceId: workspace.id,
-        epicRef: trackerRef(5),
-        repoDir: repo,
-        worktreePath: liveWorktree,
-        attempt,
-        verifiedHeadOid: git(repo, 'rev-parse', 'epic/5'),
-        verificationReason: 'tests red',
-        resolvePrompt: 'Fix it',
-      }).then(() => null, (err: unknown) => err as Error);
-      return { driveCalls, error: result };
-    }
-
-    it('the Epic resolve turn runs on the reasoning route while a cheap-labelled member exists', async () => {
-      const { driveCalls, error } = await resolveOn(['epic', 'reasoning']);
-      expect(error).toBeNull();
-      expect(driveCalls.map((c) => [c.harnessId, c.model])).toEqual([['claude', 'claude-opus-5-5']]);
-    });
-
-    it('an unlabelled Epic resolves on the defaults regardless of its cheap-labelled member', async () => {
-      const config = routedConfig();
-      const { driveCalls } = await resolveOn(['epic'], config);
-      expect(driveCalls.map((c) => [c.harnessId, c.model])).toEqual([[config.defaults.harness, config.harnesses[config.defaults.harness]!.defaultModel]]);
-    });
-
-    it('the Epic resolve turn fails naming the label when its routed Harness is not configured', async () => {
-      const config = routedConfig();
-      delete (config.harnesses as Record<string, unknown>).claude;
-      const { driveCalls, error } = await resolveOn(['epic', 'reasoning'], config);
-      expect(driveCalls).toEqual([]);
-      expect(error?.message).toContain("Routing Label 'reasoning' needs Harness 'claude', which is not configured.");
-    });
-
     it('an Epic labelled reasoning refreshes on the reasoning route while its member is labelled cheap', async () => {
       const { driveCalls, escalations } = await refreshOn(['epic', 'reasoning']);
       expect(escalations).toEqual([]);
@@ -473,7 +438,7 @@ describe('epic refresh corrective turn (issue #315)', () => {
     const target = { ref: trackerRef(5), repoDir: repo, defaultBranch: 'develop' };
     const coordinator: EpicRefresh = new EpicRefresh({
       dispatchResolve: (t, detail) =>
-        runner.enqueueEpicRefreshResolution({ ...t, workspaceId: 1 }, detail, (ref, reason) => coordinator.escalateTurn(ref, reason), async () => {
+        runner.enqueueEpicRefreshResolution({ ...t, workspaceId: 1 }, detail, (_ref, reason) => coordinator.escalateTurn(t, reason), async () => {
           const outcome = await coordinator.completeTurn(t);
           retryOutcomes.push(outcome);
           return outcome;
@@ -653,81 +618,6 @@ describe('epic refresh corrective turn (issue #315)', () => {
     expect(await archive.readResolvedPrompt({ workspaceId: workspace.id, epicRef: trackerRef(5) }, 1, step.locator, 0)).toBe(driven[0]);
   });
 
-  it('uses an existing Epic checkout and persists the resolver session, usage, process identity, and Step', async () => {
-    const workspaces = new WorkspaceService(asyncDb, settingsStore);
-    const workspace = await workspaces.create({ name: 'Epic resolver', workingDir: repo });
-    await tasks.syncEpics(workspace.id, [{ ref: trackerRef(5), kind: 'epic' }]);
-    const attempts = new AttemptStore(asyncDb);
-    const attempt = await attempts.createForEpic({ workspaceId: workspace.id, epicRef: trackerRef(5) });
-    const liveWorktree = join(dir, 'epic-live');
-    git(repo, 'worktree', 'add', liveWorktree, 'epic/5');
-    const cwd: string[] = [];
-    const updates: { attemptId: number; payload: { sessionUpdate: string } }[] = [];
-    const resolveConfig = baselineConfig();
-    resolveConfig.verify.epic.resolveSuffix = 'CUSTOM SUFFIX for {branch}.';
-    const archive = new TaskArchive({ dataDir: join(dir, 'data'), ensureArchiveId: async () => 'unused', workspaceName: async () => workspace.name });
-    const runner = new Runner(tasks, asyncDb, () => resolveConfig, {
-      ...executionPlumbing(),
-      archive,
-      worktreesDir: join(dir, 'worktrees'),
-      events: {
-        onAttemptLogEvent: (event) => updates.push(event),
-      },
-      criticDrive: {
-        run: async (req) => {
-          cwd.push(req.cwd);
-          await req.onSessionCreated?.('epic-resolve-session', { agentCapabilities: {} });
-          req.onUpdate?.({ sessionUpdate: 'tool_call', kind: 'read' });
-          writeFileSync(join(req.cwd, 'resolved.txt'), 'fixed\n');
-          git(req.cwd, 'add', 'resolved.txt');
-          git(req.cwd, 'commit', '-m', 'Resolve verification');
-          return {
-            output: 'fixed',
-            permissionRequests: [],
-            sessionId: 'epic-resolve-session',
-            usage: { inputTokens: 12, outputTokens: 3, totalTokens: 15 },
-          };
-        },
-      },
-    });
-
-    await runner.resolveEpicVerification({
-      workspaceId: workspace.id,
-      epicRef: trackerRef(5),
-      repoDir: repo,
-      worktreePath: liveWorktree,
-      attempt,
-      verifiedHeadOid: git(repo, 'rev-parse', 'epic/5'),
-      verificationReason: 'test failed',
-      title: 'Resolver epic',
-      body: 'Preserve the public API.',
-      url: 'https://example.test/issues/5',
-      resolvePrompt: 'Fix Epic {ref}: {title}\n{description}\n{url}',
-    });
-
-    const stored = await attempts.get(attempt.id);
-    expect(cwd).toEqual([liveWorktree]);
-    expect(stored).toMatchObject({ sessionId: 'epic-resolve-session' });
-    expect(stored.prompt).toBeNull();
-    expect(JSON.parse(stored.usage ?? '{}')).toMatchObject({ totals: { totalTokens: 15 } });
-    expect(await attempts.listToolCalls(attempt.id)).toEqual(new Map([['Read', 1]]));
-    const epicDir = await archive.ensureEpic(workspace.id, trackerRef(5));
-    const archived = readFileSync(join(epicDir, 'attempts', String(attempt.number), 'resolution', 'epic-resolve-1', 'prompt.md'), 'utf8');
-    expect(archived).toContain('Fix Epic 5: Resolver epic\nPreserve the public API.\nhttps://example.test/issues/5');
-    expect(archived).toContain('## Failing Epic verification\ntest failed');
-    expect(archived).toContain('CUSTOM SUFFIX for epic/5.');
-    expect((await attempts.listEvents(attempt.id)).map((e) => e.payload)).toContainEqual({
-      event: 'epic-resolve',
-      kind: 'verification',
-      locator: 'resolution/epic-resolve-1/prompt.md',
-      promptIndex: 0,
-    });
-    expect(updates).toContainEqual(expect.objectContaining({ attemptId: attempt.id, payload: expect.objectContaining({ sessionUpdate: 'tool_call' }) }));
-    expect(await attempts.listSteps(attempt.id)).toContainEqual(expect.objectContaining({ type: 'implementation', state: 'passed', logLocator: expect.stringContaining('session:') }));
-    expect(git(repo, 'worktree', 'list')).toContain(liveWorktree);
-    git(repo, 'worktree', 'remove', '--force', liveWorktree);
-  });
-
   const refreshPromptDriven = async (name: string, override?: Parameters<WorkspaceService['update']>[1]): Promise<string> => {
     const workspaces = new WorkspaceService(asyncDb, settingsStore);
     const workspace = await workspaces.create({ name, workingDir: repo });
@@ -762,66 +652,22 @@ describe('epic refresh corrective turn (issue #315)', () => {
     return driven[0]!;
   };
 
-  it('expands fragments in the default Epic refresh prompt, shared with the conflict prompts', async () => {
+  it('expands includes in the default Epic refresh prompt, shared with the conflict prompts', async () => {
     const prompt = await refreshPromptDriven('Refresh default');
-    expect(prompt).not.toContain('{fragment.');
+    expect(prompt).not.toContain('${{ prompts.');
     expect(prompt).toMatch(/^## Epic integration refresh — merge conflict resolution\nMerging `develop` into the Epic integration branch `epic\/5` conflicted:\n/);
-    expect(prompt).toContain('has `epic/5` checked out with that merge in progress');
+    expect(prompt).toContain(`has \`epic/5\` checked out with that merge in progress, for the repository \`${repo}\``);
     expect(prompt).toContain("keeps both `epic/5`'s and `develop`'s work");
     expect(prompt.endsWith('Then complete the merge with `git commit --no-edit`.')).toBe(true);
     expect(prompt).not.toContain('Do not run `git commit`');
   });
 
-  it('applies the Workspace Epic refresh prompt and conflict-resolution fragment over the global defaults', async () => {
+  it('applies the Workspace Epic refresh prompt over the global default, expanding the included conflict resolution', async () => {
     const prompt = await refreshPromptDriven('Refresh override', {
-      mergeEpicRefreshPrompt: 'WS refresh {branch}: {fragment.conflictResolution}',
-      promptFragmentConflictResolution: 'WS RESOLUTION for {taskBranch} into {baseBranch}',
+      mergeEpicRefreshPrompt: 'WS refresh {branch}: ${{ prompts.conflictResolution }}',
     });
-    expect(prompt).toBe('WS refresh epic/5: WS RESOLUTION for develop into epic/5');
-  });
-
-  it('applies the Workspace Epic verification suffix and failing-verification fragment, expanding fragments in the suffix', async () => {
-    const workspaces = new WorkspaceService(asyncDb, settingsStore);
-    const workspace = await workspaces.create({ name: 'Suffix override', workingDir: repo });
-    await tasks.syncEpics(workspace.id, [{ ref: trackerRef(5), kind: 'epic' }]);
-    const attempts = new AttemptStore(asyncDb);
-    const attempt = await attempts.createForEpic({ workspaceId: workspace.id, epicRef: trackerRef(5) });
-    await workspaces.update(workspace.id, {
-      verifyEpicResolveSuffix: 'WS SUFFIX for {branch}. {fragment.readOnlyRestraint}',
-      promptFragmentEpicFailingVerification: 'WS FAILURE: {reason}',
-      promptFragmentReadOnlyRestraint: 'WS RESTRAINT',
-    });
-    const liveWorktree = join(dir, 'epic-suffix');
-    git(repo, 'worktree', 'add', liveWorktree, 'epic/5');
-    const driven: string[] = [];
-    const runner = new Runner(tasks, asyncDb, () => baselineConfig(), {
-      ...executionPlumbing(),
-      archive: new TaskArchive({ dataDir: join(dir, 'data'), ensureArchiveId: async () => 'unused', workspaceName: async () => workspace.name }),
-      worktreesDir: join(dir, 'worktrees'),
-      getWorkspace: async (id) => (id === null ? undefined : workspaces.get(id)),
-      criticDrive: {
-        run: async (req) => {
-          driven.push(req.prompt);
-          writeFileSync(join(req.cwd, 'resolved.txt'), 'fixed\n');
-          git(req.cwd, 'add', 'resolved.txt');
-          git(req.cwd, 'commit', '-m', 'Resolve verification');
-          return { output: 'fixed', permissionRequests: [] };
-        },
-      },
-    });
-    await runner.resolveEpicVerification({
-      workspaceId: workspace.id,
-      epicRef: trackerRef(5),
-      repoDir: repo,
-      worktreePath: liveWorktree,
-      attempt,
-      verifiedHeadOid: git(repo, 'rev-parse', 'epic/5'),
-      verificationReason: 'tests red',
-      resolvePrompt: 'Fix it {fragment.readOnlyRestraint}',
-    });
-    expect(driven).toHaveLength(1);
-    expect(driven[0]).toBe('Fix it WS RESTRAINT\n\nWS FAILURE: tests red\n\nWS SUFFIX for epic/5. WS RESTRAINT');
-    git(repo, 'worktree', 'remove', '--force', liveWorktree);
+    expect(prompt).toMatch(/^WS refresh epic\/5: This checkout \(`.+`\) has `epic\/5` checked out with that merge in progress/);
+    expect(prompt).toContain("keeps both `epic/5`'s and `develop`'s work");
   });
 
   it('keeps the Epic checkout in place from failed verification through the resolver', async () => {
@@ -840,6 +686,7 @@ describe('epic refresh corrective turn (issue #315)', () => {
     const worktreesDir = join(dir, 'worktrees');
     const paths: string[] = [];
     const attemptStates: string[] = [];
+    config.defaults.epicWorkflow = WORKFLOW_NAME;
     const service = new TrackerEpicService(
       tasks,
       async () => [workspace],
@@ -847,16 +694,18 @@ describe('epic refresh corrective turn (issue #315)', () => {
         fireAndForget: executionPlumbing().fireAndForget,
         integration: {
           getConfig: () => config,
+          prompts: bundledEnginePrompts,
           mergeEpicIntegration: async () => ({ kind: 'merged', mergeOid: 'unused' }),
-          criticDrive: executionPlumbing().criticDrive,
           commandSpawn: executionPlumbing().commandSpawn,
+          workflows: engineWiring(asyncDb, epicWorkflow('false', 2, false), async (req) => {
+            paths.push(req.cwd);
+            expect(git(req.cwd, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('epic/5');
+            expect(existsSync(req.cwd)).toBe(true);
+            expect(git(repo, 'worktree', 'list')).toContain(req.cwd);
+            return { output: '', permissionRequests: [] };
+          }),
         },
         epicAttempts: new AttemptStore(asyncDb),
-        dispatchEpicResolution: async (input) => {
-          paths.push(input.worktreePath);
-          expect(git(input.worktreePath, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('epic/5');
-          expect(existsSync(input.worktreePath)).toBe(true);
-        },
         worktreesDir,
         onEpicAttemptChanged: (attempt) => { attemptStates.push(attempt.state); },
       },
@@ -864,14 +713,10 @@ describe('epic refresh corrective turn (issue #315)', () => {
     const epics = service.startWorkspace(workspace);
 
     await epics.reconcile(tickets, await tasks.list({ workspaceId: workspace.id }));
-    await waitFor(async () => (paths.length > 0 ? true : undefined));
+    await waitFor(async () => (attemptStates.includes('escalated') ? true : undefined));
 
-    const [worktreePath] = paths;
-    expect(worktreePath).toBe(join(worktreesDir, `epic-${workspace.id}-5`));
-    expect(existsSync(worktreePath!)).toBe(true);
-    expect(git(repo, 'worktree', 'list')).toContain(worktreePath!);
-    await waitFor(async () => (attemptStates.includes('failed') ? true : undefined));
-    expect(attemptStates).toEqual(['running', 'failed']);
+    expect(paths).toEqual([join(worktreesDir, `epic-${workspace.id}-5`)]);
+    expect(attemptStates).toEqual(['running', 'escalated']);
   });
 
   it('requeues an escalated Epic with guidance and resets its resolver budget', async () => {
@@ -880,9 +725,8 @@ describe('epic refresh corrective turn (issue #315)', () => {
     const tickets = epicTickets();
     await readyEpicMember(workspace.id, tickets);
     const config = baselineConfig();
-    config.maxAttempts = 1;
-    config.verify.epic.preMerge.commands = [{ id: 'cmd-exit-1', command: 'node', args: ['-e', 'process.exit(1)'], env: {}, timeoutSeconds: 10 }];
-    const guidance: string[] = [];
+    config.defaults.epicWorkflow = WORKFLOW_NAME;
+    const prompts: string[] = [];
     const attempts = new AttemptStore(asyncDb);
     const service = new TrackerEpicService(
       tasks,
@@ -891,12 +735,15 @@ describe('epic refresh corrective turn (issue #315)', () => {
         fireAndForget: executionPlumbing().fireAndForget,
         integration: {
           getConfig: () => config,
+          prompts: bundledEnginePrompts,
           mergeEpicIntegration: async () => ({ kind: 'merged', mergeOid: 'unused' }),
-          criticDrive: executionPlumbing().criticDrive,
           commandSpawn: executionPlumbing().commandSpawn,
+          workflows: engineWiring(asyncDb, epicWorkflow('false', 2, false), async (req) => {
+            prompts.push(req.prompt);
+            return { output: '', permissionRequests: [] };
+          }),
         },
         epicAttempts: attempts,
-        dispatchEpicResolution: async (input) => { guidance.push(input.verificationReason); },
         worktreesDir: join(dir, 'worktrees'),
       },
     );
@@ -909,10 +756,18 @@ describe('epic refresh corrective turn (issue #315)', () => {
       const row = rows.at(-1);
       return row?.state === 'escalated' ? row : undefined;
     });
+    const holdRecorded = async () => {
+      const held = (await service.epicDetail(workspace.id, trackerRef(5)))?.integrate.held ?? undefined;
+      // The hold is only exposed once the escalated row is visible, so an offered Retry always acts.
+      if (held !== undefined) expect((await attempts.currentForEpic({ workspaceId: workspace.id, epicRef: trackerRef(5) })).state).toBe('escalated');
+      return held;
+    };
+    await waitFor(holdRecorded);
 
-    await expect(service.retryEpic(workspace.id, trackerRef(5), 'Keep the public API compatible.', 'fresh')).resolves.toMatchObject({ status: 'waiting' });
-    expect(await attempts.get(escalated.id)).toMatchObject({ id: escalated.id, number: escalated.number, state: 'failed', feedback: 'Keep the public API compatible.' });
-    expect(guidance.at(-1)).toContain('Keep the public API compatible.');
+    await expect(service.retryEpic(workspace.id, trackerRef(5), 'Keep the public API compatible.', 'fresh')).resolves.toMatchObject({ status: 'escalated' });
+    const rows = await attempts.listForEpic({ workspaceId: workspace.id, epicRef: trackerRef(5) });
+    expect(rows.map((row) => [row.id === escalated.id, row.state, row.feedback])).toEqual([[true, 'escalated', null], [false, 'escalated', 'Keep the public API compatible.']]);
+    expect(prompts.at(-1)).toContain('Keep the public API compatible.');
   });
 
   it('reclaims a crashed deterministic Epic checkout before retrying verification', async () => {
@@ -921,6 +776,7 @@ describe('epic refresh corrective turn (issue #315)', () => {
     const tickets = epicTickets();
     await readyEpicMember(workspace.id, tickets);
     const config = baselineConfig();
+    config.defaults.epicWorkflow = WORKFLOW_NAME;
     const worktreesDir = join(dir, 'worktrees');
     const stale = join(worktreesDir, `epic-${workspace.id}-5`);
     mkdirSync(worktreesDir, { recursive: true });
@@ -932,12 +788,12 @@ describe('epic refresh corrective turn (issue #315)', () => {
         fireAndForget: executionPlumbing().fireAndForget,
         integration: {
           getConfig: () => config,
+          prompts: bundledEnginePrompts,
           mergeEpicIntegration: async () => ({ kind: 'merged', mergeOid: 'unused' }),
-          criticDrive: executionPlumbing().criticDrive,
           commandSpawn: executionPlumbing().commandSpawn,
+          workflows: engineWiring(asyncDb, epicWorkflow('true', 2, false), async () => ({ output: '', permissionRequests: [] })),
         },
         epicAttempts: new AttemptStore(asyncDb),
-        dispatchEpicResolution: async () => {},
         worktreesDir,
       },
     );
@@ -948,5 +804,252 @@ describe('epic refresh corrective turn (issue #315)', () => {
 
     expect(existsSync(stale)).toBe(false);
     expect(git(repo, 'worktree', 'list')).not.toContain(stale);
+  });
+
+  describe('integration waits for the corrective turn (#1073)', () => {
+    const FEEDBACK = 'Keep the public API compatible.';
+    const resolveConflict = (cwd: string): void => {
+      writeFileSync(join(cwd, 'shared.txt'), 'resolved\n');
+      git(cwd, 'add', '-A');
+      git(cwd, 'commit', '--no-edit');
+    };
+
+    async function epicInRefresh(options: { verify?: string } = {}) {
+      const workspace = await new WorkspaceService(asyncDb, settingsStore).create({ name: 'Epic refresh wait', workingDir: repo });
+      const tickets = epicTickets();
+      await tasks.syncEpics(workspace.id, [{ ref: trackerRef(5), kind: 'epic' }]);
+      await readyEpicMember(workspace.id, tickets);
+      const config = baselineConfig();
+      config.defaults.epicWorkflow = WORKFLOW_NAME;
+      const turns: CriticDriveRequest[] = [];
+      const finishTurn: Array<(act?: (cwd: string) => void) => void> = [];
+      const runner = makeRunner(async (req) => {
+        if (!req.cwd.includes('epic-refresh-')) return;
+        turns.push(req);
+        const act = await new Promise<((cwd: string) => void) | undefined>((resolve) => { finishTurn.push(resolve); });
+        act?.(req.cwd);
+      });
+      const attempts = new AttemptStore(asyncDb);
+      const background = new Set<Promise<unknown>>();
+      const escalations: string[] = [];
+      const changed: TrackerRef[] = [];
+      const service = new TrackerEpicService(tasks, async () => [workspace], {
+        fireAndForget: (work) => {
+          const running = Promise.resolve(work()).finally(() => background.delete(running));
+          background.add(running);
+        },
+        integration: {
+          getConfig: () => config,
+          prompts: bundledEnginePrompts,
+          mergeEpicIntegration: (input) => runner.mergeEpicIntegration(input),
+          commandSpawn: executionPlumbing().commandSpawn,
+          workflows: engineWiring(asyncDb, epicWorkflow(options.verify ?? 'true', 1, false), async () => ({ output: '', permissionRequests: [] })),
+        },
+        dispatchRefreshResolution: (...args) => runner.enqueueEpicRefreshResolution(...args),
+        epicAttempts: attempts,
+        epicMergeEvents: new EpicMergeEventStore(asyncDb),
+        worktreesDir: join(dir, 'worktrees'),
+        onEpicMergeStep: ({ epicRef }) => { changed.push(epicRef); },
+        onError: (message) => { if (message.includes('integrate escalated')) escalations.push(message); },
+      });
+      let epics = service.startWorkspace(workspace);
+      const detail = async () => (await service.epicDetail(workspace.id, trackerRef(5)))!;
+      return {
+        workspace, service, turns, escalations, changed, detail,
+        restartWorkspace: () => { service.stopWorkspace(workspace.id); epics = service.startWorkspace(workspace); },
+        attempts: () => attempts.listForEpic({ workspaceId: workspace.id, epicRef: trackerRef(5) }),
+        reconcile: async () => {
+          await epics.reconcile(tickets, await tasks.list({ workspaceId: workspace.id }));
+          while (background.size > 0) await Promise.all(background);
+        },
+        turnStarted: (count = 1) => waitFor(async () => finishTurn.length === count),
+        finishTurn: async (act?: (cwd: string) => void) => {
+          finishTurn.at(-1)!(act);
+          await waitFor(async () => (await detail()).integrate.resolving === null);
+        },
+      };
+    }
+
+    const refreshWorktrees = (dir: string): string[] => git(dir, 'worktree', 'list').split('\n').filter((line) => line.includes('/worktrees/epic-refresh-'));
+
+    it('waits without an Attempt, a hold or an escalation, then integrates on a later poll', async () => {
+      const epic = await epicInRefresh();
+
+      await epic.reconcile();
+      await epic.turnStarted();
+      await epic.reconcile();
+
+      expect((await epic.detail()).integrate).toEqual({
+        inFlight: false, held: null, phase: null,
+        resolving: 'Conflict resolution in progress: an agent is merging develop into epic/5. Integration waits until it finishes.',
+      });
+      expect(await epic.attempts()).toEqual([]);
+      expect(epic.escalations).toEqual([]);
+      expect(epic.changed).toEqual(['5']);
+
+      await epic.finishTurn(resolveConflict);
+      expect(epic.changed.length).toBeGreaterThan(1);
+      await epic.reconcile();
+
+      expect((await epic.detail()).state).toBe('integrated');
+      expect(readFileSync(join(repo, 'shared.txt'), 'utf8')).toBe('resolved\n');
+      expect(epic.turns).toHaveLength(1);
+      expect(epic.escalations).toEqual([]);
+      expect(refreshWorktrees(repo)).toEqual([]);
+    });
+
+    it('waits for a corrective turn in a Child Repo', async () => {
+      git(repo, 'branch', '-f', 'epic/5', 'develop');
+      writeFileSync(join(repo, '.git', 'info', 'exclude'), '/services/\n');
+      const child = join(repo, 'services', 'api');
+      execFileSync('git', ['init', '-q', '-b', 'main', child]);
+      git(child, 'config', 'user.name', 'Test');
+      git(child, 'config', 'user.email', 'test@example.com');
+      const commit = (content: string): void => {
+        writeFileSync(join(child, 'shared.txt'), content);
+        git(child, 'add', '-A');
+        git(child, 'commit', '-qm', content);
+      };
+      commit('base\n');
+      git(child, 'switch', '-qc', 'epic/5');
+      commit('epic\n');
+      git(child, 'switch', '-q', 'main');
+      commit('main\n');
+      const epic = await epicInRefresh();
+
+      await epic.reconcile();
+      await epic.turnStarted();
+      await epic.reconcile();
+
+      expect((await epic.detail()).integrate).toMatchObject({ held: null, resolving: expect.stringContaining('merging main into epic/5 in Child Repo services/api.') });
+      expect(await epic.attempts()).toEqual([]);
+      expect(epic.escalations).toEqual([]);
+
+      await epic.finishTurn(resolveConflict);
+      await epic.reconcile();
+
+      expect((await epic.detail()).state).toBe('integrated');
+      expect(readFileSync(join(child, 'shared.txt'), 'utf8')).toBe('resolved\n');
+      expect(refreshWorktrees(child)).toEqual([]);
+    });
+
+    it('keeps the guidance of a retry made during the corrective turn for the next Epic Attempt', async () => {
+      git(repo, 'branch', '-f', 'develop-later', 'develop');
+      git(repo, 'reset', '-q', '--hard', 'HEAD~1');
+      const epic = await epicInRefresh({ verify: 'grep -q resolved shared.txt' });
+      await epic.reconcile();
+      expect((await epic.detail()).integrate.held).not.toBeNull();
+      git(repo, 'merge', '-q', '--ff-only', 'develop-later');
+      await epic.reconcile();
+      await epic.turnStarted();
+
+      await expect(epic.service.retryEpic(epic.workspace.id, trackerRef(5), FEEDBACK, 'fresh')).resolves.toEqual({
+        status: 'waiting', reason: expect.stringContaining('Conflict resolution in progress'),
+      });
+      await epic.reconcile();
+      expect(await epic.attempts()).toHaveLength(1);
+      expect((await epic.detail()).integrate.held).toBeNull();
+
+      await epic.finishTurn(resolveConflict);
+      await epic.reconcile();
+
+      expect((await epic.attempts()).map(({ state, feedback }) => [state, feedback])).toEqual([['escalated', null], ['passed', FEEDBACK]]);
+      expect((await epic.detail()).state).toBe('integrated');
+    });
+
+    it('escalates with the conflict once the turn leaves it unresolved', async () => {
+      const epic = await epicInRefresh();
+      await epic.reconcile();
+      await epic.turnStarted();
+
+      await epic.finishTurn();
+      await epic.reconcile();
+
+      const [attempt] = await epic.attempts();
+      expect(attempt).toMatchObject({ state: 'escalated', detail: expect.stringMatching(/conflict/i) });
+      expect((await epic.detail()).integrate).toMatchObject({ held: expect.any(String), resolving: null });
+      expect(epic.escalations).toEqual([expect.stringMatching(/conflict/i)]);
+    });
+
+    it('still waits after a settings change restarts the Workspace mid-turn', async () => {
+      const epic = await epicInRefresh();
+      await epic.reconcile();
+      await epic.turnStarted();
+
+      epic.restartWorkspace();
+      await epic.reconcile();
+
+      expect((await epic.detail()).integrate).toMatchObject({ held: null, resolving: expect.any(String) });
+      expect(await epic.attempts()).toEqual([]);
+      await epic.finishTurn(resolveConflict);
+      await epic.reconcile();
+      expect((await epic.detail()).state).toBe('integrated');
+    });
+  });
+});
+
+describe('epic refresh worktree sweep', () => {
+  const tmpDirs: string[] = [];
+
+  const git = (dir: string, ...args: string[]) =>
+    execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
+
+  function makeFixture(): { repo: string; worktreesDir: string } {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'harmonic-refresh-sweep-')));
+    tmpDirs.push(root);
+    const repo = join(root, 'repo');
+    const worktreesDir = join(root, 'worktrees');
+    mkdirSync(repo);
+    mkdirSync(worktreesDir);
+    git(repo, 'init', '-b', 'develop');
+    git(repo, 'config', 'user.name', 'Test');
+    git(repo, 'config', 'user.email', 'test@example.com');
+    writeFileSync(join(repo, 'shared.txt'), 'base\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-m', 'init');
+    git(repo, 'branch', 'epic/5');
+    git(repo, 'branch', 'epic/6');
+    git(repo, 'checkout', 'epic/5');
+    writeFileSync(join(repo, 'shared.txt'), 'epic side\n');
+    git(repo, 'commit', '-am', 'epic side');
+    git(repo, 'checkout', 'develop');
+    writeFileSync(join(repo, 'shared.txt'), 'develop side\n');
+    git(repo, 'commit', '-am', 'develop side');
+    git(repo, 'checkout', '--detach');
+    return { repo, worktreesDir };
+  }
+
+  afterEach(() => {
+    for (const dir of tmpDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  describe('sweepOrphanedEpicRefreshWorktrees', () => {
+    it('removes an epic-refresh worktree left with an in-progress merge and prunes its registration', async () => {
+      const { repo, worktreesDir } = makeFixture();
+      const orphan = epicRefreshWorktreePath(worktreesDir, { ref: trackerRef(5), repoDir: repo });
+      git(repo, 'worktree', 'add', orphan, 'epic/5');
+      expect(() => git(orphan, 'merge', 'develop')).toThrow();
+      expect(git(orphan, 'status', '--porcelain')).toContain('UU shared.txt');
+
+      await expect(sweepOrphanedEpicRefreshWorktrees(repo, worktreesDir)).resolves.toEqual([orphan]);
+
+      expect(existsSync(orphan)).toBe(false);
+      expect(git(repo, 'worktree', 'list').split('\n').filter(Boolean)).toHaveLength(1);
+      expect(git(repo, 'branch', '--list', 'epic/5')).toContain('epic/5');
+    });
+
+    it('leaves task worktrees and epic-refresh-named worktrees outside the managed directory alone', async () => {
+      const { repo, worktreesDir } = makeFixture();
+      const task = join(worktreesDir, 'task-12');
+      const foreign = join(realpathSync(tmpdir()), `epic-refresh-foreign-${process.pid}`);
+      tmpDirs.push(foreign);
+      git(repo, 'worktree', 'add', task, 'epic/6');
+      git(repo, 'worktree', 'add', '--detach', foreign, 'develop');
+
+      await expect(sweepOrphanedEpicRefreshWorktrees(repo, worktreesDir)).resolves.toEqual([]);
+
+      expect(existsSync(task)).toBe(true);
+      expect(existsSync(foreign)).toBe(true);
+    });
   });
 });

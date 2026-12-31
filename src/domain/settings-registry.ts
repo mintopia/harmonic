@@ -1,13 +1,11 @@
-import { PROMPT_FRAGMENT_NAMES, PROMPT_FRAGMENTS, promptFragmentOverrideKey, type PromptFragmentOverrideKey } from './prompt-fragments.js';
-
 /** Whether a setting can be overridden per Workspace, or is instance-wide only. */
 export type SettingScope = 'global-only' | 'overridable';
 
 /** The UI control a setting renders as. */
-export type SettingControl = 'select' | 'toggle' | 'number' | 'text' | 'json' | 'verifier' | 'routing-labels';
+export type SettingControl = 'select' | 'toggle' | 'number' | 'text' | 'json' | 'routing-labels' | 'workflow-labels';
 
 /** The tab a setting groups under in the Settings UI. */
-export type SettingTab = 'general' | 'execution' | 'verification' | 'prompts' | 'integrations' | 'security' | 'archive';
+export type SettingTab = 'general' | 'execution' | 'prompts' | 'integrations' | 'archive';
 
 export interface SettingSpec {
   readonly scope: SettingScope;
@@ -16,19 +14,6 @@ export interface SettingSpec {
   readonly label: string;
   readonly help: string;
 }
-
-const promptFragmentSettings = Object.fromEntries(
-  PROMPT_FRAGMENT_NAMES.map((name) => [
-    promptFragmentOverrideKey(name),
-    {
-      scope: 'overridable',
-      control: 'text',
-      tab: 'prompts',
-      label: PROMPT_FRAGMENTS[name].label,
-      help: `${PROMPT_FRAGMENTS[name].help} Inherits the global fragment when unset.`,
-    },
-  ]),
-) as Record<PromptFragmentOverrideKey, SettingSpec & { readonly scope: 'overridable' }>;
 
 export const settingsRegistry = {
   harness: {
@@ -72,6 +57,34 @@ export const settingsRegistry = {
     tab: 'execution',
     label: 'Priority',
     help: 'Default scheduling priority for new Tasks.',
+  },
+  workflow: {
+    scope: 'overridable',
+    control: 'select',
+    tab: 'execution',
+    label: 'Default workflow',
+    help: 'Workflow a Ticket runs when no operator choice or Workflow Label applies; inherits the global default when unset.',
+  },
+  epicWorkflow: {
+    scope: 'overridable',
+    control: 'select',
+    tab: 'execution',
+    label: 'Epic workflow',
+    help: 'Workflow an Epic runs to verify, merge and close; inherits the global Epic workflow when unset.',
+  },
+  workflowLabels: {
+    scope: 'overridable',
+    control: 'workflow-labels',
+    tab: 'execution',
+    label: 'Workflow Labels',
+    help: 'Ordered ticket label to workflow assignments; reorder or disable global ones and add Workspace-only ones. Inherits the global list when unset.',
+  },
+  workflowVars: {
+    scope: 'overridable',
+    control: 'json',
+    tab: 'execution',
+    label: 'Workflow variables',
+    help: 'Per-workflow overrides of the `vars:` a workflow declares; a Ticket can override these again.',
   },
   maxConcurrentAttempts: {
     scope: 'overridable',
@@ -122,54 +135,89 @@ export const settingsRegistry = {
     label: 'Conflict resolve turns',
     help: 'How many agentic turns may attempt to resolve a merge conflict before the Attempt escalates.',
   },
-  taskPreMergeCommands: {
-    scope: 'overridable',
-    control: 'verifier',
-    tab: 'verification',
-    label: 'Task pre-merge commands',
-    help: 'Command verifiers run before a Task merge.',
-  },
-  taskPreMergeCritics: {
-    scope: 'overridable',
-    control: 'verifier',
-    tab: 'verification',
-    label: 'Task pre-merge critics',
-    help: 'Critics run after Task pre-merge commands pass.',
-  },
-  taskPostMergeCommands: {
-    scope: 'overridable',
-    control: 'verifier',
-    tab: 'verification',
-    label: 'Task post-merge commands',
-    help: 'Command verifiers run after a Task merge.',
-  },
-  taskPostMergeCritics: {
-    scope: 'overridable',
-    control: 'verifier',
-    tab: 'verification',
-    label: 'Task post-merge critics',
-    help: 'Critics run after Task post-merge commands pass.',
-  },
-  epicPreMergeCommands: {
-    scope: 'overridable',
-    control: 'verifier',
-    tab: 'verification',
-    label: 'Epic pre-merge commands',
-    help: 'Command verifiers run before an Epic merges to its default branch.',
-  },
-  epicPreMergeCritics: {
-    scope: 'overridable',
-    control: 'verifier',
-    tab: 'verification',
-    label: 'Epic pre-merge critics',
-    help: 'Critics run after Epic pre-merge commands pass.',
-  },
   routingLabels: {
     scope: 'overridable',
     control: 'routing-labels',
     tab: 'execution',
     label: 'Routing Labels',
     help: 'Ordered ticket label to Harness and Model routes; reorder or disable global routes and add Workspace-only ones. Inherits the global list when unset.',
+  },
+  executionTargets: {
+    scope: 'overridable',
+    control: 'json',
+    tab: 'execution',
+    label: 'Execution Targets',
+    help: 'Which Kubernetes Execution Targets this Workspace may use; local is always available. Every Kubernetes target needs a Code Repository and the worktree Isolation Mode. Inherits every enabled target when unset.',
+  },
+  modelOptions: {
+    scope: 'overridable',
+    control: 'json',
+    tab: 'execution',
+    label: 'Model Options',
+    help: 'Harness and Model choices the Route Classifier may pick from. A Workspace reorders or turns off global options and adds its own.',
+  },
+  workflowClassifierEnabled: {
+    scope: 'overridable',
+    control: 'toggle',
+    tab: 'execution',
+    label: 'Workflow classifier',
+    help: "Let a classifier pick a Ticket's workflow from the library when no operator choice or Workflow Label applies. Off unless set.",
+  },
+  classifierEnabled: {
+    scope: 'overridable',
+    control: 'toggle',
+    tab: 'execution',
+    label: 'Route Classifier',
+    help: 'Let the Route Classifier pick a Model Option for Tickets with no explicit route. Off unless set.',
+  },
+  classifierBackend: {
+    scope: 'overridable',
+    control: 'select',
+    tab: 'execution',
+    label: 'Route Classifier backend',
+    help: 'What runs the classification: a TypeSafe decision model, an OpenAI-compatible endpoint, or a Harness.',
+  },
+  classifierTimeoutSeconds: {
+    scope: 'overridable',
+    control: 'number',
+    tab: 'execution',
+    label: 'Route Classifier timeout',
+    help: 'Seconds the Route Classifier may take before it abstains. Defaults to 30.',
+  },
+  classifierTypesafeModel: {
+    scope: 'overridable',
+    control: 'text',
+    tab: 'execution',
+    label: 'TypeSafe classifier model',
+    help: 'OpenRouter model id the TypeSafe backend uses. Defaults to typesafe/jev-1.13.',
+  },
+  classifierTypesafeSecret: {
+    scope: 'overridable',
+    control: 'text',
+    tab: 'execution',
+    label: 'TypeSafe classifier Secret',
+    help: 'Name of the Secret holding the OpenRouter key for the TypeSafe backend.',
+  },
+  classifierHarness: {
+    scope: 'overridable',
+    control: 'text',
+    tab: 'execution',
+    label: 'Route Classifier Harness',
+    help: 'Harness the Harness backend runs on. Defaults to the Workspace default Harness.',
+  },
+  classifierModel: {
+    scope: 'overridable',
+    control: 'text',
+    tab: 'execution',
+    label: 'Route Classifier Model',
+    help: 'Model the Harness backend runs on. Defaults to the Harness default.',
+  },
+  classifierEndpoint: {
+    scope: 'overridable',
+    control: 'json',
+    tab: 'execution',
+    label: 'Route Classifier endpoint',
+    help: 'Base URL, model name and the name of the Secret holding the API key, for the OpenAI-compatible backend.',
   },
   guardrailBudget: {
     scope: 'overridable',
@@ -192,48 +240,6 @@ export const settingsRegistry = {
     label: 'Tool timeout (minutes)',
     help: 'Hard per-tool-call timeout; overridable per Workspace — repos differ in tolerance for slow tools.',
   },
-  drivePrompt: {
-    scope: 'overridable',
-    control: 'text',
-    tab: 'prompts',
-    label: 'Drive prompt',
-    help: 'Template Harmonic injects to auto-drive a mirrored Task; inherits the global Drive Prompt when unset.',
-  },
-  driveUnattendedReminder: {
-    scope: 'overridable',
-    control: 'text',
-    tab: 'prompts',
-    label: 'Unattended reminder',
-    help: 'Appended to every auto-driven turn to keep the agent working unattended; inherits the global default when unset.',
-  },
-  driveContinuePrompt: {
-    scope: 'overridable',
-    control: 'text',
-    tab: 'prompts',
-    label: 'Continue prompt',
-    help: 'Re-prompt nudge for an auto-driven Attempt that ended its turn without finishing; inherits the global default when unset.',
-  },
-  driveMergeFate: {
-    scope: 'overridable',
-    control: 'select',
-    tab: 'execution',
-    label: 'Merge fate',
-    help: 'What becomes of a completed auto-driven Attempt — auto-merge, open a PR, or leave an artifact; inherits the global default when unset.',
-  },
-  driveContinueAttempts: {
-    scope: 'overridable',
-    control: 'number',
-    tab: 'execution',
-    label: 'Continue attempts',
-    help: 'How many times an unfinished auto-driven Attempt is re-prompted before it is treated as unresolved; inherits the global default when unset.',
-  },
-  taskPrompt: {
-    scope: 'overridable',
-    control: 'text',
-    tab: 'prompts',
-    label: 'Task prompt',
-    help: "Template wrapping a native Task's own prompt; inherits the global Task Prompt when unset.",
-  },
   pauseMessage: {
     scope: 'overridable',
     control: 'text',
@@ -241,41 +247,19 @@ export const settingsRegistry = {
     label: 'Pause message',
     help: 'Message injected before a running Task pauses; inherits the global message unless overridden.',
   },
-  ...promptFragmentSettings,
-  driveCommitNudge: {
-    scope: 'overridable',
-    control: 'text',
-    tab: 'prompts',
-    label: 'Commit nudge',
-    help: 'Sent when an Attempt ends its turn with uncommitted changes, asking the agent to commit; inherits the global default when unset.',
-  },
-  mergeConflictPrompt: {
-    scope: 'overridable',
-    control: 'text',
-    tab: 'prompts',
-    label: 'Merge conflict resolver',
-    help: 'Opens a Task merge-conflict resolution turn ({turn}, {taskBranch}, {baseBranch}, {paths}, {fragment.conflictResolution}); inherits the global default when unset.',
-  },
   mergeEpicConflictPrompt: {
     scope: 'overridable',
     control: 'text',
     tab: 'prompts',
     label: 'Epic merge conflict resolver',
-    help: 'Opens an Epic integration merge-conflict resolution turn ({turn}, {taskBranch}, {baseBranch}, {paths}, {fragment.conflictResolution}); inherits the global default when unset.',
+    help: 'Opens an Epic integration merge-conflict resolution turn ({turn}, {taskBranch}, {baseBranch}, {paths}, ${{ prompts.conflictResolution }}); inherits the global default when unset.',
   },
   mergeEpicRefreshPrompt: {
     scope: 'overridable',
     control: 'text',
     tab: 'prompts',
     label: 'Epic refresh resolver',
-    help: 'Opens the turn that resolves a conflicted Epic integration refresh ({defaultBranch}, {branch}, {detail}, {fragment.conflictResolution}); inherits the global default when unset.',
-  },
-  verifyEpicResolveSuffix: {
-    scope: 'overridable',
-    control: 'text',
-    tab: 'prompts',
-    label: 'Epic verification resolver suffix',
-    help: 'Closes the prompt that asks an agent to fix a failed Epic verification ({branch}, fragments such as {fragment.epicFailingVerification}); inherits the global default when unset.',
+    help: 'Opens the turn that resolves a conflicted Epic integration refresh ({defaultBranch}, {branch}, {detail}, ${{ prompts.conflictResolution }}); inherits the global default when unset.',
   },
   exportEnabled: {
     scope: 'overridable',
@@ -361,6 +345,20 @@ export const settingsRegistry = {
     label: 'Code Repository',
     help: 'The forge hosting this Workspace\'s code (github, gitlab, forgejo or plain git); unset detects it from the git remote.',
   },
+  disabledChildRepos: {
+    scope: 'overridable',
+    control: 'json',
+    tab: 'integrations',
+    label: 'Disabled Child Repos',
+    help: 'Child Repos (paths relative to the Working Directory) switched off for this Workspace; unset leaves every detected Child Repo on.',
+  },
+  childCodeRepositories: {
+    scope: 'overridable',
+    control: 'json',
+    tab: 'integrations',
+    label: 'Child Repo Code Repositories',
+    help: 'Code Repository kind per Child Repo (path relative to the Working Directory); unset detects each from its origin remote.',
+  },
   triageLabels: {
     scope: 'overridable',
     control: 'json',
@@ -416,11 +414,9 @@ export function hasWorkspaceOverride(key: SettingKey, columnValue: unknown): boo
 /** The Settings UI tab strip, in display order. */
 export const SETTING_TABS: readonly { readonly id: SettingTab; readonly label: string }[] = [
   { id: 'general', label: 'General' },
-  { id: 'execution', label: 'Execution' },
-  { id: 'verification', label: 'Verification' },
+  { id: 'execution', label: 'Running Tickets' },
   { id: 'prompts', label: 'Prompts' },
   { id: 'integrations', label: 'Integrations' },
-  { id: 'security', label: 'Security' },
   { id: 'archive', label: 'Archive & Export' },
 ];
 

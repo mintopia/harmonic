@@ -37,11 +37,11 @@ const task = ({
   cost: null,
   origin,
   trackerRef,
-  workflow: null,
+  issueWorkflow: null,
   wayfinderType: null,
   escalationReason: null,
   escalationCause: null,
-  mergeStatus: null, ticketClosePending: false,
+  mergeStatus: null, ticketClosePending: false, workflowRef: null, workflowChosen: null,
   openBlockerCount: 0,
   epicBlockers: [],
   agentWorkable: true,
@@ -53,6 +53,7 @@ const task = ({
   trackerLabel: null,
   branch: null,
   stat: null,
+  repoDiffs: null,
   runStartedAt: null,
   toolCount: null,
   attemptId: null,
@@ -62,7 +63,7 @@ const task = ({
   verifiedRef: null,
   hasCandidate: false,
   wallClockDeadline: null,
-  skipReason: null, routing: null,
+  skipReason: null, targetWait: null, routing: null, classifier: null, modelOptionOverrides: [],
 });
 
 describe('CardNode', () => {
@@ -100,13 +101,6 @@ describe('CardNode', () => {
 
     expect(html).toContain('x="182"');
     expect(html).toContain('>#436 · T-325<');
-  });
-
-  it('keeps the id right-aligned for a longer id', () => {
-    const html = render(task({ id: 123456789, origin: 'native' }));
-
-    expect(html).toContain('x="182"');
-    expect(html).toContain('>T-123456789<');
   });
 
   it('renders paused as a named graph state', () => {

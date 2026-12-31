@@ -1,12 +1,13 @@
-import { changedFilesFromNumstat } from '../../attempt-rail-model';
+import { changeSetOf } from '../../attempt-rail-model';
 import { railSectionHead } from '../../ui';
 import { Icon } from '../Icon';
-import type { TaskState } from '../../types';
+import type { RepoDiff, TaskState } from '../../types';
 import { ChangedFilesNav } from './ChangedFilesNav';
 
 export function AttemptRail({
   worktree,
   selectedFile,
+  selectedRepo,
   onSelectFile,
   onSelectChanges,
   taskState,
@@ -16,13 +17,15 @@ export function AttemptRail({
     baseBranch: string | null;
     isolationMode: 'direct' | 'worktree';
     stat: string | null;
+    repoDiffs: RepoDiff[] | null;
   };
   selectedFile?: string | null;
-  onSelectFile: (path: string) => void;
+  selectedRepo?: string;
+  onSelectFile: (path: string, repo: string) => void;
   onSelectChanges: () => void;
   taskState?: TaskState;
 }) {
-  const files = changedFilesFromNumstat(worktree.stat);
+  const changes = changeSetOf(worktree.repoDiffs, worktree.stat);
   const hasWorktree = worktree.isolationMode === 'worktree';
   const merged = taskState === 'done';
 
@@ -50,10 +53,11 @@ export function AttemptRail({
           <p className="text-small text-muted">Direct mode — no worktree.</p>
         )}
 
-        {hasWorktree && (
+        {(hasWorktree || worktree.repoDiffs !== null) && (
           <ChangedFilesNav
-            files={files}
+            changes={changes}
             selectedFile={selectedFile}
+            selectedRepo={selectedRepo}
             onSelectFile={onSelectFile}
             onSelectChanges={onSelectChanges}
             emptyCopy={merged ? 'No changed files.' : 'No changed files yet.'}

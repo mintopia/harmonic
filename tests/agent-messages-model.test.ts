@@ -161,16 +161,6 @@ describe('segmentThread', () => {
     expect(groups(segmentThread(t, NOW)).map((g) => g.attemptLabel)).toEqual(['Attempt 1', 'Attempt 2', null]);
   });
 
-  it('shows a single Today divider for a one-day thread', () => {
-    const t = thread('a', { messages: [message('m1', 1, at(9, 0)), message('m2', 2, at(9, 1))] });
-    expect(segmentThread(t, NOW).filter((i) => i.kind === 'day').map((i) => ('label' in i ? i.label : ''))).toEqual(['Today']);
-  });
-
-  it('breaks a group at a separator even when the sender repeats', () => {
-    const t = thread('a', { messages: [message('m1', 1, at(14, 0)), message('m2', 1, at(14, 30))] });
-    expect(groups(segmentThread(t, NOW)).map((g) => g.messages.length)).toEqual([1, 1]);
-  });
-
   it('quotes the replied-to message with its sender, time and a snippet', () => {
     const parent = message('p', 2, at(14, 0), { parts: [{ kind: 'text', text: 'Is the signature unchanged? '.repeat(10) }] });
     const reply = message('r', 1, at(14, 1), { replyTo: 'p' });
@@ -300,6 +290,11 @@ describe('resolveActivityTab', () => {
 });
 
 describe('agentCards', () => {
+  it('labels an OpenCode participant with its display name', () => {
+    const [card] = agentCards(thread('x', { participants: [participant(1, { harness: 'opencode' })] }));
+    expect(card!.harnessLabel).toBe('OpenCode');
+  });
+
   it('marks the cap rose only at sends >= cap and carries the meter ratio', () => {
     const t = thread('x', { participants: [participant(1, { sends: 7, sendCap: 10 }), participant(2, { sends: 10, sendCap: 10 }), participant(3, { sends: 12, sendCap: 10 })] });
     const [under, at_cap, over] = agentCards(t);

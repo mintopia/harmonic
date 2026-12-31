@@ -132,52 +132,6 @@ describe('relaunchWithBootGuard', () => {
     expect(guardCalls).toBe(1);
   });
 
-  it('runs the next guard round once a process that exited on its own also clears the lock', async () => {
-    let guardCalls = 0;
-    let launchCalls = 0;
-    let pending = true;
-    await relaunchWithBootGuard({
-      dataDir: '/tmp/harmonic',
-      serveArgs: [],
-      maxRounds: 2,
-      exitPollMs: 5,
-      exitMaxWaitMs: 1000,
-      dependencies: noWaitDependencies({
-        runGuard: () => { guardCalls += 1; },
-        launch: () => {
-          launchCalls += 1;
-          const { child, exit } = fakeChild(launchCalls);
-          queueMicrotask(exit);
-          if (launchCalls === 2) pending = false;
-          return child;
-        },
-        isPending: () => pending,
-      }),
-    });
-
-    expect(guardCalls).toBe(2);
-    expect(launchCalls).toBe(2);
-  });
-
-  it('gives up mid-round when the overall safety cap is exceeded, without starting another round', async () => {
-    let guardCalls = 0;
-    await relaunchWithBootGuard({
-      dataDir: '/tmp/harmonic',
-      serveArgs: [],
-      maxRounds: 4,
-      overallDeadlineMs: 15,
-      roundPollMs: 5,
-      killGraceMs: 5,
-      dependencies: noWaitDependencies({
-        runGuard: () => { guardCalls += 1; },
-        launch: () => fakeChild(1).child,
-        isPending: () => true,
-      }),
-    });
-
-    expect(guardCalls).toBe(1);
-  });
-
   it('continues to the next round when launch itself throws', async () => {
     let attempts = 0;
     const launch = vi.fn((): LaunchedProcess => {

@@ -6,11 +6,15 @@ import { humanizeSaveError, parseFieldErrors } from './SettingsSection';
 import { Modal } from './Modal';
 import { firstPatternError, normalizeWorkspaceExport } from '../archive-export-model';
 import { firstRoutingOverlayError } from './routing-label-overlay-model';
+import { firstWorkflowOverlayError } from './workflow-label-model';
+import { firstModelOptionError } from './model-option-model';
 import { SettingsForm } from './SettingsForm';
 import type { AppConfig } from '../types';
 import type { WorkspaceRenderCtx } from './settings-schema';
 import { workspaceSavePatch } from '../workspace-save-model';
-import { workspaceTabs, type SettingTab } from '../../../src/domain/settings-registry.js';
+import { workspaceTabs } from '../../../src/domain/settings-registry.js';
+import { useSettingsLocation } from '../useSettingsLocation';
+import { PromptsFlowProvider } from './prompt-library/PromptsFlow';
 
 /**
  * The per-Workspace settings surface: a thin data shell over the shared
@@ -39,7 +43,7 @@ export function WorkspaceSettingsPage({
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const [tab, setTab] = useState<SettingTab>('general');
+  const { tab, step, setTab, setStep } = useSettingsLocation(workspaceTabs().map((t) => t.id));
 
   useEffect(() => {
     setPristine(workspace);
@@ -49,7 +53,10 @@ export function WorkspaceSettingsPage({
   }, [workspace]);
 
   const dirty = JSON.stringify(local) !== JSON.stringify(pristine);
-  const routingError = firstRoutingOverlayError(local.routingLabels, config.routingLabels);
+  const routingError =
+    firstRoutingOverlayError(local.routingLabels, config.routingLabels) ??
+    firstWorkflowOverlayError(local.workflowLabels, config.workflowLabels) ??
+    firstModelOptionError(local.modelOptions, config.modelOptions);
 
   const discard = () => {
     setLocal(pristine);
@@ -91,9 +98,12 @@ export function WorkspaceSettingsPage({
     errors: fieldErrors,
     blockedByRunningTask,
     onRequestDelete: () => setConfirmingDelete(true),
+    saving,
+    onSave: save,
   };
 
   return (
+    <PromptsFlowProvider active={tab === 'prompts'}>
     <SettingsForm
       title="Workspace"
       intro={
@@ -104,6 +114,8 @@ export function WorkspaceSettingsPage({
       tabs={workspaceTabs()}
       tab={tab}
       onTab={setTab}
+      step={step}
+      onStep={setStep}
       ctx={ctx}
       dirty={dirty}
       saving={saving}
@@ -121,6 +133,7 @@ export function WorkspaceSettingsPage({
         />
       )}
     </SettingsForm>
+    </PromptsFlowProvider>
   );
 }
 

@@ -125,7 +125,8 @@ export async function installVersion({
   await dependencies.run('tar', ['-xzf', join(stagingDir, `mintopia-harmonic-${version}.tgz`), '--strip-components=1', '-C', stagingDir]);
   // --omit=dev still resolves the dev tree (npm crashes on its peer cycle) and runs prepare's build.
   await dependencies.run('npm', ['pkg', 'delete', 'devDependencies', 'scripts.prepare', '--prefix', stagingDir]);
-  await dependencies.run('npm', ['i', '--prefix', stagingDir, '--omit=dev']);
+  // npm 11 waits minutes on an unresponsive audit endpoint, and nothing here reads the audit.
+  await dependencies.run('npm', ['i', '--prefix', stagingDir, '--omit=dev', '--no-audit', '--no-fund']);
 
   await dependencies.rm(versionDir);
   await dependencies.rename(stagingDir, versionDir);

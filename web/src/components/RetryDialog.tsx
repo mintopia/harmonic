@@ -5,7 +5,8 @@ import { useDismissOnOutsidePointer } from '../useDismissOnOutsidePointer';
 import { useLiveEffect } from '../useLiveEffect';
 import { Modal } from './Modal';
 import { ConfirmDialog } from './ConfirmDialog';
-import { ModelLabel, providerLabel } from './TaskIdentity';
+import { ModelLabel } from './TaskIdentity';
+import { harnessLabel } from '../../../src/domain/harness.js';
 import { harnessChoices, type HarnessChoices } from './verification-override-model';
 import { btnGhost, btnPrimary, field, panelTitle, labelType } from '../ui';
 import { taskLabel } from '../id-format.js';
@@ -28,6 +29,7 @@ const NO_CHOICES: HarnessChoices = { defaultHarness: '', byId: {} };
 
 function withCurrentRoute(choices: HarnessChoices, current: Route): HarnessChoices {
   const existing = choices.byId[current.harness] ?? { models: [], defaultModel: current.model };
+  if (existing.subagentOnlyModels?.includes(current.model)) return choices;
   const models = existing.models.includes(current.model) ? existing.models : [current.model, ...existing.models];
   return { ...choices, byId: { ...choices.byId, [current.harness]: { ...existing, models } } };
 }
@@ -147,7 +149,7 @@ function RoutePicker({
         className={`${field} flex min-h-11 items-center justify-between text-left ${open ? 'border-accent' : ''}`}
       >
         <span>
-          {providerLabel(value.harness)} · <ModelLabel model={value.model} />
+          {harnessLabel(value.harness)} · <ModelLabel model={value.model} />
           {chip}
         </span>
         {chevron}
@@ -165,8 +167,8 @@ function RoutePicker({
         >
           {Object.entries(choices.byId).map(([harness, choice]) => (
             <li key={harness} role="presentation">
-              <div className={`${labelType} px-2.5 pb-0.5 pt-1.5 text-faint`}>{providerLabel(harness)}</div>
-              <ul role="group" aria-label={providerLabel(harness)}>
+              <div className={`${labelType} px-2.5 pb-0.5 pt-1.5 text-faint`}>{harnessLabel(harness)}</div>
+              <ul role="group" aria-label={harnessLabel(harness)}>
                 {choice.models.map((model) => {
                   const selected = value.harness === harness && value.model === model;
                   const index = flat.findIndex((r) => r.harness === harness && r.model === model);
@@ -245,7 +247,10 @@ export function RetryDialog({
   useLiveEffect((live) => {
     (loadRoute ?? (() => api.config().then(harnessChoices)))()
       .then((loaded) => {
-        if (live()) setChoices(withCurrentRoute(loaded, { harness: task.harness, model: task.model }));
+        if (!live()) return;
+        setChoices(withCurrentRoute(loaded, { harness: task.harness, model: task.model }));
+        const fallback = loaded.byId[task.harness];
+        if (fallback?.subagentOnlyModels?.includes(task.model)) setRoute({ harness: task.harness, model: fallback.defaultModel });
       })
       .catch((e) => console.warn('failed to load route options', e));
   }, [loadRoute, task.harness, task.model]);
