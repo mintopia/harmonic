@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.27.2](https://github.com/mintopia/harmonic/compare/v2.27.1...v2.27.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **daemon:** stop two servers claiming the same data dir when they start together ([ffbe8b4](https://github.com/mintopia/harmonic/commit/ffbe8b43becde227a4c0c18a12e37973b46f7af0))
+* **upgrade:** do not let npm's audit call stall an upgrade ([b73c1a1](https://github.com/mintopia/harmonic/commit/b73c1a1a1e0e1b1de6a4233f6abbc2fc179260a6))
+
 ## [2.27.1](https://github.com/mintopia/harmonic/compare/v2.27.0...v2.27.1) (2026-11-27)
 
 
