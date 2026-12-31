@@ -1,5 +1,67 @@
 # Changelog
 
+## [2.28.0](https://github.com/mintopia/harmonic/compare/v2.27.1...v2.28.0) (2026-12-31)
+
+
+### Features
+
+* **execution:** count Child Repo work in direct-mode Tasks ([#1048](https://github.com/mintopia/harmonic/issues/1048)) ([8824b3d](https://github.com/mintopia/harmonic/commit/8824b3d06dea62fbc80931381416b0ea5a2b2a31))
+* **execution:** give worktree-mode Tasks a worktree of every Child Repo ([#1050](https://github.com/mintopia/harmonic/issues/1050)) ([1044b8b](https://github.com/mintopia/harmonic/commit/1044b8be258eae9581ab7fa693709ad8cee6428d))
+* **execution:** merge and push every repo a pod changed, all or nothing ([#1059](https://github.com/mintopia/harmonic/issues/1059)) ([eb14e53](https://github.com/mintopia/harmonic/commit/eb14e5331990215c82742e0548c08a919a89f90e))
+* **execution:** merge every changed repo, all or nothing ([#1053](https://github.com/mintopia/harmonic/issues/1053)) ([951454c](https://github.com/mintopia/harmonic/commit/951454c308f700c7b49fa50540ac416dc299d572))
+* **execution:** queue direct-mode Tasks whose repo sets overlap ([#1061](https://github.com/mintopia/harmonic/issues/1061)) ([2ca464a](https://github.com/mintopia/harmonic/commit/2ca464aacb197bb9c41355b1683ac07256710de2))
+* **execution:** run Epics across Child Repos ([#1057](https://github.com/mintopia/harmonic/issues/1057)) ([21a27de](https://github.com/mintopia/harmonic/commit/21a27de221ebc4eabe640418ba732a46940a9c9a))
+* **execution:** run Home Repo Tasks in Kubernetes pods ([#1058](https://github.com/mintopia/harmonic/issues/1058)) ([d5648aa](https://github.com/mintopia/harmonic/commit/d5648aa10299f2dea68a5398c82bc261ed7f999d))
+* **execution:** tell workflow commands which repos changed ([#1054](https://github.com/mintopia/harmonic/issues/1054)) ([09bacd4](https://github.com/mintopia/harmonic/commit/09bacd486c044a7ccec756e6f78b032f44ce3d02))
+* **files:** run the Files page's git features in the repo that owns the file ([#1060](https://github.com/mintopia/harmonic/issues/1060)) ([0a5e270](https://github.com/mintopia/harmonic/commit/0a5e270768bf500786cb233b4d46478eccd1953b))
+* log in to Antigravity with an API key, and document the Harness ([#1069](https://github.com/mintopia/harmonic/issues/1069)) ([f952d95](https://github.com/mintopia/harmonic/commit/f952d953e18bfad352c7cfbcbf1dc206e598a961))
+* mark Models as Subagent only ([#1067](https://github.com/mintopia/harmonic/issues/1067)) ([e70b18b](https://github.com/mintopia/harmonic/commit/e70b18bfb382720cc844aa3c67eca1dc139f4c93))
+* **prompts:** tell agents and Critics about the Child Repos ([#1055](https://github.com/mintopia/harmonic/issues/1055)) ([6055b79](https://github.com/mintopia/harmonic/commit/6055b79dd31e13448b19dc83dd41be3af8a3ec84))
+* run Tasks, Conversations and Critics on Antigravity ([#1065](https://github.com/mintopia/harmonic/issues/1065)) ([8dc4688](https://github.com/mintopia/harmonic/commit/8dc46884cca9723923bf8b3e7fcff2a8188bd01b))
+* show Antigravity transcripts, Usage and Subagents ([#1066](https://github.com/mintopia/harmonic/issues/1066)) ([070f33c](https://github.com/mintopia/harmonic/commit/070f33ce5076792299dfb4fc9a80fece89954d16))
+* **tickets:** show changed files grouped by repo ([#1049](https://github.com/mintopia/harmonic/issues/1049)) ([89bce32](https://github.com/mintopia/harmonic/commit/89bce328fb8cc2f02528d958c3fde76a1f40a751))
+* **web:** offer every Harness in the workflow builder and give OpenCode a glyph ([37b9c71](https://github.com/mintopia/harmonic/commit/37b9c71d79016a44f6b3d63c940b57da063017ea))
+* **workflows:** open one linked PR per changed repo ([#1056](https://github.com/mintopia/harmonic/issues/1056)) ([2134eb3](https://github.com/mintopia/harmonic/commit/2134eb3841bff5d65f159f2d23abecdeede4dcdd))
+* **workspaces:** find Child Repos and switch them on or off ([#1047](https://github.com/mintopia/harmonic/issues/1047)) ([fb6fd41](https://github.com/mintopia/harmonic/commit/fb6fd41678ff553bd34f9c2203685a88e50baf95))
+
+
+### Bug Fixes
+
+* close a local-markdown spec when its Epic integrates ([#1071](https://github.com/mintopia/harmonic/issues/1071)) ([d8b46ef](https://github.com/mintopia/harmonic/commit/d8b46ef04a9307e73888a282b0cb7cb06212f4f8))
+* close tickets in a gitignored tracker folder without a commit ([#1071](https://github.com/mintopia/harmonic/issues/1071)) ([203df99](https://github.com/mintopia/harmonic/commit/203df99e942329908a69132dac8cb3a5c294a18c))
+* **daemon:** stop two servers claiming the same data dir ([208d370](https://github.com/mintopia/harmonic/commit/208d37049366d214b1aaa4780160ee0dca4217b8))
+* **daemon:** stop two servers claiming the same data dir when they start together ([d8dc463](https://github.com/mintopia/harmonic/commit/d8dc463ffd5260d52388ca1fd0b465bbae2be736))
+* **execution:** close data-loss and crash gaps in multi-repo worktree cleanup ([#1050](https://github.com/mintopia/harmonic/issues/1050)) ([1ee2785](https://github.com/mintopia/harmonic/commit/1ee2785b4e39a7e5c9c0ffc41d1900d7265e7757))
+* **execution:** keep a Child Repo candidate across a pause ([#1048](https://github.com/mintopia/harmonic/issues/1048)) ([5e5179a](https://github.com/mintopia/harmonic/commit/5e5179ad789e4cfbf6b1e86dbcc563abfe5a59c3))
+* **execution:** keep Child Repo worktrees git cannot read or an operator locked ([#1050](https://github.com/mintopia/harmonic/issues/1050)) ([b59ae6e](https://github.com/mintopia/harmonic/commit/b59ae6edcd5bebc31a72fde7666353a7f904aa3e))
+* **execution:** keep detached commits and operator-locked worktrees on cleanup ([#1050](https://github.com/mintopia/harmonic/issues/1050)) ([302e2ba](https://github.com/mintopia/harmonic/commit/302e2ba3f627e9e1e880a417dbd5fa73c1d73c34))
+* **execution:** keep every repo in an Epic's diff after an interrupted publish ([#1057](https://github.com/mintopia/harmonic/issues/1057)) ([ab18eca](https://github.com/mintopia/harmonic/commit/ab18eca3a972a02510ad3e72fd864199e3551b4a))
+* **execution:** keep multi-repo merge reruns accurate ([#1053](https://github.com/mintopia/harmonic/issues/1053)) ([68bfd40](https://github.com/mintopia/harmonic/commit/68bfd4051008b9c62c674f8435b08269b7f35e68))
+* **execution:** never adopt or half-publish an Epic's branch on origin ([#1072](https://github.com/mintopia/harmonic/issues/1072)) ([d55da8d](https://github.com/mintopia/harmonic/commit/d55da8da420c913e039c4245f6e00a0334cb3730))
+* **execution:** never let worktree cleanup reach live clones through symlinks ([#1050](https://github.com/mintopia/harmonic/issues/1050)) ([bc7fd73](https://github.com/mintopia/harmonic/commit/bc7fd73b4913751b9686018328001ff6be4b2da3))
+* **execution:** never overwrite a Child Repo checkpoint after a missed sync ([#1058](https://github.com/mintopia/harmonic/issues/1058)) ([1cfe37b](https://github.com/mintopia/harmonic/commit/1cfe37b44be3720a394c3f5cb9bcac09fa588989))
+* **execution:** never undo an operator's staged revert on a merge rerun ([#1053](https://github.com/mintopia/harmonic/issues/1053)) ([91ce45d](https://github.com/mintopia/harmonic/commit/91ce45d8ff5e6b695825d4b61842dab491b78ef7))
+* **execution:** publish an Epic's branch so Kubernetes Members can fetch it ([#1072](https://github.com/mintopia/harmonic/issues/1072)) ([a18e10f](https://github.com/mintopia/harmonic/commit/a18e10ff24a57fe58821e69c585410957e235a8d))
+* **execution:** report an unreadable checkout index on a merge rerun ([#1053](https://github.com/mintopia/harmonic/issues/1053)) ([e0666bf](https://github.com/mintopia/harmonic/commit/e0666bfa155b1c3785d47ee161a894c8a2a9af41))
+* **execution:** stop an integrated Epic re-cutting its branches while finished Members stay open ([#1062](https://github.com/mintopia/harmonic/issues/1062)) ([003c316](https://github.com/mintopia/harmonic/commit/003c3167e40d39cd075108294cd52a84463fb2e5))
+* **execution:** stop the symlink guard on unreadable paths and correct cleanup docs ([#1050](https://github.com/mintopia/harmonic/issues/1050)) ([db8ca78](https://github.com/mintopia/harmonic/commit/db8ca78fea48f198db546fcf1eae0718d20ad5dc))
+* fail the turn when Antigravity reports an error as a reply ([#1068](https://github.com/mintopia/harmonic/issues/1068)) ([9edccff](https://github.com/mintopia/harmonic/commit/9edccff1416aed6da9eeae6c981612e3febfeffe))
+* **files:** keep early edits and Child Repos when the file watcher starts ([#1060](https://github.com/mintopia/harmonic/issues/1060)) ([08c3f0d](https://github.com/mintopia/harmonic/commit/08c3f0dde78e12dc34178aff9f6650b69511f826))
+* **files:** keep one unreadable repo from hiding every other repo's git status ([#1060](https://github.com/mintopia/harmonic/issues/1060)) ([c9cad5a](https://github.com/mintopia/harmonic/commit/c9cad5aff6661d4aade911db40be88d025cb8aed))
+* hold Epic integration while its refresh conflict is being resolved ([#1073](https://github.com/mintopia/harmonic/issues/1073)) ([d159337](https://github.com/mintopia/harmonic/commit/d15933756b18c05e2ada1e8a8c7c33c37c4c6fab))
+* join Antigravity Subagents to their exact call, and yield at turn end ([#1066](https://github.com/mintopia/harmonic/issues/1066)) ([9b93cc1](https://github.com/mintopia/harmonic/commit/9b93cc19abb9a6c805808d0af4836fba54aab5a5))
+* keep Subagent only refusals out of the boot-time config parse ([#1067](https://github.com/mintopia/harmonic/issues/1067)) ([4d80a9d](https://github.com/mintopia/harmonic/commit/4d80a9dba22ed86a5c8fe44d5a112225a69112b5))
+* let escalation and pause win over an Antigravity error ([#1068](https://github.com/mintopia/harmonic/issues/1068)) ([fca1a4c](https://github.com/mintopia/harmonic/commit/fca1a4cab96f23d43a23961aa8f4e69c6031ca4e))
+* log unreadable Antigravity descriptors and walk Subagents level by level ([#1066](https://github.com/mintopia/harmonic/issues/1066)) ([8817f99](https://github.com/mintopia/harmonic/commit/8817f99a80462c5c30ba1887b2771c6f60bb581e))
+* name Harnesses in workflow autocomplete and agent step summaries ([#1064](https://github.com/mintopia/harmonic/issues/1064)) ([27db792](https://github.com/mintopia/harmonic/commit/27db792a33a86a0295c115eee61f2106a6a58859))
+* **tickets:** refresh a resumed Attempt's repo diffs when it settles again ([#1049](https://github.com/mintopia/harmonic/issues/1049)) ([aff73e9](https://github.com/mintopia/harmonic/commit/aff73e9483bc602cf8f5b2b6d7192cf55c8a2e35))
+* **upgrade:** do not let npm's audit call stall an upgrade ([2cfe385](https://github.com/mintopia/harmonic/commit/2cfe385d48eea9e549c634135a592662cc1b9de6))
+* **upgrade:** stop audit calls and disk flushes stalling installs ([d44b519](https://github.com/mintopia/harmonic/commit/d44b519dd2a818095e33492ff5d9154e0a60da97))
+* **web:** name Harnesses in every picker, inherited value and message ([87580d7](https://github.com/mintopia/harmonic/commit/87580d7426c266e6ddd4d938f2c77687af19b192))
+* **web:** refresh the open diff after a git action on the Files page ([#1062](https://github.com/mintopia/harmonic/issues/1062)) ([fbca54e](https://github.com/mintopia/harmonic/commit/fbca54ee9f9be9be2a49118a0ff79111a6ed295a))
+* **worktrees:** keep a worktree that holds a clone with unsaved work ([8791497](https://github.com/mintopia/harmonic/commit/87914979527c63a53bd22f7a5f35fa1572b01e90))
+* **worktrees:** let an Epic run again when its worktree holds unsaved clones ([597417f](https://github.com/mintopia/harmonic/commit/597417ff63db995747b5bec24a8f019faa3b019d))
+
 ## [2.27.1](https://github.com/mintopia/harmonic/compare/v2.27.0...v2.27.1) (2026-11-27)
 
 
